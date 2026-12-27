@@ -415,6 +415,91 @@ export const storageService = {
     return access;
   },
 
+
+  /** Own Messenger files summary + auto-clean setting. */
+  async getAutoClean(userId) {
+    const account = await ConnectedStorageAccount.findOne({ userId, provider: 'google_drive' })
+      .select('autoCleanMode lastAutoCleanAt status').lean();
+    const files = await StorageFile.find({
+      ownerId: userId, provider: 'google_drive', status: 'active', conversationId: { $ne: null },
+    }).select('sizeBytes createdAt').lean();
+    return {
+      mode: account?.autoCleanMode || 'off',
+      connected: account?.status === 'connected',
+      lastAutoCleanAt: account?.lastAutoCleanAt || null,
+      fileCount: files.length,
+      totalBytes: files.reduce((sum, f) => sum + (f.sizeBytes || 0), 0),
+    };
+  },
+
+  async updateAutoClean(userId, mode) {
+    if (!['off', 'daily', 'weekly'].includes(mode)) {
+      throw ApiError.badRequest('mode must be off, daily or weekly', null, 'INVALID_AUTO_CLEAN_MODE');
+    }
+    await ConnectedStorageAccount.findOneAndUpdate(
+      { userId, provider: 'google_drive' },
+      { $set: { autoCleanMode: mode } },
+      { upsert: false }
+    );
+    return this.getAutoClean(userId);
+  },
+
+  /**
+   * Delete ONLY the owner's own Messenger files from their Drive.
+   * olderThanDays=null deletes all (Clean now); 1/7 for daily/weekly.
+   * Message text stays; attachment marked fileDeletedAt -> placeholder.
+   */
+  async cleanOwnMessengerFiles(userId, { olderThanDays = null } = {}) {
+    const filter = {
+      ownerId: userId, provider: 'google_drive', status: 'active', conversationId: { $ne: null },
+    };
+    if (olderThanDays != null) {
+      filter.createdAt = { $lt: new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000) };
+    }
+    const files = await StorageFile.find(filter);
+    if (!files.length) return { deletedCount: 0, freedBytes: 0, failedCount: 0 };
+    const { accessToken } = await getValidDriveAccessToken(userId);
+    const drive = getStorageProvider('google_drive');
+    let deletedCount = 0; let freedBytes = 0; let failedCount = 0;
+    for (const file of files) {
+      try {
+        await drive.deleteFile({ accessToken, providerFileId: file.providerFileId });
+        file.status = 'deleted'; file.referenceCount = 0; file.deletedAt = new Date();
+        await file.save();
+        await MessageAttachment.updateMany(
+          { storageFileId: file._id, ownerId: userId },
+          { $set: { fileDeletedAt: new Date() } }
+        );
+        await StoragePermission.updateMany(
+          { storageFileId: file._id }, { $set: { status: 'revoked' } }
+        ).catch(() => {});
+        deletedCount += 1; freedBytes += file.sizeBytes || 0;
+      } catch { failedCount += 1; }
+    }
+    await ConnectedStorageAccount.updateOne(
+      { userId, provider: 'google_drive' }, { $set: { lastAutoCleanAt: new Date() } }
+    ).catch(() => {});
+    await logOp({ userId, operation: 'delete', outcome: failedCount ? 'failed' : 'success', sizeBytes: freedBytes });
+    return { deletedCount, freedBytes, failedCount };
+  },
+
+  /** Hourly sweep: daily = older than 1 day, weekly = older than 7 days. */
+  async runAutoCleanSweep() {
+    const accounts = await ConnectedStorageAccount.find({
+      provider: 'google_drive', status: 'connected', autoCleanMode: { $in: ['daily', 'weekly'] },
+    }).select('userId autoCleanMode').lean();
+    let totalDeleted = 0;
+    for (const account of accounts) {
+      try {
+        const result = await this.cleanOwnMessengerFiles(account.userId, {
+          olderThanDays: account.autoCleanMode === 'daily' ? 1 : 7,
+        });
+        totalDeleted += result.deletedCount;
+      } catch { /* one user failing must not stop the sweep */ }
+    }
+    return { users: accounts.length, totalDeleted };
+  },
+
   async safeDeleteFile({ fileId, requesterId }) {
     const file = await StorageFile.findById(fileId);
     if (!file || file.status === 'deleted') throw ApiError.notFound('File not found');

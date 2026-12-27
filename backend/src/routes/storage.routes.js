@@ -54,6 +54,18 @@ router.get(
   })
 );
 
+router.get('/auto-clean', requireAuth, asyncHandler(async (req, res) => {
+  res.json(await storageService.getAutoClean(req.user.id));
+}));
+
+router.patch('/auto-clean', requireAuth, asyncHandler(async (req, res) => {
+  res.json(await storageService.updateAutoClean(req.user.id, String(req.body.mode || '')));
+}));
+
+router.post('/auto-clean/run', requireAuth, asyncHandler(async (req, res) => {
+  res.json(await storageService.cleanOwnMessengerFiles(req.user.id));
+}));
+
 router.post(
   '/google/disconnect',
   requireAuth,

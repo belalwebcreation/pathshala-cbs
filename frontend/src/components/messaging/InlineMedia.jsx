@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, HardDrive, Loader2, Pause, Play } from 'lucide-react';
+import { FileText, HardDrive, Loader2, Pause, Play, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { storageApi } from '@/services/api';
 import { cn } from '@/utils/cn';
@@ -174,6 +174,14 @@ export function FileAttachmentCard({ attachment, isMine, isBangla }) {
 export function InlineAttachment({ message, isMine, isBangla, compact = false }) {
   const a = message.attachment;
   if (!a) return null;
+  if (a.fileDeleted) {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs italic opacity-80 py-1">
+        <Trash2 className="h-3.5 w-3.5" />
+        {isBangla ? 'ফাইলটি মুছে ফেলা হয়েছে' : 'This file was deleted'}
+      </span>
+    );
+  }
   const mime = a.mimeType || '';
   if (message.type === 'voice' || message.type === 'audio' || mime.startsWith('audio/'))
     return <InlineVoicePlayer attachment={a} isMine={isMine} isBangla={isBangla} compact={compact} />;

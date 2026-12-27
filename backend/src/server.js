@@ -4,6 +4,7 @@ import { env } from './config/env.js';
 import { createApp } from './app.js';
 import { initSocketServer } from './sockets/index.js';
 import { logger } from './utils/logger.js';
+import { startAutoCleanJob } from './jobs/autoClean.job.js';
 
 let server;
 
@@ -14,6 +15,7 @@ async function bootstrap() {
     const app = createApp();
     server = http.createServer(app);
     initSocketServer(server);
+    startAutoCleanJob();
 
     server.listen(env.PORT, () => {
       logger.info(

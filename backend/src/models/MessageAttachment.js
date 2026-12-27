@@ -28,6 +28,8 @@ const messageAttachmentSchema = new mongoose.Schema(
     mimeType: { type: String, required: true },
     sizeBytes: { type: Number, required: true, min: 1 },
     durationSeconds: { type: Number, default: null },
+    // Set when owner auto-cleans / clean-now deletes the Drive file
+    fileDeletedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

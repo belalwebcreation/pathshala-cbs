@@ -46,6 +46,9 @@ const connectedStorageAccountSchema = new mongoose.Schema(
     quotaLimitBytes: { type: Number, default: null },
     lastCheckedAt: { type: Date, default: null },
     disconnectedAt: { type: Date, default: null },
+    // Messenger file auto-clean: delete own Drive files older than 1/7 days
+    autoCleanMode: { type: String, enum: ['off', 'daily', 'weekly'], default: 'off', index: true },
+    lastAutoCleanAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

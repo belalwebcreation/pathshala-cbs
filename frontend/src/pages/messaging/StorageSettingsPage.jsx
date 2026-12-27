@@ -9,6 +9,8 @@ import {
   Lock,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card } from '@/components/common/Card';
@@ -19,6 +21,7 @@ import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useMessagingStore } from '@/store/useMessagingStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { cn, formatRelativeDate } from '@/utils/cn';
+import { storageApi } from '@/services/api';
 
 function formatBytes(bytes) {
   if (bytes === null || bytes === undefined) return '—';
@@ -49,6 +52,9 @@ export function StorageSettingsPage() {
   const [error, setError] = useState(null);
   const [isBusy, setIsBusy] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  const [autoClean, setAutoClean] = useState(null);
+  const [cleanBusy, setCleanBusy] = useState(false);
+  const [confirmClean, setConfirmClean] = useState(false);
   const driveParamHandled = useRef(false);
 
   useEffect(() => {
@@ -82,6 +88,34 @@ export function StorageSettingsPage() {
       .catch((err) => setError(err))
       .finally(() => setIsLoading(false));
   }, [loadStorage]);
+
+  useEffect(() => {
+    storageApi.autoClean().then(setAutoClean).catch(() => {});
+  }, []);
+
+  const changeAutoClean = async (mode) => {
+    setCleanBusy(true);
+    try {
+      setAutoClean(await storageApi.updateAutoClean(mode));
+      toast.success(isBangla ? 'অটো-ক্লিন সেটিং সংরক্ষিত হয়েছে।' : 'Auto-clean setting saved.');
+    } catch (err) {
+      toast.error(err?.message || (isBangla ? 'সেটিং সংরক্ষণ করা যায়নি।' : 'Could not save setting.'));
+    } finally { setCleanBusy(false); }
+  };
+
+  const handleCleanNow = async () => {
+    setCleanBusy(true);
+    try {
+      const result = await storageApi.cleanNow();
+      setConfirmClean(false);
+      setAutoClean(await storageApi.autoClean());
+      toast.success(isBangla
+        ? `${result.deletedCount}টি ফাইল মুছে ফেলা হয়েছে (${formatBytes(result.freedBytes)} খালি হয়েছে)।`
+        : `${result.deletedCount} file(s) deleted (${formatBytes(result.freedBytes)} freed).`);
+    } catch (err) {
+      toast.error(err?.message || (isBangla ? 'পরিষ্কার করা যায়নি।' : 'Could not clean files.'));
+    } finally { setCleanBusy(false); }
+  };
 
   const retry = () => {
     setIsLoading(true);
@@ -266,6 +300,92 @@ export function StorageSettingsPage() {
                   ? 'ফাইলের ধরন অনুযায়ী আলাদা হিসাব ব্যাকএন্ড দেয় না, তাই এখানে শুধু মোট কোটা দেখানো হচ্ছে।'
                   : 'The backend does not report a per-file-type breakdown, so only the total quota is shown.'}
               </p>
+            </Card>
+
+
+            <Card className="p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <Sparkles className="h-5 w-5 text-secondary shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <h2 className="text-base font-bold text-ink">
+                    {isBangla ? 'মেসেঞ্জার ফাইল অটো-ক্লিন' : 'Messenger File Auto-Clean'}
+                  </h2>
+                  <p className="text-xs text-ink-muted mt-1 leading-relaxed">
+                    {isBangla
+                      ? 'আপনার পাঠানো ছবি, ভয়েস ও ফাইল নিজের Google Drive থেকে নির্দিষ্ট সময় পর স্বয়ংক্রিয়ভাবে মুছে যাবে, যাতে Drive কখনো ভরে না যায়। লেখার মেসেজ থেকে যাবে।'
+                      : 'Your sent photos, voice notes and files are automatically deleted from your own Google Drive after the chosen time, so Drive never fills up. Text messages stay.'}
+                  </p>
+                  {autoClean && (
+                    <p className="text-xs font-medium text-ink mt-2">
+                      {isBangla
+                        ? `এখন আপনার ${autoClean.fileCount}টি মেসেঞ্জার ফাইল আছে (${formatBytes(autoClean.totalBytes)})`
+                        : `You currently have ${autoClean.fileCount} messenger file(s) (${formatBytes(autoClean.totalBytes)})`}
+                      {autoClean.lastAutoCleanAt
+                        ? ` · ${isBangla ? 'শেষ পরিষ্কার: ' : 'Last cleaned: '}${formatRelativeDate(autoClean.lastAutoCleanAt, lang)}`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={isBangla ? 'অটো-ক্লিন' : 'Auto-clean'}>
+                {[
+                  { mode: 'off', bn: 'বন্ধ', en: 'Off' },
+                  { mode: 'daily', bn: 'প্রতিদিন', en: 'Daily' },
+                  { mode: 'weekly', bn: 'সাপ্তাহিক', en: 'Weekly' },
+                ].map((opt) => (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={(autoClean?.mode || 'off') === opt.mode}
+                    disabled={cleanBusy || !connected}
+                    onClick={() => changeAutoClean(opt.mode)}
+                    className={cn(
+                      'rounded-xl border px-3 py-2.5 text-sm font-semibold transition disabled:opacity-50',
+                      (autoClean?.mode || 'off') === opt.mode
+                        ? 'bg-primary text-white border-primary'
+                        : 'bg-bg text-ink border-line hover:border-primary/50'
+                    )}
+                  >
+                    {isBangla ? opt.bn : opt.en}
+                    <span className="block text-[11px] font-normal opacity-80 mt-0.5">
+                      {opt.mode === 'daily'
+                        ? isBangla ? '১ দিনের পুরনো ফাইল মুছবে' : 'Deletes files older than 1 day'
+                        : opt.mode === 'weekly'
+                          ? isBangla ? '৭ দিনের পুরনো ফাইল মুছবে' : 'Deletes files older than 7 days'
+                          : isBangla ? 'কিছু মুছবে না' : 'Nothing is deleted'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="rounded-xl border border-warning/35 bg-warning/10 p-3.5 text-xs text-ink-muted leading-relaxed">
+                {isBangla
+                  ? 'সতর্কতা: মুছে ফেলা ফাইল আর ফিরে পাওয়া যাবে না, এবং যাকে পাঠিয়েছিলেন তিনিও আর ফাইলটি দেখতে/শুনতে পারবেন না।'
+                  : 'Warning: deleted files cannot be recovered, and the receiver will also lose access to them.'}
+              </div>
+              {!confirmClean ? (
+                <Button variant="danger" size="sm" disabled={cleanBusy || !connected || !autoClean?.fileCount}
+                  onClick={() => setConfirmClean(true)}>
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  <span>{isBangla ? 'এখনই পরিষ্কার করুন' : 'Clean now'}</span>
+                </Button>
+              ) : (
+                <div className="rounded-xl border border-danger/40 bg-danger/5 p-4 space-y-3">
+                  <p className="text-sm font-semibold text-ink">
+                    {isBangla
+                      ? `আপনার সব ${autoClean?.fileCount ?? 0}টি মেসেঞ্জার ফাইল (${formatBytes(autoClean?.totalBytes)}) এখনই মুছে ফেলা হবে। নিশ্চিত তো?`
+                      : `All ${autoClean?.fileCount ?? 0} of your messenger files (${formatBytes(autoClean?.totalBytes)}) will be deleted now. Are you sure?`}
+                  </p>
+                  <div className="flex gap-2">
+                    <Button variant="danger" size="sm" disabled={cleanBusy} onClick={handleCleanNow}>
+                      {isBangla ? 'হ্যাঁ, মুছে ফেলুন' : 'Yes, delete'}
+                    </Button>
+                    <Button variant="outline" size="sm" disabled={cleanBusy} onClick={() => setConfirmClean(false)}>
+                      {isBangla ? 'বাতিল' : 'Cancel'}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </Card>
 
             <Card className="p-6 space-y-4">

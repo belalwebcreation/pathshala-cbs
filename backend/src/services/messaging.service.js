@@ -265,7 +265,7 @@ export const messagingService = {
     const [items, total] = await Promise.all([
       Message.find(filter)
         .populate('senderId', 'fullName username avatarUrl')
-        .populate('attachmentId', 'fileName mimeType sizeBytes durationSeconds storageFileId')
+        .populate('attachmentId', 'fileName mimeType sizeBytes durationSeconds storageFileId fileDeletedAt')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)

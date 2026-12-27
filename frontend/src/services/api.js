@@ -290,6 +290,7 @@ export function normalizeMessage(message, currentUserId = '') {
           sizeLabel: formatBytes(attachmentDoc.sizeBytes),
           mimeType: attachmentDoc.mimeType || '',
           durationSeconds: attachmentDoc.durationSeconds || 0,
+          fileDeleted: Boolean(attachmentDoc.fileDeletedAt),
           durationLabel: attachmentDoc.durationSeconds
             ? `${Math.floor(attachmentDoc.durationSeconds / 60)}:${String(
                 attachmentDoc.durationSeconds % 60
@@ -858,6 +859,9 @@ export const storageApi = {
   async deleteFile(id) {
     return del(`/storage/files/${id}`);
   },
+  async autoClean() { return get('/storage/auto-clean'); },
+  async updateAutoClean(mode) { return patch('/storage/auto-clean', { mode }); },
+  async cleanNow() { return post('/storage/auto-clean/run'); },
 };
 
 /* ---------------- Reports (member) ---------------- */
