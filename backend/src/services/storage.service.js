@@ -112,6 +112,25 @@ export const storageService = {
 
     const quota = await drive.checkStorageAvailability({ accessToken: tokens.access_token }).catch(() => ({}));
 
+    // One personal Drive must never be attached to two site accounts.
+    // (Without the account chooser Google silently reused the signed-in
+    // account, so a second site account auto-connected the same Drive.)
+    if (quota.emailAddress) {
+      const clash = await ConnectedStorageAccount.findOne({
+        provider: 'google_drive',
+        accountEmailHint: quota.emailAddress,
+        userId: { $ne: userId },
+        status: 'connected',
+      }).select('+accountEmailHint').lean();
+      if (clash) {
+        await drive.revokeToken(tokens.refresh_token || tokens.access_token).catch(() => {});
+        throw ApiError.conflict(
+          'This Google Drive is already connected to another Pathshala CBS account. Choose a different Google account.',
+          'DRIVE_ALREADY_CONNECTED_ELSEWHERE'
+        );
+      }
+    }
+
     const update = {
       status: 'connected',
       scope: DRIVE_MINIMAL_SCOPE,
@@ -143,7 +162,7 @@ export const storageService = {
     const account = await ConnectedStorageAccount.findOne({
       userId,
       provider: 'google_drive',
-    }).lean();
+    }).select('+accountEmailHint').lean();
 
     if (!account) {
       return {
@@ -165,6 +184,7 @@ export const storageService = {
       quotaUsedBytes: account.quotaUsedBytes,
       quotaLimitBytes: account.quotaLimitBytes,
       lastCheckedAt: account.lastCheckedAt,
+      accountEmailHint: account.accountEmailHint || '',
     };
   },
 

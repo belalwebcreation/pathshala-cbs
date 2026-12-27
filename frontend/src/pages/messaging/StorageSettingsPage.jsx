@@ -59,6 +59,12 @@ export function StorageSettingsPage() {
       toast.success(
         isBangla ? 'Google Drive সফলভাবে কানেক্ট হয়েছে।' : 'Google Drive connected successfully.'
       );
+    } else if (drive === 'already_connected') {
+      toast.error(
+        isBangla
+          ? 'এই Google Drive অন্য একটি পাঠশালা CBS অ্যাকাউন্টে ইতিমধ্যে কানেক্ট করা আছে। অন্য Google অ্যাকাউন্ট বেছে নিন।'
+          : 'This Google Drive is already connected to another Pathshala CBS account. Choose a different Google account.'
+      );
     } else if (drive === 'error') {
       toast.error(
         isBangla
@@ -178,7 +184,7 @@ export function StorageSettingsPage() {
                     </div>
                     <p className="text-sm text-ink-muted">
                       {connected
-                        ? `${isBangla ? 'সর্বশেষ যাচাই: ' : 'Last checked: '}${formatRelativeDate(storage.lastSyncAt, lang)}`
+                        ? `${storage.accountEmailHint ? `${storage.accountEmailHint} · ` : ''}${isBangla ? 'সর্বশেষ যাচাই: ' : 'Last checked: '}${formatRelativeDate(storage.lastSyncAt, lang)}`
                         : isBangla
                           ? 'ছবি, ভিডিও, অডিও ও ডকুমেন্ট পাঠাতে আপনার ব্যক্তিগত Google Drive কানেক্ট করুন।'
                           : 'Connect your personal Google Drive to send photos, videos, voice notes, and documents.'}

@@ -72,7 +72,7 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
     const client = ensureOAuthConfigured();
     return client.generateAuthUrl({
       access_type: 'offline',
-      prompt: 'consent',
+      prompt: 'select_account consent',
       scope: [DRIVE_MINIMAL_SCOPE, 'openid', 'email'],
       state,
     });

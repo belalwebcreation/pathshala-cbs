@@ -38,8 +38,10 @@ router.get('/google/callback', async (req, res) => {
     }
     await storageService.handleGoogleCallback({ code, state });
     return res.redirect(storageSettingsUrl('connected'));
-  } catch {
-    return res.redirect(storageSettingsUrl('error'));
+  } catch (err) {
+    return res.redirect(
+      storageSettingsUrl(err?.code === 'DRIVE_ALREADY_CONNECTED_ELSEWHERE' ? 'already_connected' : 'error')
+    );
   }
 });
 

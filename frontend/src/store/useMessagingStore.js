@@ -277,13 +277,34 @@ export const useMessagingStore = create((set, get) => ({
   },
 
   loadStorage: async () => {
-    const [status, providers] = await Promise.all([
-      storageApi.googleStatus(),
-      storageApi.providers().catch(() => []),
-    ]);
-    set({ storage: status, storageProviders: providers });
-    return status;
+    // Never show a previous account's Drive status: clear first, and
+    // clear again on error instead of keeping stale connected state.
+    set({ storage: null });
+    try {
+      const [status, providers] = await Promise.all([
+        storageApi.googleStatus(),
+        storageApi.providers().catch(() => []),
+      ]);
+      set({ storage: status, storageProviders: providers });
+      return status;
+    } catch (error) {
+      set({ storage: null, storageProviders: [] });
+      throw error;
+    }
   },
+
+  /** Wipe all per-user messaging/storage state on logout or account switch. */
+  resetForUser: (userId = '', userName = '') =>
+    set({
+      currentUserId: userId,
+      currentUserName: userName,
+      conversations: [],
+      activeConversationId: null,
+      storage: null,
+      storageProviders: [],
+      error: null,
+      onlineUserIds: [],
+    }),
 
   connectStorage: async () => {
     const { url } = await storageApi.googleConnectUrl();
@@ -436,5 +457,16 @@ useAuthStore.subscribe((state) => {
   const current = useMessagingStore.getState();
   if (current.currentUserId !== id || current.currentUserName !== name) {
     useMessagingStore.setState({ currentUserId: id, currentUserName: name });
+  }
+});
+
+// Account switch / logout in the same browser must not leak the previous
+// account's conversations or Google Drive status into the next account.
+let lastAuthUserId = useAuthStore.getState().user?.id || '';
+useAuthStore.subscribe((state) => {
+  const nextId = state.user?.id || '';
+  if (nextId !== lastAuthUserId) {
+    lastAuthUserId = nextId;
+    useMessagingStore.getState().resetForUser(nextId, state.user?.fullName || '');
   }
 });
