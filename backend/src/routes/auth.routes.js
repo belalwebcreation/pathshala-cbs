@@ -4,6 +4,7 @@ import { requireAuth } from '../middlewares/auth.middleware.js';
 import { authRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import {
+  facebookAuthSchema,
   googleAuthSchema,
   loginSchema,
   registerSchema,
@@ -12,6 +13,7 @@ import {
 const router = Router();
 
 router.post('/google', authRateLimiter, validate(googleAuthSchema), authController.googleLogin);
+router.post('/facebook', authRateLimiter, validate(facebookAuthSchema), authController.facebookLogin);
 router.post('/register', authRateLimiter, validate(registerSchema), authController.register);
 router.post('/login', authRateLimiter, validate(loginSchema), authController.login);
 router.post('/refresh', authRateLimiter, authController.refresh);

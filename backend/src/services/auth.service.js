@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { MEMBER_STATUS, ROLES } from '../constants/index.js';
+import { verifyFacebookAccessToken } from '../integrations/facebook/facebookAuth.client.js';
 import { verifyGoogleIdToken } from '../integrations/google/googleAuth.client.js';
 import { sessionRepository } from '../repositories/session.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -115,6 +116,55 @@ export const authService = {
       isNewUser,
       tokens,
     };
+  },
+
+  async loginWithFacebook({ accessToken, userAgent, ipAddress }) {
+    const fbProfile = await verifyFacebookAccessToken(accessToken);
+
+    let user = await userRepository.findByFacebookId(fbProfile.facebookId);
+    let isNewUser = false;
+
+    if (!user) {
+      const existingByEmail = await userRepository.findByEmailForLogin(fbProfile.email);
+      if (existingByEmail) {
+        if (existingByEmail.facebookId && existingByEmail.facebookId !== fbProfile.facebookId) {
+          throw ApiError.conflict('This email is already linked to another Facebook account');
+        }
+        // Link Facebook to the existing (verified-email) account.
+        if (!existingByEmail.facebookId) {
+          await userRepository.linkFacebookId(existingByEmail._id, fbProfile.facebookId);
+        }
+        user = existingByEmail;
+      } else {
+        const username = await generateUniqueUsername(fbProfile.email.split('@')[0]);
+        const created = await userRepository.createUser({
+          fullName: fbProfile.fullName,
+          username,
+          email: fbProfile.email,
+          emailVerified: fbProfile.emailVerified,
+          authProvider: 'facebook',
+          facebookId: fbProfile.facebookId,
+          avatarUrl: fbProfile.avatarUrl,
+          role: ROLES.MEMBER,
+          status: MEMBER_STATUS.ACTIVE,
+          onboardingCompleted: false,
+        });
+        user = created.toObject();
+        isNewUser = true;
+      }
+    }
+
+    if (user.status === MEMBER_STATUS.BANNED) {
+      throw ApiError.forbidden('This account has been banned', 'ACCOUNT_BANNED');
+    }
+    if (user.status === MEMBER_STATUS.SUSPENDED) {
+      throw ApiError.forbidden('This account is temporarily suspended', 'ACCOUNT_SUSPENDED');
+    }
+
+    const tokens = await issueSession(user, { userAgent, ipAddress });
+    await userRepository.updateLastSeen(user._id);
+
+    return { user: toSafeAuthUser(user), isNewUser, tokens };
   },
 
   async registerWithPassword({ fullName, email, password, acceptGuidelines, userAgent, ipAddress }) {

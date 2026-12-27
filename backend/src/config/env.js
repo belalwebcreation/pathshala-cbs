@@ -20,6 +20,8 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().optional().default(''),
   GOOGLE_REDIRECT_URI: z.string().optional().default(''),
   TOKEN_ENCRYPTION_KEY: z.string().optional().default(''),
+  FACEBOOK_APP_ID: z.string().optional().default(''),
+  FACEBOOK_APP_SECRET: z.string().optional().default(''),
 });
 
 const parsed = envSchema.safeParse(process.env);

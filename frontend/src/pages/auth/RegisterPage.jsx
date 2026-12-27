@@ -6,6 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { AuthShell } from '@/components/auth/AuthShell';
+import { FacebookSignInButton } from '@/components/auth/FacebookSignInButton';
 import { GoogleSignInButton } from '@/components/auth/GoogleSignInButton';
 import { Input } from '@/components/forms/Input';
 import { Button } from '@/components/common/Button';
@@ -19,6 +20,7 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const registerAccount = useAuthStore((s) => s.register);
   const googleLogin = useAuthStore((s) => s.googleLogin);
+  const facebookLogin = useAuthStore((s) => s.facebookLogin);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -48,6 +50,19 @@ export function RegisterPage() {
       );
     } catch (error) {
       toast.error(error?.message || (isBangla ? 'Google লগইন ব্যর্থ হয়েছে।' : 'Google sign-in failed.'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleFacebookToken = async (accessToken) => {
+    setIsSubmitting(true);
+    try {
+      const { user, isNewUser } = await facebookLogin(accessToken);
+      toast.success(isBangla ? 'স্বাগতম!' : 'Welcome!');
+      navigate(isNewUser || !user.onboardingCompleted ? ROUTES.ONBOARDING : ROUTES.FEED, { replace: true });
+    } catch (error) {
+      toast.error(error?.message || (isBangla ? 'Facebook লগইন ব্যর্থ হয়েছে।' : 'Facebook sign-in failed.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -103,6 +118,12 @@ export function RegisterPage() {
           <GoogleSignInButton
             label={isBangla ? 'Google দিয়ে নিবন্ধন করুন' : 'Continue with Google'}
             onCredential={handleGoogleCredential}
+            isLoading={isSubmitting}
+          />
+          <FacebookSignInButton
+            label={isBangla ? 'Facebook দিয়ে নিবন্ধন করুন' : 'Continue with Facebook'}
+            onAccessToken={handleFacebookToken}
+            onError={(e) => toast.error(e?.message || (isBangla ? 'Facebook লগইন ব্যর্থ হয়েছে।' : 'Facebook sign-in failed.'))}
             isLoading={isSubmitting}
           />
 

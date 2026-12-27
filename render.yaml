@@ -48,6 +48,11 @@ services:
       - key: TOKEN_ENCRYPTION_KEY
         sync: false
       # Optional Cloudinary fallback (adapter not active yet).
+      # Optional Facebook Login (Meta app). Empty = 503 on /auth/facebook.
+      - key: FACEBOOK_APP_ID
+        sync: false
+      - key: FACEBOOK_APP_SECRET
+        sync: false
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_API_KEY

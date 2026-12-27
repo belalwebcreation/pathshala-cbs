@@ -9,6 +9,7 @@ import { useMessagingStore } from '@/store/useMessagingStore';
 import { connectSocket, disconnectSocket, getSocket } from '@/services/socketClient';
 import { normalizeMessage, queryKeys } from '@/services/api';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary';
+import { InAppBrowserBanner } from '@/components/common/InAppBrowserBanner';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -159,6 +160,7 @@ export function AppProviders({ children }) {
       <QueryClientProvider client={queryClient}>
         <ErrorBoundary>
           <SessionBootstrap />
+          <InAppBrowserBanner />
           {children}
           <Toaster
             position="top-right"

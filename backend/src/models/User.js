@@ -41,11 +41,17 @@ const userSchema = new mongoose.Schema(
     },
     authProvider: {
       type: String,
-      enum: ['google', 'local'],
+      enum: ['google', 'facebook', 'local'],
       required: true,
       default: 'google',
     },
     googleId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      select: false,
+    },
+    facebookId: {
       type: String,
       unique: true,
       sparse: true,
@@ -105,6 +111,7 @@ const userSchema = new mongoose.Schema(
       transform(_doc, ret) {
         delete ret.passwordHash;
         delete ret.googleId;
+        delete ret.facebookId;
         delete ret.__v;
         return ret;
       },

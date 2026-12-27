@@ -7,13 +7,13 @@ export const userRepository = {
 
   findByIdForAuth(id) {
     return User.findOne({ _id: id, deletedAt: null })
-      .select('+email +googleId')
+      .select('+email +googleId +facebookId')
       .lean();
   },
 
   findByEmailForLogin(email) {
     return User.findOne({ email: email.toLowerCase(), deletedAt: null })
-      .select('+email +passwordHash +googleId')
+      .select('+email +passwordHash +googleId +facebookId')
       .lean();
   },
 
@@ -21,6 +21,16 @@ export const userRepository = {
     return User.findOne({ googleId, deletedAt: null })
       .select('+email +googleId')
       .lean();
+  },
+
+  findByFacebookId(facebookId) {
+    return User.findOne({ facebookId, deletedAt: null })
+      .select('+email +facebookId')
+      .lean();
+  },
+
+  linkFacebookId(id, facebookId) {
+    return User.updateOne({ _id: id }, { $set: { facebookId } });
   },
 
   async isUsernameTaken(username) {

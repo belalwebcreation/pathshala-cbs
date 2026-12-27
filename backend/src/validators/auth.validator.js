@@ -4,6 +4,10 @@ export const googleAuthSchema = z.object({
   idToken: z.string().min(20, 'Valid Google ID token is required'),
 });
 
+export const facebookAuthSchema = z.object({
+  accessToken: z.string().min(20, 'Valid Facebook access token is required'),
+});
+
 export const registerSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(80),
   email: z.string().trim().email('Valid email address is required'),

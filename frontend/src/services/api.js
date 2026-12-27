@@ -532,6 +532,10 @@ export const authApi = {
     const data = await post('/auth/google', { idToken: credential });
     return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
   },
+  async facebook(accessToken) {
+    const data = await post('/auth/facebook', { accessToken });
+    return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
+  },
   async refresh() {
     const data = await post('/auth/refresh');
     return normalizeUser(data.user);
