@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import {
   AlertTriangle,
@@ -47,6 +48,28 @@ export function StorageSettingsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [isBusy, setIsBusy] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const driveParamHandled = useRef(false);
+
+  useEffect(() => {
+    const drive = searchParams.get('drive');
+    if (!drive || driveParamHandled.current) return;
+    driveParamHandled.current = true;
+    if (drive === 'connected') {
+      toast.success(
+        isBangla ? 'Google Drive সফলভাবে কানেক্ট হয়েছে।' : 'Google Drive connected successfully.'
+      );
+    } else if (drive === 'error') {
+      toast.error(
+        isBangla
+          ? 'Google Drive কানেক্ট করা যায়নি। আবার চেষ্টা করুন।'
+          : 'Could not connect Google Drive. Please try again.'
+      );
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('drive');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, isBangla]);
 
   useEffect(() => {
     loadStorage()

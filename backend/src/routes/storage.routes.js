@@ -3,8 +3,14 @@ import { listSupportedProviders } from '../integrations/storage/storageFactory.j
 import { requireAuth } from '../middlewares/auth.middleware.js';
 import { uploadSingleMedia } from '../middlewares/upload.middleware.js';
 import { storageService } from '../services/storage.service.js';
+import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+
+function storageSettingsUrl(status) {
+  const origin = (env.clientOrigins[0] || 'http://localhost:5173').replace(/\/+$/, '');
+  return `${origin}/settings/storage?drive=${status}`;
+}
 
 const router = Router();
 
@@ -21,19 +27,21 @@ router.get(
   })
 );
 
-// OAuth callback verifies signed state bound to userId — never exposes tokens to frontend JS
-router.get(
-  '/google/callback',
-  asyncHandler(async (req, res) => {
+// OAuth callback verifies signed state bound to userId — never exposes tokens to frontend JS.
+// Browser flow: always redirect back to frontend storage settings, never raw JSON.
+router.get('/google/callback', async (req, res) => {
+  try {
     const code = String(req.query.code || '');
     const state = String(req.query.state || '');
-    if (!code || !state) {
-      throw ApiError.badRequest('Missing OAuth code or state parameter');
+    if (req.query.error || !code || !state) {
+      return res.redirect(storageSettingsUrl('error'));
     }
-    const result = await storageService.handleGoogleCallback({ code, state });
-    res.json(result);
-  })
-);
+    await storageService.handleGoogleCallback({ code, state });
+    return res.redirect(storageSettingsUrl('connected'));
+  } catch {
+    return res.redirect(storageSettingsUrl('error'));
+  }
+});
 
 router.get(
   '/google/status',
