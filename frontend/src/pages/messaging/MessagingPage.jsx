@@ -4,6 +4,9 @@ import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
   FileText,
+  Phone,
+  Plus,
+  Smile,
   HardDrive,
   ImagePlus,
   Info,
@@ -57,6 +60,7 @@ export function MessagingPage() {
   const [replyTo, setReplyTo] = useState(null);
   const [editingMessage, setEditingMessage] = useState(null);
   const [attachOpen, setAttachOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(true);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
 
@@ -84,7 +88,7 @@ export function MessagingPage() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeConversation?.id, activeConversation?.messages?.length]);
+  }, [activeConversation?.id, activeConversation?.messages?.length, activeConversation?.typing]);
 
   const handleSelectConversation = (id) => {
     setActiveConversation(id);
@@ -221,8 +225,8 @@ export function MessagingPage() {
         {/* Pane 2: Center Messenger-inspired Chat Window */}
         <div
           className={cn(
-            'flex-1 min-w-0 flex flex-col h-full bg-bg/50',
-            mobileChatOpen ? 'flex' : 'hidden md:flex'
+            'flex-1 min-w-0 flex flex-col h-full bg-surface',
+            mobileChatOpen ? 'flex msg-slide-in md:animate-none' : 'hidden md:flex'
           )}
         >
           {!activeConversation ? (
@@ -311,18 +315,18 @@ export function MessagingPage() {
                           : 'Connect Drive'}
                     </span>
                   </Link>
+                  <button type="button" disabled title={isBangla ? 'কল এখনো চালু হয়নি' : 'Calls are not available yet'} aria-label="Voice call (not available yet)" className="h-9 w-9 rounded-full inline-flex items-center justify-center text-[#0084FF] opacity-50 cursor-not-allowed"><Phone className="h-5 w-5" /></button>
+                  <button type="button" disabled title={isBangla ? 'ভিডিও কল এখনো চালু হয়নি' : 'Video calls are not available yet'} aria-label="Video call (not available yet)" className="h-9 w-9 rounded-full inline-flex items-center justify-center text-[#0084FF] opacity-50 cursor-not-allowed"><Video className="h-5 w-5" /></button>
                   <button
                     type="button"
                     onClick={() => setShowInfo((v) => !v)}
                     aria-label="Toggle chat details"
                     className={cn(
                       'h-9 w-9 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer',
-                      showInfo
-                        ? 'bg-primary/10 text-primary dark:bg-secondary/20 dark:text-blue-200'
-                        : 'hover:bg-surface-muted text-ink-muted'
+                      showInfo ? 'bg-[#E7F3FF] text-[#0084FF] dark:bg-[#263951]' : 'hover:bg-surface-muted text-[#0084FF]'
                     )}
                   >
-                    <Info className="h-4 w-4" />
+                    <Info className="h-5 w-5" />
                   </button>
                 </div>
               </div>
@@ -338,46 +342,61 @@ export function MessagingPage() {
               )}
 
               {/* Messages scroll area */}
-              <div className="flex-1 overflow-y-auto px-4 py-5 space-y-3.5">
-                {activeConversation.messages.map((msg) => (
-                  <MessageBubble
-                    key={msg.id}
-                    message={msg}
-                    isMine={msg.senderId === currentUserId}
-                    showSenderName={activeConversation.type === 'group'}
-                    onReply={(target) => {
-                      setEditingMessage(null);
-                      setReplyTo(target);
-                    }}
-                    onReact={(msgId, emoji) =>
-                      toggleMessageReaction(activeConversation.id, msgId, emoji).catch((err) =>
-                        toast.error(err?.message || 'Failed.')
-                      )
-                    }
-                    onEdit={(target) => {
-                      setReplyTo(null);
-                      setEditingMessage(target);
-                      setMessageText(target.content);
-                    }}
-                    onDelete={async (target) => {
-                      try {
-                        await deleteMessage(activeConversation.id, target.id, {
-                          forEveryone: target.senderId === currentUserId,
-                        });
-                        toast.success(isBangla ? 'বার্তা মুছে ফেলা হয়েছে।' : 'Message deleted.');
-                      } catch (err) {
-                        toast.error(err?.message || 'Delete failed.');
-                      }
-                    }}
-                    onForward={() =>
-                      toast.info(
-                        isBangla
-                          ? 'মেসেজ ফরওয়ার্ড এখনো চালু হয়নি।'
-                          : 'Message forwarding is not available yet.'
-                      )
-                    }
-                  />
-                ))}
+              <div className="msg-scroll flex-1 overflow-y-auto px-3 sm:px-4 py-4">
+                {activeConversation.messages.map((msg, idx, arr) => {
+                  const prev = arr[idx - 1];
+                  const next = arr[idx + 1];
+                  const samePrev = prev && prev.senderId === msg.senderId && new Date(msg.createdAt) - new Date(prev.createdAt) < 5 * 60 * 1000;
+                  const sameNext = next && next.senderId === msg.senderId && new Date(next.createdAt) - new Date(msg.createdAt) < 5 * 60 * 1000;
+                  const groupPosition = samePrev && sameNext ? 'middle' : samePrev ? 'last' : sameNext ? 'first' : 'single';
+                  const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(msg.createdAt).toDateString();
+                  const isLastOwn = msg.senderId === currentUserId && !arr.slice(idx + 1).some((m) => m.senderId === currentUserId);
+                  return (
+                    <div key={msg.id} className={samePrev && !newDay ? 'mt-0.5' : 'mt-3'}>
+                      {newDay && (
+                        <div className="flex justify-center my-3">
+                          <span className="text-[11px] font-medium text-ink-muted">
+                            {new Date(msg.createdAt).toLocaleDateString(isBangla ? 'bn-BD' : 'en-US', { weekday: 'short', day: 'numeric', month: 'short' })}
+                            {' · '}
+                            {new Date(msg.createdAt).toLocaleTimeString(isBangla ? 'bn-BD' : 'en-US', { hour: 'numeric', minute: '2-digit' })}
+                          </span>
+                        </div>
+                      )}
+                      <MessageBubble
+                        message={msg}
+                        isMine={msg.senderId === currentUserId}
+                        showSenderName={activeConversation.type === 'group'}
+                        groupPosition={groupPosition}
+                        showAvatar={groupPosition === 'single' || groupPosition === 'last'}
+                        onReply={(target) => { setEditingMessage(null); setReplyTo(target); }}
+                        onReact={(msgId, emoji) => toggleMessageReaction(activeConversation.id, msgId, emoji).catch((err) => toast.error(err?.message || 'Failed.'))}
+                        onEdit={(target) => { setReplyTo(null); setEditingMessage(target); setMessageText(target.content); }}
+                        onDelete={async (target) => {
+                          try {
+                            await deleteMessage(activeConversation.id, target.id, { forEveryone: target.senderId === currentUserId });
+                            toast.success(isBangla ? 'বার্তা মুছে ফেলা হয়েছে।' : 'Message deleted.');
+                          } catch (err) { toast.error(err?.message || 'Delete failed.'); }
+                        }}
+                        onForward={() => toast.info(isBangla ? 'মেসেজ ফরওয়ার্ড এখনো চালু হয়নি।' : 'Message forwarding is not available yet.')}
+                      />
+                      {isLastOwn && msg.status === 'read' && activeConversation.type === 'private' && (
+                        <div className="flex justify-end mt-1 pr-1" title={isBangla ? 'দেখা হয়েছে' : 'Seen'}>
+                          <Avatar name={activeTitle} size="sm" className="[&>span]:h-3.5 [&>span]:w-3.5 [&>span]:text-[7px]" />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {activeConversation.typing && (
+                  <div className="flex items-end gap-1.5 mt-3 msg-pop" aria-label={isBangla ? 'লিখছেন' : 'Typing'}>
+                    <Avatar name={activeTitle} size="sm" className="[&>span]:h-7 [&>span]:w-7 [&>span]:text-[10px]" />
+                    <div className="flex items-center gap-1 rounded-[18px] bg-[#E4E6EB] dark:bg-[#3E4042] px-3 py-2.5">
+                      <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
+                      <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
+                      <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
+                    </div>
+                  </div>
+                )}
                 <div ref={endRef} />
               </div>
 
@@ -412,7 +431,7 @@ export function MessagingPage() {
               )}
 
               {/* Rounded Messenger-style composer */}
-              <div className="px-3 sm:px-4 py-3 border-t border-line bg-surface relative shrink-0">
+              <div className="px-2 sm:px-3 py-2 bg-surface relative shrink-0">
                 {attachOpen && (
                   <div
                     onMouseLeave={() => setAttachOpen(false)}
@@ -423,6 +442,7 @@ export function MessagingPage() {
                       { Icon: Video, bn: 'ভিডিও (MP4/WebM)', en: 'Video', color: 'text-primary dark:text-blue-300', accept: 'video/mp4,video/webm' },
                       { Icon: FileText, bn: 'ডকুমেন্ট (PDF/DOCX)', en: 'Document', color: 'text-accent-hover', accept: '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt' },
                       { Icon: Mic, bn: 'অডিও ফাইল', en: 'Audio file', color: 'text-success', accept: 'audio/*' },
+                      { Icon: Paperclip, bn: 'GIF পাঠান', en: 'Send GIF', color: 'text-[#0084FF]', accept: 'image/gif' },
                     ].map((item) => (
                       <button
                         key={item.en}
@@ -445,40 +465,45 @@ export function MessagingPage() {
                   onChange={handleFileSelected}
                 />
                 <form onSubmit={handleSend} className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setAttachOpen((v) => !v)}
-                    aria-label="Attach media"
-                    className="h-10 w-10 rounded-full hover:bg-surface-muted text-secondary inline-flex items-center justify-center shrink-0 cursor-pointer"
-                  >
-                    <Paperclip className="h-5 w-5" />
-                  </button>
+                  <button type="button" onClick={() => setAttachOpen((v) => !v)} aria-label="More actions" className="h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] inline-flex items-center justify-center shrink-0 cursor-pointer"><Plus className="h-6 w-6" /></button>
+                  <button type="button" onClick={() => handleAttachmentPick('image/jpeg,image/png,image/webp,image/gif')} aria-label="Send photo" className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer"><ImagePlus className="h-5 w-5" /></button>
+                  <button type="button" onClick={() => handleAttachmentPick('audio/*')} aria-label="Send voice/audio file" title={isBangla ? 'অডিও ফাইল পাঠান' : 'Send audio file'} className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer"><Mic className="h-5 w-5" /></button>
 
-                  <input
-                    type="text"
-                    value={messageText}
-                    onChange={(e) => handleTyping(e.target.value)}
-                    placeholder={isBangla ? 'একটি বার্তা লিখুন...' : 'Aa'}
-                    aria-label={isBangla ? 'বার্তা লিখুন' : 'Write a message'}
-                    className="flex-1 h-10 px-4 rounded-full bg-surface-muted text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/35"
-                  />
+                  <div className="relative flex-1">
+                    <input
+                      type="text"
+                      value={messageText}
+                      onChange={(e) => handleTyping(e.target.value)}
+                      placeholder="Aa"
+                      aria-label={isBangla ? 'বার্তা লিখুন' : 'Write a message'}
+                      className="w-full h-10 pl-4 pr-11 rounded-full bg-[#F0F2F5] dark:bg-[#3A3B3C] text-[15px] text-ink placeholder:text-ink-muted focus:outline-none"
+                    />
+                    <button type="button" onClick={() => setEmojiOpen((v) => !v)} aria-label="Emoji" className="absolute right-1.5 top-1/2 -translate-y-1/2 h-8 w-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#0084FF] inline-flex items-center justify-center cursor-pointer"><Smile className="h-5 w-5" /></button>
+                    {emojiOpen && (
+                      <div onMouseLeave={() => setEmojiOpen(false)} className="absolute bottom-full right-0 mb-2 z-30 grid grid-cols-6 gap-0.5 rounded-2xl border border-line bg-surface shadow-xl p-2">
+                        {['😀','😂','❤️','👍','😮','😢','😡','🎉','🙏','🔥','💡','📚'].map((e) => (
+                          <button key={e} type="button" onClick={() => { handleTyping(messageText + e); setEmojiOpen(false); }} className="h-9 w-9 rounded-full hover:bg-surface-muted hover:scale-125 transition-transform text-lg cursor-pointer">{e}</button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
                   {messageText.trim() ? (
                     <button
                       type="submit"
                       aria-label="Send message"
-                      className="h-10 w-10 rounded-full bg-gradient-to-br from-primary to-secondary text-white inline-flex items-center justify-center shrink-0 cursor-pointer hover:brightness-105 shadow-xs"
+                      className="h-9 w-9 rounded-full text-[#0084FF] hover:bg-[#E7F3FF] dark:hover:bg-white/10 inline-flex items-center justify-center shrink-0 cursor-pointer"
                     >
-                      <Send className="h-4 w-4" />
+                      <Send className="h-5 w-5" />
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={handleQuickLike}
                       aria-label="Send thumbs up"
-                      className="h-10 w-10 rounded-full hover:bg-surface-muted text-secondary inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      className="h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] inline-flex items-center justify-center shrink-0 cursor-pointer"
                     >
-                      <ThumbsUp className="h-5 w-5" />
+                      <ThumbsUp className="h-6 w-6 fill-[#0084FF]" />
                     </button>
                   )}
                 </form>

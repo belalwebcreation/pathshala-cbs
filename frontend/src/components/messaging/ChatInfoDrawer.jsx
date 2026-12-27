@@ -59,7 +59,7 @@ export function ChatInfoDrawer({
   };
 
   return (
-    <aside className="flex flex-col h-full bg-surface border-l border-line overflow-y-auto">
+    <aside className="msg-scroll flex flex-col h-full bg-surface border-l border-line overflow-y-auto">
       <div className="p-4 flex items-center justify-between border-b border-line lg:hidden">
         <span className="font-semibold text-sm text-ink">
           {isBangla ? 'চ্যাট তথ্য' : 'Chat Details'}
@@ -178,7 +178,7 @@ export function ChatInfoDrawer({
         </p>
         <Link
           to={ROUTES.STORAGE_SETTINGS}
-          className="inline-block text-xs font-semibold text-secondary hover:underline"
+          className="inline-block text-xs font-semibold text-[#0084FF] hover:underline"
         >
           {isBangla ? 'স্টোরেজ ম্যানেজ করুন →' : 'Manage storage →'}
         </Link>
@@ -199,7 +199,7 @@ export function ChatInfoDrawer({
               className={cn(
                 'flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors',
                 mediaTab === tab.key
-                  ? 'bg-primary text-white'
+                  ? 'bg-[#0084FF] text-white'
                   : 'bg-surface-muted text-ink-muted hover:text-ink'
               )}
             >

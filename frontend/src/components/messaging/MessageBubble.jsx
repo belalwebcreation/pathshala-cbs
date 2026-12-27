@@ -16,6 +16,7 @@ import {
 import { toast } from 'sonner';
 import { useTranslation } from '@/hooks/useTranslation';
 import { storageApi } from '@/services/api';
+import { Avatar } from '@/components/common/Avatar';
 import { cn, formatRelativeDate } from '@/utils/cn';
 
 const QUICK_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '💡'];
@@ -75,6 +76,8 @@ export function MessageBubble({
   message,
   isMine,
   showSenderName,
+  groupPosition = 'single',
+  showAvatar = true,
   onReply,
   onReact,
   onEdit,
@@ -98,26 +101,36 @@ export function MessageBubble({
   };
 
   return (
-    <div
-      className={cn(
-        'group flex flex-col max-w-[82%] sm:max-w-[70%]',
-        isMine ? 'ml-auto items-end' : 'mr-auto items-start'
-      )}
-    >
-      {showSenderName && !isMine && (
-        <span className="text-[11px] font-semibold text-ink-muted ml-3 mb-1">
+    <div className={cn('group msg-pop flex w-full', isMine ? 'justify-end' : 'justify-start')}>
+     <div className={cn('flex max-w-[85%] sm:max-w-[72%] flex-col', isMine ? 'items-end' : 'items-start')}>
+      {showSenderName && !isMine && (groupPosition === 'single' || groupPosition === 'first') && (
+        <span className="text-[11px] font-medium text-ink-muted ml-11 mb-0.5">
           {message.senderName}
         </span>
       )}
+      <div className="flex items-end gap-1.5">
+      {!isMine && (showAvatar ? (
+        <Avatar name={message.senderName} size="sm" className="[&>span]:h-7 [&>span]:w-7 [&>span]:text-[10px]" />
+      ) : (
+        <span className="w-7 shrink-0" aria-hidden="true" />
+      ))}
 
       <div className={cn('relative flex items-center gap-1.5', isMine && 'flex-row-reverse')}>
         {/* Bubble body (Messenger-style smooth rounded pills with Pathshala gradient) */}
         <div
           className={cn(
-            'relative rounded-[20px] px-4 py-2.5 shadow-xs space-y-2',
+            'relative px-3.5 py-2 space-y-2 text-[15px]',
             isMine
-              ? 'bg-gradient-to-br from-primary to-secondary text-white rounded-br-md'
-              : 'bg-surface border border-line text-ink rounded-bl-md'
+              ? cn('bg-[#0084FF] text-white',
+                  groupPosition === 'single' && 'rounded-[18px]',
+                  groupPosition === 'first' && 'rounded-[18px] rounded-br-[4px]',
+                  groupPosition === 'middle' && 'rounded-[18px] rounded-r-[4px]',
+                  groupPosition === 'last' && 'rounded-[18px] rounded-tr-[4px]')
+              : cn('bg-[#E4E6EB] text-[#050505] dark:bg-[#3E4042] dark:text-[#E4E6EB]',
+                  groupPosition === 'single' && 'rounded-[18px]',
+                  groupPosition === 'first' && 'rounded-[18px] rounded-bl-[4px]',
+                  groupPosition === 'middle' && 'rounded-[18px] rounded-l-[4px]',
+                  groupPosition === 'last' && 'rounded-[18px] rounded-tl-[4px]')
           )}
         >
           {/* Reply quote */}
@@ -200,13 +213,14 @@ export function MessageBubble({
             message.type !== 'voice' &&
             message.type !== 'audio' &&
             message.content && (
-              <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
+              <p className="leading-snug whitespace-pre-wrap break-words" title={new Date(message.createdAt).toLocaleString()}>
                 {message.content}
               </p>
             )
           )}
 
           {/* Meta line */}
+          {(groupPosition === 'single' || groupPosition === 'last' || message.edited) && (
           <div
             className={cn(
               'flex items-center justify-end gap-1 text-[10px] leading-none pt-0.5',
@@ -217,6 +231,7 @@ export function MessageBubble({
             <span>{formatRelativeDate(message.createdAt, lang)}</span>
             {isMine && <StatusIcon status={message.status} />}
           </div>
+          )}
         </div>
 
         {/* Floating hover action toolbar (Messenger style) */}
@@ -292,12 +307,13 @@ export function MessageBubble({
         </div>
       </div>
 
+      </div>
       {/* Overlapping reaction pills */}
       {message.reactions?.length > 0 && (
         <div
           className={cn(
-            'flex items-center gap-1 -mt-1.5 relative z-10 px-2 py-0.5 rounded-full bg-surface border border-line shadow-xs text-xs',
-            isMine ? 'mr-2' : 'ml-2'
+            'flex items-center gap-0.5 -mt-2 relative z-10 px-1.5 py-0.5 rounded-full bg-surface shadow-md text-[13px] leading-none',
+            isMine ? 'mr-2' : 'ml-9'
           )}
         >
           {message.reactions.map((r, i) => (
@@ -305,6 +321,7 @@ export function MessageBubble({
           ))}
         </div>
       )}
+     </div>
     </div>
   );
 }

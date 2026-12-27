@@ -90,7 +90,7 @@ export function ConversationSidebar({
                 className={cn(
                   'px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0',
                   active
-                    ? 'bg-primary text-white'
+                    ? 'bg-[#0084FF] text-white'
                     : 'bg-surface-muted text-ink-muted hover:text-ink'
                 )}
               >
@@ -131,7 +131,7 @@ export function ConversationSidebar({
       )}
 
       {/* Conversations List */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+      <div className="msg-scroll flex-1 overflow-y-auto p-2 space-y-0.5">
         {conversations.length === 0 ? (
           <div className="p-6 text-center text-xs text-ink-muted space-y-2">
             <Sparkles className="h-5 w-5 mx-auto opacity-50" />
@@ -153,8 +153,8 @@ export function ConversationSidebar({
                 className={cn(
                   'w-full flex items-center gap-3 p-2.5 rounded-2xl text-left transition-all cursor-pointer',
                   isSelected
-                    ? 'bg-primary/10 dark:bg-secondary/20'
-                    : 'hover:bg-surface-muted/80'
+                    ? 'bg-[#E7F3FF] dark:bg-[#263951]'
+                    : 'hover:bg-[#F2F2F2] dark:hover:bg-white/10'
                 )}
               >
                 <Avatar
@@ -194,8 +194,11 @@ export function ConversationSidebar({
                       {conv.isPinned && <Pin className="h-3 w-3 text-accent" />}
                       {conv.isMuted && <BellOff className="h-3 w-3 text-ink-muted" />}
                       {hasUnread && (
-                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-secondary text-white text-[10px] font-bold inline-flex items-center justify-center">
-                          {conv.unreadCount}
+                        <span className="flex items-center gap-1">
+                          <span className="h-2.5 w-2.5 rounded-full bg-[#0084FF]" aria-label="Unread" />
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#0084FF] text-white text-[10px] font-bold inline-flex items-center justify-center">
+                            {conv.unreadCount}
+                          </span>
                         </span>
                       )}
                     </div>
