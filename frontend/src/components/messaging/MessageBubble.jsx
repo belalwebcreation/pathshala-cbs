@@ -100,6 +100,16 @@ export function MessageBubble({
     }
   };
 
+  if (message.type === 'system') {
+    return (
+      <div className="msg-pop flex w-full justify-center px-2">
+        <p className="max-w-[90%] rounded-full bg-success/10 px-4 py-1.5 text-center text-xs font-medium text-ink">
+          {message.content}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className={cn('group msg-pop flex w-full', isMine ? 'justify-end' : 'justify-start')}>
      <div className={cn('flex max-w-[85%] sm:max-w-[72%] flex-col', isMine ? 'items-end' : 'items-start')}>

@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 
-export const MESSAGE_TYPES = ['text', 'image', 'video', 'audio', 'voice', 'document'];
+// 'system' messages are server-generated only (e.g. follow-back welcome);
+// the send-message validator excludes it so users cannot forge one.
+export const MESSAGE_TYPES = ['text', 'image', 'video', 'audio', 'voice', 'document', 'system'];
 
 const messageSchema = new mongoose.Schema(
   {

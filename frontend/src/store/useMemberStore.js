@@ -12,8 +12,10 @@ import { useAuthStore } from '@/store/useAuthStore';
  * Member features backed by /api/v1/users, /reviews, /reading-lists,
  * /challenges and /notifications (Phase 12). Starts empty; pages call
  * the load* actions and render Skeleton / EmptyState / error states.
- * Follow/block state is session-known only — the backend directory and
- * profile payloads do not include viewer-relative follow/block flags.
+ * Directory/profile payloads carry viewer-relative follow flags
+ * (isFollowing/followsMe/isMutual); loadMembers/loadProfile sync
+ * followingUsernames from them so buttons survive a refresh. Block state
+ * remains session-known only.
  */
 const RECENT_SEARCH_KEY = 'pathshala-recent-searches';
 
@@ -33,6 +35,29 @@ function saveRecentSearches(items) {
   } catch {
     // storage unavailable — search history simply won't persist
   }
+}
+
+function syncFollowing(state, members) {
+  const following = new Set(state.followingUsernames);
+  for (const m of members) {
+    if (!m.username) continue;
+    if (m.isFollowing) following.add(m.username);
+    else following.delete(m.username);
+  }
+  return [...following];
+}
+
+function applyFollowResult(set, username, result) {
+  set((state) => ({
+    followingUsernames: result.following
+      ? [...new Set([...state.followingUsernames, username])]
+      : state.followingUsernames.filter((u) => u !== username),
+    members: state.members.map((m) =>
+      m.username === username
+        ? { ...m, isFollowing: result.following, isMutual: Boolean(result.mutual) }
+        : m
+    ),
+  }));
 }
 
 export const useMemberStore = create((set, get) => ({
@@ -65,7 +90,11 @@ export const useMemberStore = create((set, get) => ({
         me && !items.some((m) => m.id === me.id) ? [me, ...items] : items;
       // Replace so search/filter results are never polluted by the
       // previous query; profile pages load their member separately.
-      set({ members: withMe, isLoading: false });
+      set((state) => ({
+        members: withMe,
+        followingUsernames: syncFollowing(state, items),
+        isLoading: false,
+      }));
       return items;
     } catch (error) {
       set({ isLoading: false, error });
@@ -79,6 +108,7 @@ export const useMemberStore = create((set, get) => ({
       members: state.members.some((m) => m.id === profile.id)
         ? state.members.map((m) => (m.id === profile.id ? { ...m, ...profile } : m))
         : [profile, ...state.members],
+      followingUsernames: syncFollowing(state, [profile]),
     }));
     return profile;
   },
@@ -151,16 +181,21 @@ export const useMemberStore = create((set, get) => ({
     return user;
   },
 
+  /** Returns { following, mutual, conversationId? } from the backend. */
   toggleFollow: async (username) => {
     const target = get().members.find((m) => m.username === username);
     if (!target || username === get().currentUsername) return null;
-    const { following } = await usersApi.toggleFollow(target.id);
-    set((state) => ({
-      followingUsernames: following
-        ? [...new Set([...state.followingUsernames, username])]
-        : state.followingUsernames.filter((u) => u !== username),
-    }));
-    return following;
+    const result = await usersApi.toggleFollow(target.id);
+    applyFollowResult(set, username, result);
+    return result;
+  },
+
+  /** Same, by id (notification follow-back, member may not be loaded). */
+  toggleFollowById: async (id, username = '') => {
+    if (!id) return null;
+    const result = await usersApi.toggleFollow(id);
+    if (username) applyFollowResult(set, username, result);
+    return result;
   },
 
   toggleBlock: async (username) => {

@@ -12,6 +12,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 import { cn, formatRelativeDate } from '@/utils/cn';
 import { presenceLabel } from '@/utils/presence';
+import { mutualRuleText } from '@/utils/followGate';
 
 const FILTERS = [
   { key: 'all', bn: 'সব', en: 'All' },
@@ -136,7 +137,16 @@ export function ConversationSidebar({
         {conversations.length === 0 ? (
           <div className="p-6 text-center text-xs text-ink-muted space-y-2">
             <Sparkles className="h-5 w-5 mx-auto opacity-50" />
-            <p>{isBangla ? 'কোনো কথোপকথন পাওয়া যায়নি।' : 'No conversations found.'}</p>
+            <p className="font-semibold text-ink">
+              {isBangla ? 'কোনো কথোপকথন পাওয়া যায়নি' : 'No conversations found'}
+            </p>
+            <p className="leading-relaxed">{mutualRuleText(isBangla)}</p>
+            <Link
+              to={ROUTES.MEMBERS}
+              className="inline-block pt-1 font-semibold text-secondary hover:underline"
+            >
+              {isBangla ? 'সদস্যদের খুঁজুন →' : 'Find members to follow →'}
+            </Link>
           </div>
         ) : (
           conversations.map((conv) => {

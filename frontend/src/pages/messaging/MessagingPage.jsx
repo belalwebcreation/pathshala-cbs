@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   FileText,
@@ -14,6 +14,7 @@ import {
   Paperclip,
   Send,
   ThumbsUp,
+  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -28,6 +29,11 @@ import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
 import { presenceLabel } from '@/utils/presence';
 import { getSocket } from '@/services/socketClient';
+import {
+  followBackRequiredText,
+  isFollowBackRequired,
+  mutualRuleText,
+} from '@/utils/followGate';
 
 export function MessagingPage() {
   const { isBangla } = useTranslation();
@@ -42,6 +48,11 @@ export function MessagingPage() {
   const toggleMessageReaction = useMessagingStore((s) => s.toggleMessageReaction);
   const toggleConversationFlag = useMessagingStore((s) => s.toggleConversationFlag);
   const loadConversations = useMessagingStore((s) => s.loadConversations);
+  const loadConversationDetail = useMessagingStore(
+    (s) => s.loadConversationDetail
+  );
+  const [searchParams] = useSearchParams();
+  const requestedConversationId = searchParams.get('conversation');
   const loadStorage = useMessagingStore((s) => s.loadStorage);
   const sendMediaMessage = useMessagingStore((s) => s.sendMediaMessage);
   const isLoading = useMessagingStore((s) => s.isLoading);
@@ -54,6 +65,38 @@ export function MessagingPage() {
     loadConversations().catch(() => {});
     loadStorage().catch(() => {});
   }, [loadConversations, loadStorage]);
+
+  // Deep link from follow-back notifications: /messages?conversation=<id>
+  useEffect(() => {
+    if (!requestedConversationId) return undefined;
+    let cancelled = false;
+    (async () => {
+      const list = await loadConversations().catch(() => []);
+      if (cancelled) return;
+      if (list.some((c) => c.id === requestedConversationId)) {
+        setActiveConversation(requestedConversationId);
+        setMobileChatOpen(true);
+        return;
+      }
+      try {
+        await loadConversationDetail(requestedConversationId);
+        if (!cancelled) {
+          setActiveConversation(requestedConversationId);
+          setMobileChatOpen(true);
+        }
+      } catch {
+        // Stale/foreign conversation link: stay on the inbox.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    requestedConversationId,
+    loadConversations,
+    loadConversationDetail,
+    setActiveConversation,
+  ]);
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
@@ -98,6 +141,16 @@ export function MessagingPage() {
     setMobileChatOpen(true);
   };
 
+  const reportSendError = (error, fallback) => {
+    if (isFollowBackRequired(error)) {
+      toast.error(followBackRequiredText(isBangla));
+      // The chat is no longer mutual: refresh so the inbox hides it.
+      loadConversations().catch(() => {});
+      return;
+    }
+    toast.error(error?.message || fallback);
+  };
+
   const handleSend = async (e) => {
     e?.preventDefault();
     if (!activeConversation) return;
@@ -124,14 +177,17 @@ export function MessagingPage() {
         socket.emit('typing:stop', { conversationId: activeConversation.id });
       }
     } catch (error) {
-      toast.error(error?.message || (isBangla ? 'বার্তা পাঠানো যায়নি।' : 'Could not send the message.'));
+      reportSendError(
+        error,
+        isBangla ? 'বার্তা পাঠানো যায়নি।' : 'Could not send the message.'
+      );
     }
   };
 
   const handleQuickLike = () => {
     if (!activeConversation) return;
-    sendMessage(activeConversation.id, { content: '👍', type: 'text' }).catch((error) =>
-      toast.error(error?.message || 'Failed.')
+    sendMessage(activeConversation.id, { content: '👍', type: 'text' }).catch(
+      (error) => reportSendError(error, 'Failed.')
     );
   };
 
@@ -180,6 +236,10 @@ export function MessagingPage() {
       setMessageText('');
       toast.success(isBangla ? 'মিডিয়া পাঠানো হয়েছে।' : 'Media sent.');
     } catch (error) {
+      if (isFollowBackRequired(error)) {
+        reportSendError(error, 'Failed.');
+        return;
+      }
       toast.error(
         error?.code === 'DRIVE_NOT_CONNECTED'
           ? isBangla
@@ -231,20 +291,43 @@ export function MessagingPage() {
           )}
         >
           {!activeConversation ? (
-            <div className="flex-1 flex items-center justify-center p-6 text-center text-sm text-ink-muted">
-              {isLoading
-                ? isBangla
-                  ? 'কথোপকথন লোড হচ্ছে…'
-                  : 'Loading conversations…'
-                : loadError
-                  ? loadError.message
-                  : conversations.length === 0
-                    ? isBangla
-                      ? 'এখনো কোনো কথোপকথন নেই। সদস্য প্রোফাইল থেকে বার্তা শুরু করুন।'
-                      : 'No conversations yet. Start one from a member profile.'
-                    : isBangla
-                      ? 'একটি কথোপকথন নির্বাচন করুন।'
-                      : 'Select a conversation to start messaging.'}
+            <div className="flex-1 flex items-center justify-center p-6">
+              {isLoading ? (
+                <p className="text-center text-sm text-ink-muted">
+                  {isBangla ? 'কথোপকথন লোড হচ্ছে…' : 'Loading conversations…'}
+                </p>
+              ) : loadError ? (
+                <p className="text-center text-sm text-ink-muted">
+                  {loadError.message}
+                </p>
+              ) : conversations.length === 0 ? (
+                <div className="max-w-md text-center space-y-3">
+                  <span className="mx-auto h-14 w-14 rounded-2xl bg-secondary/10 text-secondary inline-flex items-center justify-center">
+                    <Users className="h-7 w-7" aria-hidden="true" />
+                  </span>
+                  <h2 className="text-base font-bold text-ink">
+                    {isBangla
+                      ? 'এখনো কোনো ব্যক্তিগত চ্যাট নেই'
+                      : 'No private chats yet'}
+                  </h2>
+                  <p className="text-sm leading-relaxed text-ink-muted">
+                    {mutualRuleText(isBangla)}
+                  </p>
+                  <Link
+                    to={ROUTES.MEMBERS}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-primary-hover"
+                  >
+                    <Users className="h-4 w-4" aria-hidden="true" />
+                    {isBangla ? 'সদস্যদের খুঁজুন' : 'Find members to follow'}
+                  </Link>
+                </div>
+              ) : (
+                <p className="text-center text-sm text-ink-muted">
+                  {isBangla
+                    ? 'একটি কথোপকথন নির্বাচন করুন।'
+                    : 'Select a conversation to start messaging.'}
+                </p>
+              )}
             </div>
           ) : (
             <>

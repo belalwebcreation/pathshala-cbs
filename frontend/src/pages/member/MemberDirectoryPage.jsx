@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
-import { Search, Sparkles, UserMinus, UserPlus, Users } from 'lucide-react';
-import { toast } from 'sonner';
+import { Search, Sparkles, Users } from 'lucide-react';
 import { Card } from '@/components/common/Card';
 import { Badge } from '@/components/common/Badge';
 import { Avatar } from '@/components/common/Avatar';
-import { Button } from '@/components/common/Button';
+import { FollowButton } from '@/components/common/FollowButton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useMemberStore } from '@/store/useMemberStore';
@@ -18,8 +17,6 @@ export function MemberDirectoryPage() {
   const { isBangla } = useTranslation();
   const currentUsername = useMemberStore((s) => s.currentUsername);
   const members = useMemberStore((s) => s.members);
-  const followingUsernames = useMemberStore((s) => s.followingUsernames);
-  const toggleFollow = useMemberStore((s) => s.toggleFollow);
   const loadMembers = useMemberStore((s) => s.loadMembers);
   const isLoading = useMemberStore((s) => s.isLoading);
   const error = useMemberStore((s) => s.error);
@@ -154,7 +151,6 @@ export function MemberDirectoryPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredMembers.map((member) => {
               const isOwn = member.username === currentUsername;
-              const isFollowing = followingUsernames.includes(member.username);
               return (
                 <Card key={member.id} className="p-5 flex flex-col justify-between gap-4">
                   <div className="space-y-3">
@@ -173,7 +169,20 @@ export function MemberDirectoryPage() {
                           <p className="text-xs text-ink-muted truncate">@{member.username}</p>
                         </div>
                       </Link>
-                      {member.roleLabel && <Badge tone="primary">{member.roleLabel}</Badge>}
+                      <span className="flex shrink-0 flex-col items-end gap-1">
+                        {member.roleLabel && <Badge tone="primary">{member.roleLabel}</Badge>}
+                        {!isOwn && member.followsMe && (
+                          <Badge tone="success">
+                            {member.isFollowing
+                              ? isBangla
+                                ? 'বন্ধু 🤝'
+                                : 'Friends 🤝'
+                              : isBangla
+                                ? 'আপনাকে ফলো করেন'
+                                : 'Follows you'}
+                          </Badge>
+                        )}
+                      </span>
                     </div>
 
                     <p className="text-sm text-ink-muted line-clamp-2 leading-relaxed">
@@ -201,43 +210,7 @@ export function MemberDirectoryPage() {
                       {isBangla ? 'প্রোফাইল দেখুন →' : 'View profile →'}
                     </Link>
 
-                    {!isOwn && (
-                      <Button
-                        size="sm"
-                        variant={isFollowing ? 'outline' : 'primary'}
-                        onClick={async () => {
-                          try {
-                            const following = await toggleFollow(member.username);
-                            toast.success(
-                              following
-                                ? isBangla
-                                  ? 'ফলো করা হয়েছে।'
-                                  : 'Followed.'
-                                : isBangla
-                                  ? 'আনফলো করা হয়েছে।'
-                                  : 'Unfollowed.'
-                            );
-                          } catch (err) {
-                            toast.error(err?.message || 'Failed.');
-                          }
-                        }}
-                      >
-                        {isFollowing ? (
-                          <UserMinus className="h-3.5 w-3.5" />
-                        ) : (
-                          <UserPlus className="h-3.5 w-3.5" />
-                        )}
-                        <span>
-                          {isFollowing
-                            ? isBangla
-                              ? 'অনুসরণ করছেন'
-                              : 'Following'
-                            : isBangla
-                              ? 'ফলো'
-                              : 'Follow'}
-                        </span>
-                      </Button>
-                    )}
+                    {!isOwn && <FollowButton member={member} />}
                   </div>
                 </Card>
               );

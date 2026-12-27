@@ -7,17 +7,17 @@ import {
   Calendar,
   Flag,
   MapPin,
+  Lock,
   MessageSquare,
   Pencil,
   Star,
-  UserMinus,
-  UserPlus,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card } from '@/components/common/Card';
 import { Badge } from '@/components/common/Badge';
 import { Avatar } from '@/components/common/Avatar';
 import { Button } from '@/components/common/Button';
+import { FollowButton } from '@/components/common/FollowButton';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useMessagingStore } from '@/store/useMessagingStore';
@@ -30,6 +30,10 @@ import { BOOK_GENRES, READING_INTERESTS } from '@/constants/onboarding';
 import { ROUTES } from '@/constants/routes';
 import { getReactionTotal } from '@/utils/reactions';
 import { cn, formatRelativeDate } from '@/utils/cn';
+import {
+  followBackRequiredText,
+  isFollowBackRequired,
+} from '@/utils/followGate';
 
 const PROFILE_TABS = [
   { key: 'posts', bn: 'পোস্ট', en: 'Posts' },
@@ -192,6 +196,14 @@ export function ProfilePage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="text-xl sm:text-2xl font-bold text-ink">{member.fullName}</h1>
                     {member.roleLabel && <Badge tone="accent">{member.roleLabel}</Badge>}
+                    {!isOwn && member.followsMe && !isFollowing && (
+                      <Badge tone="success">
+                        {isBangla ? 'আপনাকে ফলো করেন' : 'Follows you'}
+                      </Badge>
+                    )}
+                    {!isOwn && member.followsMe && isFollowing && (
+                      <Badge tone="success">{isBangla ? 'বন্ধু 🤝' : 'Friends 🤝'}</Badge>
+                    )}
                   </div>
                   <p className="text-sm text-ink-muted">@{member.username}</p>
                 </div>
@@ -207,59 +219,93 @@ export function ProfilePage() {
                   </Link>
                 ) : (
                   <>
-                    <Button
-                      variant={isFollowing ? 'outline' : 'primary'}
-                      size="sm"
-                      disabled={isBlocked}
-                      onClick={async () => {
-                        try {
-                          const following = await toggleFollow(member.username);
-                          toast.success(
-                            following
-                              ? isBangla
-                                ? `${member.fullName}-কে ফলো করা হয়েছে।`
-                                : `Now following ${member.fullName}.`
-                              : isBangla
-                                ? `${member.fullName}-কে আনফলো করা হয়েছে।`
-                                : `Unfollowed ${member.fullName}.`
-                          );
-                        } catch (err) {
-                          toast.error(err?.message || 'Failed.');
-                        }
-                      }}
-                    >
-                      {isFollowing ? (
-                        <UserMinus className="h-3.5 w-3.5" />
-                      ) : (
-                        <UserPlus className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {isFollowing
-                          ? isBangla
-                            ? 'অনুসরণ করছেন'
-                            : 'Following'
-                          : isBangla
-                            ? 'ফলো করুন'
-                            : 'Follow'}
-                      </span>
-                    </Button>
+                    <FollowButton member={member} disabled={isBlocked} />
 
                     {member.privacy?.allowMessages !== false && !isBlocked && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={async () => {
-                          try {
-                            await startDirectConversation(member.id);
-                            navigate(ROUTES.MESSAGES);
-                          } catch (err) {
-                            toast.error(err?.message || 'Could not start conversation.');
+                      isFollowing && member.followsMe ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={async () => {
+                            try {
+                              const conversation =
+                                await startDirectConversation(member.id);
+                              navigate(
+                                `${ROUTES.MESSAGES}?conversation=${conversation.id}`
+                              );
+                            } catch (err) {
+                              toast.error(
+                                isFollowBackRequired(err)
+                                  ? followBackRequiredText(isBangla)
+                                  : err?.message ||
+                                      'Could not start conversation.'
+                              );
+                            }
+                          }}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          <span>{isBangla ? 'বার্তা' : 'Message'}</span>
+                        </Button>
+                      ) : isFollowing ? (
+                        <span
+                          title={
+                            isBangla
+                              ? 'ব্যক্তিগত চ্যাট শুধু পারস্পরিক follow থাকলেই চালু হয়। তিনি follow back করলেই এখান থেকে message করতে পারবেন।'
+                              : 'Private chat needs a mutual follow. Once they follow you back, you can message from here.'
                           }
-                        }}
-                      >
-                        <MessageSquare className="h-3.5 w-3.5" />
-                        <span>{isBangla ? 'বার্তা' : 'Message'}</span>
-                      </Button>
+                        >
+                          <Button variant="outline" size="sm" disabled>
+                            <Lock className="h-3.5 w-3.5" />
+                            <span>
+                              {isBangla
+                                ? 'Follow back পেলে message করতে পারবেন'
+                                : 'You can message after follow back'}
+                            </span>
+                          </Button>
+                        </span>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          title={
+                            isBangla
+                              ? 'ব্যক্তিগত চ্যাট শুধু পারস্পরিক follow থাকলেই চালু হয়।'
+                              : 'Private chat needs a mutual follow.'
+                          }
+                          onClick={async () => {
+                            try {
+                              const result = await toggleFollow(member.username);
+                              if (result?.mutual) {
+                                toast.success(
+                                  isBangla
+                                    ? `🎉 ${member.fullName} এখন আপনার বন্ধু! Messenger-এ চ্যাট খুলে গেছে।`
+                                    : `🎉 You and ${member.fullName} are now friends! Messenger chat is open.`
+                                );
+                                navigate(
+                                  result.conversationId
+                                    ? `${ROUTES.MESSAGES}?conversation=${result.conversationId}`
+                                    : ROUTES.MESSAGES
+                                );
+                              } else if (result?.following) {
+                                toast.info(followBackRequiredText(isBangla));
+                              }
+                            } catch (err) {
+                              toast.error(err?.message || 'Failed.');
+                            }
+                          }}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          <span>
+                            {member.followsMe
+                              ? isBangla
+                                ? 'Message করতে follow back করুন'
+                                : 'Follow back to message'
+                              : isBangla
+                                ? 'Message করতে follow করুন'
+                                : 'Follow to message'}
+                          </span>
+                        </Button>
+                      )
                     )}
 
                     <Button

@@ -1,5 +1,6 @@
 import { Conversation } from '../models/Conversation.js';
 import { ConversationParticipant } from '../models/ConversationParticipant.js';
+import { Follow } from '../models/Follow.js';
 import { Message } from '../models/Message.js';
 import { MessageDeletion } from '../models/MessageDeletion.js';
 import { MessageReaction } from '../models/MessageReaction.js';
@@ -11,6 +12,137 @@ import { ApiError } from '../utils/ApiError.js';
 
 function buildDirectKey(userA, userB) {
   return [String(userA), String(userB)].sort().join(':');
+}
+
+/**
+ * Direct (1:1) messaging rule: two members may chat privately only when
+ * the follow is mutual — A follows B AND B follows A. Group conversations
+ * are unaffected. Existing private conversations are never deleted when a
+ * follow is removed; they are hidden from the inbox and sending is blocked
+ * until the follow becomes mutual again.
+ */
+export const FOLLOW_BACK_SYSTEM_MESSAGE =
+  '🎉 নতুন ফলোয়ার যুক্ত হয়েছেন! এখন আপনারা Messenger-এ চ্যাট করতে পারবেন।';
+
+export function followBackRequiredError() {
+  return ApiError.forbidden(
+    'Direct messaging requires a mutual follow. You can message each other once you follow each other.',
+    'FOLLOW_BACK_REQUIRED'
+  );
+}
+
+export async function isMutualFollow(userA, userB) {
+  if (!userA || !userB || String(userA) === String(userB)) return false;
+  const [aFollowsB, bFollowsA] = await Promise.all([
+    Follow.exists({ followerId: userA, followingId: userB }),
+    Follow.exists({ followerId: userB, followingId: userA }),
+  ]);
+  return Boolean(aFollowsB && bFollowsA);
+}
+
+/** Subset of `otherIds` that mutually follow `userId` (one query). */
+async function mutualOtherIds(userId, otherIds) {
+  const ids = [...new Set(otherIds.map(String))].filter((id) => id !== String(userId));
+  if (!ids.length) return new Set();
+  const rows = await Follow.find({
+    $or: [
+      { followerId: userId, followingId: { $in: ids } },
+      { followerId: { $in: ids }, followingId: userId },
+    ],
+  })
+    .select('followerId followingId')
+    .lean();
+  const iFollow = new Set();
+  const followsMe = new Set();
+  for (const row of rows) {
+    if (String(row.followerId) === String(userId)) iFollow.add(String(row.followingId));
+    else followsMe.add(String(row.followerId));
+  }
+  return new Set(ids.filter((id) => iFollow.has(id) && followsMe.has(id)));
+}
+
+/**
+ * Get or create the 1:1 conversation WITHOUT the mutual-follow gate.
+ * Internal only: callers must have already established eligibility
+ * (getOrCreateDirect checks mutual follow; toggleFollow calls this at the
+ * moment a follow-back makes the pair mutual).
+ */
+async function ensureDirectConversation(userId, recipientId) {
+  const directKey = buildDirectKey(userId, recipientId);
+  let conversation = await Conversation.findOne({ directKey }).lean();
+
+  if (!conversation) {
+    try {
+      const created = await Conversation.create({
+        type: 'private',
+        directKey,
+        createdBy: userId,
+      });
+      conversation = created.toObject();
+    } catch (err) {
+      // Concurrent create lost the unique-directKey race: reuse the winner.
+      if (err?.code !== 11000) throw err;
+      conversation = await Conversation.findOne({ directKey }).lean();
+      if (!conversation) throw err;
+    }
+  }
+
+  // Idempotent membership (also revives a participant who had left).
+  await ConversationParticipant.bulkWrite(
+    [userId, recipientId].map((uid) => ({
+      updateOne: {
+        filter: { conversationId: conversation._id, userId: uid },
+        update: { $set: { leftAt: null }, $setOnInsert: { role: 'member' } },
+        upsert: true,
+      },
+    }))
+  );
+
+  return conversation;
+}
+
+/** Server-generated system message (e.g. follow-back welcome). */
+async function postSystemMessage(conversationId, senderId, content) {
+  const message = await Message.create({
+    conversationId,
+    senderId,
+    type: 'system',
+    content,
+    status: 'sent',
+  });
+  const participants = await ConversationParticipant.find({
+    conversationId,
+    leftAt: null,
+  })
+    .select('userId')
+    .lean();
+  await Promise.all([
+    Conversation.updateOne(
+      { _id: conversationId },
+      {
+        $set: {
+          lastMessageId: message._id,
+          lastMessagePreview: content.slice(0, 140),
+          lastMessageAt: new Date(),
+        },
+      }
+    ),
+    ConversationParticipant.updateMany(
+      { conversationId, userId: { $ne: senderId }, leftAt: null },
+      { $inc: { unreadCount: 1 } }
+    ),
+  ]);
+  emitToConversation(conversationId, 'message:new', {
+    conversationId: String(conversationId),
+    message,
+  });
+  for (const participant of participants) {
+    emitToUser(participant.userId, 'conversation:updated', {
+      conversationId: String(conversationId),
+      type: 'private',
+    });
+  }
+  return message;
 }
 
 async function assertParticipant(conversationId, userId) {
@@ -27,13 +159,16 @@ async function assertParticipant(conversationId, userId) {
 
 export const messagingService = {
   assertParticipant,
+  isMutualFollow,
+  ensureDirectConversation,
+  postSystemMessage,
 
   async listConversations(userId, { page = 1, limit = 20 }) {
     const skip = (page - 1) * limit;
+    // Fetch all memberships first: non-mutual private chats are hidden
+    // (data kept), so paging must happen after that filter.
     const memberships = await ConversationParticipant.find({ userId, leftAt: null })
       .sort({ isPinned: -1, updatedAt: -1 })
-      .skip(skip)
-      .limit(limit)
       .lean();
 
     const convIds = memberships.map((m) => m.conversationId);
@@ -60,7 +195,20 @@ export const messagingService = {
       })
       .filter(Boolean);
 
-    return { items, page, limit };
+    const privateOtherIds = items
+      .filter((c) => c.type === 'private' && c.directKey)
+      .map((c) => c.directKey.split(':').find((id) => id !== String(userId)))
+      .filter(Boolean);
+    const mutualIds = await mutualOtherIds(userId, privateOtherIds);
+    const visible = items.filter((c) => {
+      if (c.type !== 'private') return true;
+      const otherId = c.directKey?.split(':').find((id) => id !== String(userId));
+      // Legacy private rows without a directKey stay visible; gated sends
+      // still protect them.
+      return !otherId || mutualIds.has(otherId);
+    });
+
+    return { items: visible.slice(skip, skip + limit), page, limit };
   },
 
   async getOrCreateDirect(userId, recipientId) {
@@ -83,23 +231,11 @@ export const messagingService = {
       throw ApiError.forbidden('Messaging is unavailable due to a block setting', 'USER_BLOCKED');
     }
 
-    const directKey = buildDirectKey(userId, recipientId);
-    let conversation = await Conversation.findOne({ directKey }).lean();
-
-    if (!conversation) {
-      const created = await Conversation.create({
-        type: 'private',
-        directKey,
-        createdBy: userId,
-      });
-      await ConversationParticipant.insertMany([
-        { conversationId: created._id, userId, role: 'member' },
-        { conversationId: created._id, userId: recipientId, role: 'member' },
-      ]);
-      conversation = created.toObject();
+    if (!(await isMutualFollow(userId, recipientId))) {
+      throw followBackRequiredError();
     }
 
-    return conversation;
+    return ensureDirectConversation(userId, recipientId);
   },
 
   async getConversationDetail(conversationId, userId) {
@@ -147,6 +283,27 @@ export const messagingService = {
 
     if (conversation.type === 'group' && conversation.onlyAdminsCanSend && member.role !== 'admin') {
       throw ApiError.forbidden('Only group admins can send messages in this group');
+    }
+
+    if (data.type === 'system') {
+      throw ApiError.badRequest('System messages cannot be sent by members');
+    }
+
+    if (conversation.type === 'private') {
+      const otherId =
+        conversation.directKey?.split(':').find((id) => id !== String(senderId)) ||
+        (
+          await ConversationParticipant.findOne({
+            conversationId,
+            userId: { $ne: senderId },
+            leftAt: null,
+          })
+            .select('userId')
+            .lean()
+        )?.userId;
+      if (otherId && !(await isMutualFollow(senderId, otherId))) {
+        throw followBackRequiredError();
+      }
     }
 
     if (data.type === 'text' && !data.content) {

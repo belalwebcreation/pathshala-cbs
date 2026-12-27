@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { MessageCircle, Send, X, ChevronLeft, ExternalLink } from 'lucide-react';
+import { toast } from 'sonner';
 import { Avatar } from '@/components/common/Avatar';
 import { useMessagingStore } from '@/store/useMessagingStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
 import { presenceLabel } from '@/utils/presence';
+import {
+  followBackRequiredText,
+  isFollowBackRequired,
+  mutualRuleText,
+} from '@/utils/followGate';
 
 function convName(c) {
   return c.title || c.participant?.fullName || c.participant?.name || 'Chat';
@@ -40,7 +46,15 @@ export function FloatingMessenger() {
     const content = text.trim();
     if (!content || !activeId) return;
     setText('');
-    await sendMessage(activeId, { content }).catch(() => setText(content));
+    await sendMessage(activeId, { content }).catch((error) => {
+      setText(content);
+      toast.error(
+        isFollowBackRequired(error)
+          ? followBackRequiredText(isBangla)
+          : error?.message || (isBangla ? 'বার্তা পাঠানো যায়নি।' : 'Could not send the message.')
+      );
+      if (isFollowBackRequired(error)) loadConversations().catch(() => {});
+    });
   };
 
   return (
@@ -79,7 +93,21 @@ export function FloatingMessenger() {
           {!active ? (
             <div className="flex-1 overflow-y-auto p-2">
               {conversations.length === 0 && (
-                <p className="text-sm text-ink-muted text-center py-8">{isBangla ? 'কোনো কথোপকথন নেই' : 'No conversations yet'}</p>
+                <div className="px-4 py-8 text-center space-y-2">
+                  <p className="text-sm font-semibold text-ink">
+                    {isBangla ? 'কোনো কথোপকথন নেই' : 'No conversations yet'}
+                  </p>
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    {mutualRuleText(isBangla)}
+                  </p>
+                  <Link
+                    to={ROUTES.MEMBERS}
+                    onClick={() => setOpen(false)}
+                    className="inline-block pt-1 text-xs font-semibold text-secondary hover:underline"
+                  >
+                    {isBangla ? 'সদস্যদের খুঁজুন →' : 'Find members to follow →'}
+                  </Link>
+                </div>
               )}
               {conversations.map((c) => (
                 <button key={c.id} type="button" onClick={() => openChat(c.id)}
@@ -103,8 +131,12 @@ export function FloatingMessenger() {
             <>
               <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-1.5">
                 {(active.messages || []).map((m) => (
-                  <div key={m.id} className={cn('flex', m.isMine ? 'justify-end' : 'justify-start')}>
-                    {/^(\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u.test((m.content || m.text || '').trim()) ? (
+                  <div key={m.id} className={cn('flex', m.type === 'system' ? 'justify-center' : m.isMine ? 'justify-end' : 'justify-start')}>
+                    {m.type === 'system' ? (
+                      <p className="max-w-[90%] rounded-full bg-success/10 px-3 py-1.5 text-center text-xs font-medium text-ink">
+                        {m.content}
+                      </p>
+                    ) : /^(\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u.test((m.content || m.text || '').trim()) ? (
                       <div className="text-4xl leading-none py-0.5" aria-label={m.content || m.text}>{m.content || m.text}</div>
                     ) : (
                       <div className={cn('max-w-[78%] px-3 py-1.5 rounded-2xl text-sm break-words',

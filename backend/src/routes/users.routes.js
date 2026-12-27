@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../middlewares/auth.middleware.js';
+import { optionalAuth, requireAuth } from '../middlewares/auth.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { Follow } from '../models/Follow.js';
 import { UserBlock } from '../models/UserBlock.js';
@@ -15,6 +15,7 @@ const router = Router();
 
 router.get(
   '/',
+  optionalAuth,
   asyncHandler(async (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
@@ -25,6 +26,7 @@ router.get(
       sort: String(req.query.sort || 'recent'),
       page,
       limit,
+      viewerId: req.user?.id || null,
     });
     res.json(result);
   })
@@ -52,8 +54,9 @@ router.patch(
 
 router.get(
   '/:id',
+  optionalAuth,
   asyncHandler(async (req, res) => {
-    const user = await userService.getPublicProfile(req.params.id);
+    const user = await userService.getPublicProfile(req.params.id, req.user?.id || null);
     res.json({ user });
   })
 );

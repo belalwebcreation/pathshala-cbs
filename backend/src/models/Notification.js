@@ -6,6 +6,7 @@ export const NOTIFICATION_TYPES = [
   'reply',
   'mention',
   'follow',
+  'follow_back',
   'message',
   'group_invite',
   'group_update',

@@ -141,6 +141,14 @@
 
 ---
 
+### ✅ Messenger Mutual-Follow Gate (2026-12-27)
+- Direct (1:1) messaging only when mutual follow (A↔B); groups unaffected. `getOrCreateDirect`/`sendMessage` (private) return 403 `FOLLOW_BACK_REQUIRED`; `listConversations` hides non-mutual private chats (data kept, restored on re-follow)
+- Follow-back moment auto-opens the direct conversation with a `system` welcome message, `follow_back` notifications to BOTH members (Chat link `/messages?conversation=<id>`), socket `notification:new` + `conversation:updated`; one-way follow sends a `follow` notification. `toggleFollow` returns `{following, mutual, conversationId?}`
+- Profile/directory payloads carry viewer `isFollowing`/`followsMe`/`isMutual` (optionalAuth); UI: Follow / Following / Follow Back / Friends 🤝 states, honest locked Message button, mutual-rule inbox empty states, follow/follow-back notification actions, friendly 403 toasts
+- Tests: backend 61 tests, 59 pass, 0 fail, 2 skipped (9 new mutual-follow tests, mock/no-DB); frontend lint 0, build pass
+
+---
+
 ## Quick Verification Commands (Windows PowerShell)
 
 ```powershell

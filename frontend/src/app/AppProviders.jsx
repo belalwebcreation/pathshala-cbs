@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HelmetProvider } from 'react-helmet-async';
-import { Toaster } from 'sonner';
+import { toast, Toaster } from 'sonner';
 import { useUiStore } from '@/store/useUiStore';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useMemberStore } from '@/store/useMemberStore';
@@ -73,9 +73,22 @@ function SessionBootstrap() {
       messaging().loadConversations().catch(() => {});
       queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
     };
-    const onNotification = () => {
+    const onNotification = (payload) => {
       useMemberStore.getState().loadNotifications().catch(() => {});
       queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+      if (payload?.notification?.type === 'follow_back') {
+        const isBangla = useUiStore.getState().lang !== 'en';
+        toast.success(
+          isBangla
+            ? '🎉 নতুন বন্ধু যুক্ত হয়েছেন! এখন Messenger-এ চ্যাট করতে পারবেন।'
+            : '🎉 You have a new friend! Messenger chat is now open.'
+        );
+        messaging().loadConversations().catch(() => {});
+      }
+    };
+    const onConversationUpdated = () => {
+      messaging().loadConversations().catch(() => {});
+      queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
     };
 
     socket.on('connect', onConnect);
@@ -93,6 +106,7 @@ function SessionBootstrap() {
     socket.on('group:members_added', onGroupEvent);
     socket.on('group:member_removed', onGroupEvent);
     socket.on('notification:new', onNotification);
+    socket.on('conversation:updated', onConversationUpdated);
     if (socket.connected) onConnect();
 
     // Initial badge/conversation data + polling fallback while offline.
@@ -125,6 +139,7 @@ function SessionBootstrap() {
       socket.off('group:members_added', onGroupEvent);
       socket.off('group:member_removed', onGroupEvent);
       socket.off('notification:new', onNotification);
+      socket.off('conversation:updated', onConversationUpdated);
     };
   }, [userId]);
 

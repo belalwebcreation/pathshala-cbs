@@ -25,7 +25,7 @@ export const addGroupMembersSchema = z.object({
 });
 
 export const sendMessageSchema = z.object({
-  type: z.enum(MESSAGE_TYPES).default('text'),
+  type: z.enum(MESSAGE_TYPES.filter((t) => t !== 'system')).default('text'),
   content: z.string().trim().max(4000).default(''),
   replyToMessageId: objectIdSchema.optional(),
   attachmentId: objectIdSchema.optional(),

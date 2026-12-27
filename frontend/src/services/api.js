@@ -81,6 +81,11 @@ export function normalizeUser(user) {
       readReceipts: true,
     },
     stats: user.stats || {},
+    // Viewer-relative follow state (profile/directory payloads); direct
+    // messaging needs isMutual. Absent on auth payloads -> false.
+    isFollowing: Boolean(user.isFollowing),
+    followsMe: Boolean(user.followsMe),
+    isMutual: Boolean(user.isMutual),
     isModerator: ['super_admin', 'admin', 'moderator', 'content_moderator'].includes(user.role),
   };
 }
@@ -198,7 +203,14 @@ const NOTIFICATION_TEXT = {
   comment: { bn: 'আপনার পোস্টে মন্তব্য করেছেন।', en: 'commented on your post.' },
   reply: { bn: 'আপনার মন্তব্যের উত্তর দিয়েছেন।', en: 'replied to your comment.' },
   mention: { bn: 'একটি মন্তব্যে আপনাকে মেনশন করেছেন।', en: 'mentioned you in a comment.' },
-  follow: { bn: 'আপনাকে অনুসরণ করা শুরু করেছেন।', en: 'started following you.' },
+  follow: {
+    bn: 'আপনাকে ফলো করেছেন। Follow back করলেই Messenger-এ চ্যাট করতে পারবেন।',
+    en: 'started following you. Follow back to chat on Messenger.',
+  },
+  follow_back: {
+    bn: 'এর সঙ্গে এখন আপনি Messenger-এ চ্যাট করতে পারবেন! 🎉',
+    en: '— you can now chat together on Messenger! 🎉',
+  },
   message: { bn: 'আপনাকে একটি নতুন বার্তা পাঠিয়েছেন।', en: 'sent you a new message.' },
   group_invite: { bn: 'আপনাকে একটি গ্রুপে যোগ করেছেন।', en: 'added you to a group.' },
   group_update: { bn: 'গ্রুপে একটি আপডেট আছে।', en: 'posted a group update.' },
@@ -211,14 +223,19 @@ export function normalizeNotification(notification) {
   if (!notification) return null;
   const actor = authorOf(notification.actorId);
   const fallback = NOTIFICATION_TEXT[notification.type] || { bn: '', en: '' };
+  // Follow notifications carry a bilingual title/body for other surfaces;
+  // in-app we render the localized predicate after the actor's name.
+  const localized = ['follow', 'follow_back'].includes(notification.type);
   return {
     id: idOf(notification),
     type: notification.type,
     actorId: actor.id,
     actorName: actor.fullName || notification.title || 'পাঠশালা CBS টিম',
     actorUsername: actor.username,
-    textBn: notification.body || fallback.bn,
-    textEn: notification.body || fallback.en,
+    actorAvatarUrl: actor.avatarUrl || '',
+    title: notification.title || '',
+    textBn: localized ? fallback.bn : notification.body || fallback.bn,
+    textEn: localized ? fallback.en : notification.body || fallback.en,
     link: notification.link || '',
     createdAt: notification.createdAt,
     isRead: Boolean(notification.isRead),
