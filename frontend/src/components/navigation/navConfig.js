@@ -36,10 +36,7 @@ export function getMemberNavItems(t, userRole) {
     { to: ROUTES.DISCUSSIONS, label: t.nav.discussions, icon: MessagesSquare },
     { to: ROUTES.CHALLENGES, label: t.nav.challenges, icon: Trophy },
     ...(isAdmin ? [{ to: ROUTES.MEMBERS, label: t.nav.members, icon: Users }] : []),
-    { to: ROUTES.MESSAGES, label: t.nav.messages, icon: MessageSquare },
     { to: ROUTES.GROUPS, label: t.nav.groups, icon: Sparkles },
-    { to: ROUTES.NOTIFICATIONS, label: t.nav.notifications, icon: Bell },
-    { to: ROUTES.PROFILE, label: t.nav.profile, icon: User },
     { to: ROUTES.STORAGE_SETTINGS, label: t.nav.storage, icon: HardDrive },
     { to: ROUTES.SETTINGS, label: t.nav.settings, icon: Settings },
   ];
@@ -49,7 +46,7 @@ export function getMobileBottomNavItems(t) {
   return [
     { to: ROUTES.FEED, label: t.nav.feed, icon: Home },
     { to: ROUTES.EXPLORE, label: t.nav.explore, icon: Compass },
-    { to: ROUTES.MESSAGES, label: t.nav.messages, icon: MessageSquare },
+    { to: ROUTES.DISCUSSIONS, label: t.nav.discussions, icon: MessagesSquare },
     { to: ROUTES.NOTIFICATIONS, label: t.nav.notifications, icon: Bell },
     { to: ROUTES.PROFILE, label: t.nav.profile, icon: User },
   ];

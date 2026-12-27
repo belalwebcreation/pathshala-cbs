@@ -5,6 +5,7 @@ import { Bookmark, PenSquare } from 'lucide-react';
 import { PostComposer } from '@/components/posts/PostComposer';
 import { PostCard } from '@/components/posts/PostCard';
 import { Button } from '@/components/common/Button';
+import { Avatar } from '@/components/common/Avatar';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useFeedStore } from '@/store/useFeedStore';
@@ -100,6 +101,11 @@ export function FeedPage() {
     return list;
   }, [posts, activeTab, currentUser?.id]);
 
+  const activeAuthors = useMemo(() => {
+    const seen = new Map();
+    posts.forEach((post) => { if (post.author?.id && !seen.has(post.author.id)) seen.set(post.author.id, post.author); });
+    return [...seen.values()].slice(0, 10);
+  }, [posts]);
   const visiblePosts = filteredPosts.slice(0, visibleCount);
   const hasMore = visibleCount < filteredPosts.length;
 
@@ -111,37 +117,24 @@ export function FeedPage() {
         </title>
       </Helmet>
 
-      <div className="space-y-5">
-        {/* Feed header & dev notice */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold text-ink">
-              {isBangla ? 'কমিউনিটি ফিড' : 'Community Feed'}
-            </h1>
-            <p className="text-xs sm:text-sm text-ink-muted mt-0.5">
-              {isBangla
-                ? 'পাঠশালা CBS-এর সাম্প্রতিক আলোচনা, বই পর্যালোচনা ও ভাবনা।'
-                : 'Latest discussions, reviews, and literary conversations.'}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <Link to={ROUTES.SAVED_POSTS}>
-              <Button variant="outline" size="sm">
-                <Bookmark className="h-3.5 w-3.5" />
-                <span>
-                  {isBangla ? `সংরক্ষিত (${bookmarkedCount})` : `Saved (${bookmarkedCount})`}
+      <div className="space-y-4 max-w-[680px] mx-auto w-full">
+        {activeAuthors.length > 0 && (
+          <div className="flex gap-3 overflow-x-auto pb-1 px-0.5" aria-label={isBangla ? 'সক্রিয় সদস্য' : 'Active members'}>
+            {activeAuthors.map((author) => (
+              <Link key={author.id} to={`/members/${author.username || author.id}`} className="flex w-[72px] shrink-0 flex-col items-center gap-1.5 group">
+                <span className="rounded-full p-[2.5px] bg-gradient-to-tr from-accent to-secondary group-hover:scale-[1.03] transition-transform">
+                  <span className="block rounded-full border-2 border-surface overflow-hidden"><Avatar name={author.fullName || author.name || 'সদস্য'} src={author.avatarUrl} size="lg" /></span>
                 </span>
-              </Button>
-            </Link>
+                <span className="w-full truncate text-center text-[11px] font-medium text-ink-muted">{author.fullName || author.name}</span>
+              </Link>
+            ))}
           </div>
-        </div>
-
-        {/* Inline composer */}
+        )}
         <PostComposer compact onPublished={() => setActiveTab('all')} />
 
         {/* Feed category tabs */}
         <div
-          className="flex items-center gap-2 overflow-x-auto pb-1.5"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 card-surface !rounded-2xl px-2 py-2"
           role="tablist"
           aria-label="Feed categories"
         >
@@ -158,16 +151,19 @@ export function FeedPage() {
                   setVisibleCount(PAGE_SIZE);
                 }}
                 className={cn(
-                  'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap border transition-colors cursor-pointer shrink-0',
+                  'px-3 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0',
                   active
-                    ? 'bg-primary text-white border-primary shadow-sm'
-                    : 'bg-surface text-ink-muted border-line hover:text-ink hover:bg-surface-muted'
+                    ? 'bg-primary text-white shadow-sm'
+                    : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
                 )}
               >
                 {isBangla ? tab.bn : tab.en}
               </button>
             );
           })}
+          <Link to={ROUTES.SAVED_POSTS} className="ml-auto inline-flex shrink-0 items-center gap-1 px-3 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold text-ink-muted hover:text-ink hover:bg-surface-muted">
+            <Bookmark className="h-3.5 w-3.5" />{isBangla ? `সংরক্ষিত (${bookmarkedCount})` : `Saved (${bookmarkedCount})`}
+          </Link>
         </div>
 
         {/* Posts stream */}

@@ -4,13 +4,11 @@ import {
   Bell,
   LogOut,
   Menu,
-  PenSquare,
   Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/common/BrandLogo';
-import { Button } from '@/components/common/Button';
 import { ThemeToggle } from '@/components/common/ThemeToggle';
 import { LanguageToggle } from '@/components/common/LanguageToggle';
 import { Badge } from '@/components/common/Badge';
@@ -26,6 +24,7 @@ import { DISCUSSION_CATEGORIES } from '@/constants';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
 import { FloatingMessenger } from '@/components/messaging/FloatingMessenger';
+import { useFeedStore } from '@/store/useFeedStore';
 
 export function MemberLayout() {
   const { t, isBangla } = useTranslation();
@@ -33,6 +32,7 @@ export function MemberLayout() {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const unreadNotifications = useMemberStore((s) => s.unreadNotificationCount);
+  const announcements = useFeedStore((s) => s.posts).filter((post) => post.postType === 'announcement').slice(0, 3);
   const isAdmin = ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'].includes(
     user?.role
   );
@@ -77,12 +77,6 @@ export function MemberLayout() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Link to={ROUTES.CREATE_POST} className="hidden sm:inline-flex">
-              <Button variant="primary" size="sm">
-                <PenSquare className="h-4 w-4" />
-                <span>{t.nav.createPost}</span>
-              </Button>
-            </Link>
             <Link
               to={ROUTES.NOTIFICATIONS}
               aria-label={t.nav.notifications}
@@ -147,10 +141,10 @@ export function MemberLayout() {
                     onClick={() => setDrawerOpen(false)}
                     className={({ isActive }) =>
                       cn(
-                        'flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors',
+                        'flex items-center gap-3 px-3 py-2.5 rounded-xl text-[15px] font-medium transition-colors',
                         isActive
-                          ? 'bg-primary text-white shadow-sm'
-                          : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
+                          ? 'bg-primary/10 text-primary dark:text-blue-200 shadow-none'
+                          : 'text-ink hover:bg-surface-muted'
                       )
                     }
                   >
@@ -171,9 +165,8 @@ export function MemberLayout() {
                 <span>{t.nav.admin}</span>
               </Link>
               )}
-              <div className="flex items-center justify-between pt-1">
+              <div className="flex items-center justify-between pt-1 sm:hidden">
                 <LanguageToggle />
-                <ThemeToggle />
               </div>
             </div>
           </aside>
@@ -192,7 +185,7 @@ export function MemberLayout() {
         {/* Desktop left navigation sidebar */}
         <aside className="hidden lg:block">
           <div className="sticky top-21 space-y-4">
-            <nav className="card-surface p-3 space-y-1" aria-label="Member navigation">
+            <nav className="p-1 space-y-0.5" aria-label="Member navigation">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 return (
@@ -201,10 +194,10 @@ export function MemberLayout() {
                     to={item.to}
                     className={({ isActive }) =>
                       cn(
-                        'flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors',
+                        'flex items-center gap-3 px-3 py-2.5 rounded-xl text-[15px] font-medium transition-colors',
                         isActive
-                          ? 'bg-primary text-white shadow-sm'
-                          : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
+                          ? 'bg-primary/10 text-primary dark:text-blue-200 shadow-none'
+                          : 'text-ink hover:bg-surface-muted'
                       )
                     }
                   >
@@ -239,6 +232,14 @@ export function MemberLayout() {
         {!isWideWorkspace && (
           <aside className="hidden xl:block">
             <div className="sticky top-21 space-y-4">
+              {announcements.length > 0 && (
+                <div className="card-surface p-5 space-y-3">
+                  <h2 className="text-sm font-semibold text-ink">{isBangla ? 'ঘোষণা' : 'Announcements'}</h2>
+                  {announcements.map((post) => (
+                    <Link key={post.id} to={`/posts/${post.id}`} className="block text-sm text-ink-muted hover:text-primary line-clamp-2">{post.title || post.content}</Link>
+                  ))}
+                </div>
+              )}
               <div className="card-surface p-5 space-y-3">
                 <h2 className="text-sm font-semibold text-ink">
                   {isBangla ? 'আলোচনার বিষয়সমূহ' : 'Discussion Categories'}
