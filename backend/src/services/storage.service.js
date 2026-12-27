@@ -1,0 +1,388 @@
+import jwt from 'jsonwebtoken';
+import { env } from '../config/env.js';
+import {
+  DRIVE_MINIMAL_SCOPE,
+} from '../integrations/storage/GoogleDriveStorageProvider.js';
+import { getStorageProvider } from '../integrations/storage/storageFactory.js';
+import { ConnectedStorageAccount } from '../models/ConnectedStorageAccount.js';
+import { ConversationParticipant } from '../models/ConversationParticipant.js';
+import { MessageAttachment } from '../models/MessageAttachment.js';
+import { StorageFile } from '../models/StorageFile.js';
+import { StorageOperationLog } from '../models/StorageOperationLog.js';
+import { StoragePermission } from '../models/StoragePermission.js';
+import { User } from '../models/User.js';
+import { ApiError } from '../utils/ApiError.js';
+import { decryptSecret, encryptSecret } from '../utils/tokenCipher.js';
+
+function signOAuthState(userId) {
+  return jwt.sign({ sub: String(userId), purpose: 'drive_oauth' }, env.JWT_ACCESS_SECRET, {
+    expiresIn: '10m',
+  });
+}
+
+function verifyOAuthState(stateToken) {
+  try {
+    const payload = jwt.verify(stateToken, env.JWT_ACCESS_SECRET);
+    if (payload.purpose !== 'drive_oauth' || !payload.sub) {
+      throw new Error('Invalid purpose');
+    }
+    return String(payload.sub);
+  } catch {
+    throw ApiError.badRequest('Invalid or expired OAuth state parameter', null, 'INVALID_OAUTH_STATE');
+  }
+}
+
+async function logOp({ userId, provider = 'google_drive', operation, outcome, errorCode = '', sizeBytes = 0 }) {
+  await StorageOperationLog.create({
+    userId,
+    provider,
+    operation,
+    outcome,
+    errorCode,
+    sizeBytes,
+  }).catch(() => {});
+}
+
+async function getValidDriveAccessToken(userId) {
+  const account = await ConnectedStorageAccount.findOne({
+    userId,
+    provider: 'google_drive',
+  }).select('+encryptedAccessToken +encryptedRefreshToken +accountEmailHint');
+
+  if (!account || account.status === 'disconnected') {
+    throw ApiError.badRequest(
+      'Personal Google Drive is not connected. Connect Drive in Storage Settings first.',
+      null,
+      'DRIVE_NOT_CONNECTED'
+    );
+  }
+  if (account.status === 'revoked') {
+    throw ApiError.unauthorized(
+      'Google Drive permission was revoked. Please reconnect Drive.',
+      'DRIVE_TOKEN_REVOKED'
+    );
+  }
+
+  const now = Date.now();
+  const notExpired = account.tokenExpiresAt && account.tokenExpiresAt.getTime() - 60000 > now;
+  if (notExpired && account.encryptedAccessToken) {
+    return { accessToken: decryptSecret(account.encryptedAccessToken), account };
+  }
+
+  if (!account.encryptedRefreshToken) {
+    account.status = 'expired';
+    await account.save();
+    throw ApiError.unauthorized('Google Drive token expired; please reconnect.', 'DRIVE_TOKEN_EXPIRED');
+  }
+
+  const drive = getStorageProvider('google_drive');
+  try {
+    const refreshToken = decryptSecret(account.encryptedRefreshToken);
+    const refreshed = await drive.refreshAccessToken(refreshToken);
+    account.encryptedAccessToken = encryptSecret(refreshed.access_token);
+    account.tokenExpiresAt = refreshed.expiry_date
+      ? new Date(refreshed.expiry_date)
+      : new Date(Date.now() + 3600 * 1000);
+    account.status = 'connected';
+    await account.save();
+    return { accessToken: refreshed.access_token, account };
+  } catch (err) {
+    account.status = 'revoked';
+    await account.save();
+    await logOp({ userId, operation: 'access', outcome: 'revoked', errorCode: err.code || 'REFRESH_FAILED' });
+    throw ApiError.unauthorized('Google Drive access could not be refreshed; please reconnect.', 'DRIVE_TOKEN_REVOKED');
+  }
+}
+
+export const storageService = {
+  createGoogleConnectUrl(userId) {
+    const drive = getStorageProvider('google_drive');
+    const state = signOAuthState(userId);
+    return { url: drive.buildAuthUrl(state), scope: DRIVE_MINIMAL_SCOPE };
+  },
+
+  async handleGoogleCallback({ code, state }) {
+    const userId = verifyOAuthState(state);
+    const drive = getStorageProvider('google_drive');
+
+    const tokens = await drive.exchangeCodeForTokens(code);
+    if (!tokens.access_token) {
+      throw ApiError.internal('Google did not return an access token', 'OAUTH_TOKEN_MISSING');
+    }
+
+    const quota = await drive.checkStorageAvailability({ accessToken: tokens.access_token }).catch(() => ({}));
+
+    const update = {
+      status: 'connected',
+      scope: DRIVE_MINIMAL_SCOPE,
+      accountEmailHint: quota.emailAddress || '',
+      encryptedAccessToken: encryptSecret(tokens.access_token),
+      tokenExpiresAt: tokens.expiry_date
+        ? new Date(tokens.expiry_date)
+        : new Date(Date.now() + 3600 * 1000),
+      quotaUsedBytes: quota.usageBytes ?? null,
+      quotaLimitBytes: quota.limitBytes ?? null,
+      lastCheckedAt: new Date(),
+      disconnectedAt: null,
+    };
+    if (tokens.refresh_token) {
+      update.encryptedRefreshToken = encryptSecret(tokens.refresh_token);
+    }
+
+    await ConnectedStorageAccount.findOneAndUpdate(
+      { userId, provider: 'google_drive' },
+      { $set: update },
+      { upsert: true, new: true }
+    );
+
+    await logOp({ userId, operation: 'connect', outcome: 'success' });
+    return { connected: true, scope: DRIVE_MINIMAL_SCOPE };
+  },
+
+  async getGoogleStatus(userId) {
+    const account = await ConnectedStorageAccount.findOne({
+      userId,
+      provider: 'google_drive',
+    }).lean();
+
+    if (!account) {
+      return {
+        provider: 'google_drive',
+        connected: false,
+        status: 'disconnected',
+        scope: DRIVE_MINIMAL_SCOPE,
+        quotaUsedBytes: null,
+        quotaLimitBytes: null,
+        lastCheckedAt: null,
+      };
+    }
+
+    return {
+      provider: 'google_drive',
+      connected: account.status === 'connected',
+      status: account.status,
+      scope: account.scope,
+      quotaUsedBytes: account.quotaUsedBytes,
+      quotaLimitBytes: account.quotaLimitBytes,
+      lastCheckedAt: account.lastCheckedAt,
+    };
+  },
+
+  async disconnectGoogle(userId) {
+    const account = await ConnectedStorageAccount.findOne({
+      userId,
+      provider: 'google_drive',
+    }).select('+encryptedAccessToken +encryptedRefreshToken');
+
+    if (!account) {
+      return { disconnected: true };
+    }
+
+    const drive = getStorageProvider('google_drive');
+    const tokenToRevoke = account.encryptedRefreshToken
+      ? decryptSecret(account.encryptedRefreshToken)
+      : account.encryptedAccessToken
+        ? decryptSecret(account.encryptedAccessToken)
+        : '';
+
+    await drive.revokeToken(tokenToRevoke);
+
+    account.status = 'disconnected';
+    account.encryptedAccessToken = '';
+    account.encryptedRefreshToken = '';
+    account.tokenExpiresAt = null;
+    account.disconnectedAt = new Date();
+    await account.save();
+
+    await logOp({ userId, operation: 'disconnect', outcome: 'success' });
+    return { disconnected: true };
+  },
+
+  async uploadConversationMedia({ userId, conversationId, file }) {
+    // 1. Verify sender is an authorized participant of the conversation
+    const membership = await ConversationParticipant.exists({
+      conversationId,
+      userId,
+      leftAt: null,
+    });
+    if (!membership) {
+      throw ApiError.forbidden('You are not a member of this conversation');
+    }
+
+    // 2. Acquire verified Drive access token (never silently fall back without consent)
+    const { accessToken } = await getValidDriveAccessToken(userId);
+    const drive = getStorageProvider('google_drive');
+
+    // 3. Upload file to sender's personal Google Drive
+    let uploaded;
+    try {
+      uploaded = await drive.uploadFile({
+        accessToken,
+        buffer: file.buffer,
+        fileName: file.originalname,
+        mimeType: file.mimetype,
+      });
+    } catch (err) {
+      await logOp({
+        userId,
+        operation: 'upload',
+        outcome: err.code === 'DRIVE_QUOTA_EXCEEDED' ? 'quota_exceeded' : 'failed',
+        errorCode: err.code || 'UPLOAD_FAILED',
+        sizeBytes: file.size,
+      });
+      throw err;
+    }
+
+    // 4. Persist metadata ONLY in MongoDB (file remains private by default)
+    const storageFile = await StorageFile.create({
+      ownerId: userId,
+      conversationId,
+      provider: 'google_drive',
+      providerFileId: uploaded.providerFileId,
+      originalName: uploaded.fileName,
+      mimeType: uploaded.mimeType,
+      sizeBytes: uploaded.sizeBytes,
+      isPublic: false,
+      referenceCount: 1,
+      status: 'active',
+    });
+
+    const attachment = await MessageAttachment.create({
+      conversationId,
+      ownerId: userId,
+      storageFileId: storageFile._id,
+      fileName: uploaded.fileName,
+      mimeType: uploaded.mimeType,
+      sizeBytes: uploaded.sizeBytes,
+    });
+
+    // 5. Grant authorized reader permissions to other participants with verified Google emails
+    const otherMembers = await ConversationParticipant.find({
+      conversationId,
+      userId: { $ne: userId },
+      leftAt: null,
+    })
+      .select('userId')
+      .lean();
+
+    const recipientUsers = otherMembers.length
+      ? await User.find({ _id: { $in: otherMembers.map((m) => m.userId) } })
+          .select('+email emailVerified authProvider')
+          .lean()
+      : [];
+
+    const sharingSummary = [];
+    for (const recipient of recipientUsers) {
+      if (recipient.authProvider !== 'google' || !recipient.emailVerified || !recipient.email) {
+        await StoragePermission.create({
+          storageFileId: storageFile._id,
+          grantedToUserId: recipient._id,
+          status: 'pending',
+          lastError: 'Recipient does not have a verified Google account email',
+        });
+        sharingSummary.push({ userId: String(recipient._id), status: 'pending' });
+        continue;
+      }
+
+      try {
+        const perm = await drive.shareFile({
+          accessToken,
+          providerFileId: uploaded.providerFileId,
+          recipientEmail: recipient.email,
+        });
+        await StoragePermission.create({
+          storageFileId: storageFile._id,
+          grantedToUserId: recipient._id,
+          providerPermissionId: perm.permissionId,
+          status: 'granted',
+        });
+        sharingSummary.push({ userId: String(recipient._id), status: 'granted' });
+      } catch (err) {
+        await StoragePermission.create({
+          storageFileId: storageFile._id,
+          grantedToUserId: recipient._id,
+          status: 'failed',
+          lastError: err.message,
+        });
+        sharingSummary.push({ userId: String(recipient._id), status: 'failed' });
+      }
+    }
+
+    await logOp({
+      userId,
+      operation: 'upload',
+      outcome: 'success',
+      sizeBytes: uploaded.sizeBytes,
+    });
+
+    return {
+      storageFile: {
+        id: String(storageFile._id),
+        provider: storageFile.provider,
+        fileName: storageFile.originalName,
+        mimeType: storageFile.mimeType,
+        sizeBytes: storageFile.sizeBytes,
+        isPublic: false,
+      },
+      attachmentId: String(attachment._id),
+      sharingSummary,
+    };
+  },
+
+  async getAuthorizedFileAccess({ fileId, requesterId }) {
+    const file = await StorageFile.findOne({ _id: fileId, status: 'active' }).lean();
+    if (!file) throw ApiError.notFound('Media file not found', 'FILE_NOT_FOUND');
+
+    // Verify conversation membership if tied to a conversation
+    if (file.conversationId) {
+      const isMember = await ConversationParticipant.exists({
+        conversationId: file.conversationId,
+        userId: requesterId,
+        leftAt: null,
+      });
+      if (!isMember) {
+        throw ApiError.forbidden('You are not authorized to access this media file');
+      }
+    } else if (String(file.ownerId) !== String(requesterId)) {
+      throw ApiError.forbidden('You are not authorized to access this file');
+    }
+
+    const { accessToken } = await getValidDriveAccessToken(file.ownerId);
+    const drive = getStorageProvider(file.provider);
+    const access = await drive.getAuthorizedFileAccess({
+      accessToken,
+      providerFileId: file.providerFileId,
+    });
+
+    await logOp({ userId: requesterId, provider: file.provider, operation: 'access', outcome: 'success' });
+    return access;
+  },
+
+  async safeDeleteFile({ fileId, requesterId }) {
+    const file = await StorageFile.findById(fileId);
+    if (!file || file.status === 'deleted') throw ApiError.notFound('File not found');
+
+    if (String(file.ownerId) !== String(requesterId)) {
+      throw ApiError.forbidden('Only the file owner can delete this file');
+    }
+
+    // Safe reference tracking: never delete a shared Drive file while other messages reference it
+    if (file.referenceCount > 1) {
+      file.referenceCount -= 1;
+      await file.save();
+      return { deleted: false, referenceCount: file.referenceCount };
+    }
+
+    const { accessToken } = await getValidDriveAccessToken(file.ownerId);
+    const drive = getStorageProvider(file.provider);
+    await drive.deleteFile({ accessToken, providerFileId: file.providerFileId });
+
+    file.status = 'deleted';
+    file.referenceCount = 0;
+    file.deletedAt = new Date();
+    await file.save();
+
+    await logOp({ userId: requesterId, provider: file.provider, operation: 'delete', outcome: 'success' });
+    return { deleted: true };
+  },
+};

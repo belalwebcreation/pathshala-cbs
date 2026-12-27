@@ -1,0 +1,74 @@
+import { Router } from 'express';
+import { requireAuth } from '../middlewares/auth.middleware.js';
+import { validate } from '../middlewares/validate.middleware.js';
+import { messagingService } from '../services/messaging.service.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import {
+  conversationFlagsSchema,
+  createDirectConversationSchema,
+  sendMessageSchema,
+} from '../validators/messaging.validator.js';
+
+const router = Router();
+
+router.use(requireAuth);
+
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const result = await messagingService.listConversations(req.user.id, { page, limit });
+    res.json(result);
+  })
+);
+
+router.post(
+  '/',
+  validate(createDirectConversationSchema),
+  asyncHandler(async (req, res) => {
+    const conversation = await messagingService.getOrCreateDirect(
+      req.user.id,
+      req.body.recipientId
+    );
+    res.status(201).json({ conversation });
+  })
+);
+
+router.get(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const result = await messagingService.getConversationDetail(req.params.id, req.user.id);
+    res.json(result);
+  })
+);
+
+router.patch(
+  '/:id/flags',
+  validate(conversationFlagsSchema),
+  asyncHandler(async (req, res) => {
+    const membership = await messagingService.updateFlags(req.params.id, req.user.id, req.body);
+    res.json({ membership });
+  })
+);
+
+router.get(
+  '/:id/messages',
+  asyncHandler(async (req, res) => {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+    const result = await messagingService.listMessages(req.params.id, req.user.id, { page, limit });
+    res.json(result);
+  })
+);
+
+router.post(
+  '/:id/messages',
+  validate(sendMessageSchema),
+  asyncHandler(async (req, res) => {
+    const message = await messagingService.sendMessage(req.params.id, req.user.id, req.body);
+    res.status(201).json({ message });
+  })
+);
+
+export default router;

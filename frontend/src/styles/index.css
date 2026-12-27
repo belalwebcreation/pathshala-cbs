@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* Brand Colors */
+  --color-primary: #243B64;
+  --color-primary-hover: #1B2E4F;
+  --color-primary-soft: #E9EEF7;
+  --color-secondary: #3563A9;
+  --color-secondary-hover: #2A508B;
+  --color-accent: #E8A83E;
+  --color-accent-hover: #D49328;
+  --color-accent-soft: #FDF4E3;
+
+  /* Semantic Status */
+  --color-success: #16A34A;
+  --color-warning: #F59E0B;
+  --color-danger: #DC2626;
+
+  /* Surface Tokens (CSS variable backed for smooth dark mode) */
+  --color-bg: var(--surface-bg);
+  --color-surface: var(--surface-card);
+  --color-surface-muted: var(--surface-muted);
+  --color-ink: var(--text-main);
+  --color-ink-muted: var(--text-secondary);
+  --color-line: var(--border-default);
+
+  /* Typography */
+  --font-sans: "Hind Siliguri", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-en: "Inter", "Hind Siliguri", system-ui, -apple-system, sans-serif;
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px rgba(23, 32, 51, 0.04), 0 4px 16px rgba(36, 59, 100, 0.05);
+  --shadow-elevated: 0 10px 30px rgba(36, 59, 100, 0.12);
+}
+
+:root {
+  --surface-bg: #F5F7FB;
+  --surface-card: #FFFFFF;
+  --surface-muted: #EEF2F8;
+  --text-main: #172033;
+  --text-secondary: #64748B;
+  --border-default: #E2E8F0;
+  color-scheme: light;
+}
+
+.dark {
+  --surface-bg: #0D1422;
+  --surface-card: #151F33;
+  --surface-muted: #1D2A42;
+  --text-main: #F1F5F9;
+  --text-secondary: #94A3B8;
+  --border-default: #263550;
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html[lang="en"] {
+    font-family: var(--font-en);
+  }
+
+  body {
+    background-color: var(--surface-bg);
+    color: var(--text-main);
+    min-height: 100vh;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  :focus-visible {
+    outline: 2px solid #3563A9;
+    outline-offset: 2px;
+  }
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+/* Utility component tokens */
+.card-surface {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: 1rem;
+  box-shadow: var(--shadow-card);
+}

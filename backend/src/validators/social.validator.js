@@ -1,0 +1,98 @@
+import { z } from 'zod';
+import { POST_STATUSES, POST_TYPES, POST_VISIBILITIES } from '../models/Post.js';
+import { REACTION_TYPES } from '../models/Reaction.js';
+import { SHELF_KEYS } from '../models/ReadingList.js';
+
+export const objectIdSchema = z
+  .string()
+  .regex(/^[0-9a-fA-F]{24}$/, 'Invalid identifier format');
+
+export const paginationQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+});
+
+export const updateProfileSchema = z.object({
+  fullName: z.string().trim().min(2).max(80).optional(),
+  username: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(3)
+    .max(30)
+    .regex(/^[a-z0-9._-]+$/)
+    .optional(),
+  bio: z.string().trim().max(240).optional(),
+  location: z.string().trim().max(80).optional(),
+  avatarUrl: z.string().url().max(500).or(z.literal('')).optional(),
+  coverUrl: z.string().url().max(500).or(z.literal('')).optional(),
+  interests: z.array(z.string().trim().max(40)).max(15).optional(),
+  favoriteGenres: z.array(z.string().trim().max(40)).max(15).optional(),
+  onboardingCompleted: z.boolean().optional(),
+  acceptGuidelines: z.boolean().optional(),
+});
+
+export const updateUserSettingsSchema = z.object({
+  showLocation: z.boolean().optional(),
+  showReadingLists: z.boolean().optional(),
+  allowMessages: z.boolean().optional(),
+  showOnlineStatus: z.boolean().optional(),
+  showLastSeen: z.boolean().optional(),
+  readReceipts: z.boolean().optional(),
+});
+
+export const createPostSchema = z.object({
+  content: z.string().trim().min(1).max(5000),
+  postType: z.enum(POST_TYPES).default('general'),
+  category: z.string().trim().toLowerCase().min(1).max(60),
+  visibility: z.enum(POST_VISIBILITIES).default('public'),
+  status: z.enum(POST_STATUSES).default('published'),
+  mediaIds: z.array(objectIdSchema).max(4).optional().default([]),
+  bookMeta: z
+    .object({
+      title: z.string().trim().min(1).max(160),
+      bookAuthor: z.string().trim().min(1).max(120),
+      rating: z.coerce.number().int().min(1).max(5),
+    })
+    .optional(),
+});
+
+export const updatePostSchema = z.object({
+  content: z.string().trim().min(1).max(5000).optional(),
+  category: z.string().trim().toLowerCase().min(1).max(60).optional(),
+  visibility: z.enum(POST_VISIBILITIES).optional(),
+  status: z.enum(POST_STATUSES).optional(),
+});
+
+export const reactionSchema = z.object({
+  type: z.enum(REACTION_TYPES),
+});
+
+export const createCommentSchema = z.object({
+  content: z.string().trim().min(1).max(2000),
+});
+
+export const createReviewSchema = z.object({
+  bookTitle: z.string().trim().min(1).max(160),
+  bookAuthor: z.string().trim().min(1).max(120),
+  genre: z.string().trim().toLowerCase().min(1).max(60),
+  rating: z.coerce.number().int().min(1).max(5),
+  review: z.string().trim().min(10).max(5000),
+  readingExperience: z.string().trim().max(500).optional().default(''),
+  coverUrl: z.string().url().max(500).or(z.literal('')).optional(),
+});
+
+export const readingListItemSchema = z.object({
+  shelf: z.enum(SHELF_KEYS),
+  title: z.string().trim().min(1).max(160),
+  author: z.string().trim().min(1).max(120),
+  genre: z.string().trim().toLowerCase().max(60).default('novel'),
+});
+
+export const moveReadingListItemSchema = z.object({
+  shelf: z.enum(SHELF_KEYS),
+});
+
+export const updateChallengeProgressSchema = z.object({
+  progress: z.coerce.number().int().min(0).max(365),
+});

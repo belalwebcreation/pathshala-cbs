@@ -1,0 +1,938 @@
+import { apiClient } from '@/services/apiClient';
+import { ROLE_LABELS } from '@/constants/rbac';
+
+/**
+ * Phase 12 — plain async API functions for every backend area
+ * (all under /api/v1, cookie auth via apiClient).
+ *
+ * Backend response shapes (verified against backend/src/routes + services):
+ * - Lists:      { items, page, limit, total, hasMore }  (conversations: { items, page, limit })
+ * - Single:     { user } / { post } / { comment } / { reply } / { review } /
+ *               { item } / { member } / { report } / { category } /
+ *               { announcement } / { settings } / { conversation } /
+ *               { group } / { message } / { notification } / { preferences }
+ * - Toggles:    { reaction } / { bookmarked } / { following } / { blocked } /
+ *               { joined } / { reacted, type } / { emoji } / { isPinned } /
+ *               { deleted } / { markedAllRead }
+ * - Admin dash: { stats: {...}, queues: { pendingApprovals, recentReports } }
+ * - Analytics:  { days, memberGrowth, postGrowth, commentGrowth, postsByType,
+ *                 postsByCategory, membersByRole, membersByStatus,
+ *                 reportsByStatus, messaging: { conversationCount, messageCount } }
+ * - Storage:    providers { providers }, google/connect { url, scope },
+ *               google/status { provider, connected, status, scope,
+ *               quotaUsedBytes, quotaLimitBytes, lastCheckedAt },
+ *               upload { storageFile, attachmentId, sharingSummary }
+ * - Search:     { query, posts, members, reviews, categories }
+ * - Categories/challenges/reading-lists-me: { items }
+ * - Notifications list also carries { unreadCount }.
+ *
+ * Normalizers below map those shapes to the UI shapes the Phase 2–6
+ * components already render (id instead of _id, author object instead of
+ * populated authorId, reactions instead of reactionCounts, ...).
+ * Fields the backend does not provide are left empty/zero — never faked.
+ */
+
+const REACTION_KEYS = ['like', 'love', 'care', 'haha', 'wow', 'sad', 'insightful'];
+
+export function idOf(doc) {
+  if (!doc) return '';
+  if (typeof doc === 'string') return doc;
+  return String(doc.id || doc._id || '');
+}
+
+function authorOf(populated) {
+  if (!populated || typeof populated === 'string') {
+    return { id: idOf(populated), fullName: '', username: '', avatarUrl: '' };
+  }
+  return {
+    id: idOf(populated),
+    fullName: populated.fullName || '',
+    username: populated.username || '',
+    avatarUrl: populated.avatarUrl || '',
+    role: populated.role || 'member',
+    roleLabel: ROLE_LABELS[populated.role]?.bn || '',
+  };
+}
+
+export function normalizeUser(user) {
+  if (!user) return null;
+  return {
+    ...user,
+    id: idOf(user),
+    fullName: user.fullName || '',
+    username: user.username || '',
+    avatarUrl: user.avatarUrl || '',
+    coverUrl: user.coverUrl || '',
+    bio: user.bio || '',
+    location: user.location || '',
+    interests: user.interests || [],
+    favoriteGenres: user.favoriteGenres || [],
+    role: user.role || 'member',
+    roleLabel: ROLE_LABELS[user.role]?.bn || 'সদস্য',
+    status: user.status || 'active',
+    joinedAt: user.createdAt || user.joinedAt || null,
+    isFeatured: false,
+    privacy: user.privacy || {
+      showLocation: true,
+      showReadingLists: true,
+      allowMessages: true,
+      showOnlineStatus: true,
+      showLastSeen: true,
+      readReceipts: true,
+    },
+    stats: user.stats || {},
+    isModerator: ['super_admin', 'admin', 'moderator', 'content_moderator'].includes(user.role),
+  };
+}
+
+export function normalizeComment(comment) {
+  if (!comment) return null;
+  return {
+    id: idOf(comment),
+    postId: idOf(comment.postId),
+    parentCommentId: comment.parentCommentId ? idOf(comment.parentCommentId) : null,
+    author: authorOf(comment.authorId),
+    content: comment.deletedAt ? '' : comment.content || '',
+    createdAt: comment.createdAt,
+    editedAt: comment.editedAt || null,
+    likeCount: comment.reactionCount || 0,
+    // Backend list endpoints do not report the viewer's own reaction.
+    likedByMe: Boolean(comment.likedByMe),
+    replies: (comment.replies || []).map(normalizeComment),
+    deletedAt: comment.deletedAt || null,
+  };
+}
+
+export function normalizePost(post) {
+  if (!post) return null;
+  const counts = post.reactionCounts || {};
+  return {
+    id: idOf(post),
+    author: authorOf(post.authorId),
+    postType: post.postType || 'general',
+    category: post.category || '',
+    visibility: post.visibility || 'public',
+    status: post.status || 'published',
+    isPinned: Boolean(post.isPinned),
+    isFollowingAuthor: false,
+    bookMeta:
+      post.bookMeta && post.bookMeta.title
+        ? {
+            title: post.bookMeta.title,
+            bookAuthor: post.bookMeta.bookAuthor || '',
+            rating: post.bookMeta.rating || 0,
+          }
+        : undefined,
+    content: post.deletedAt ? '' : post.content || '',
+    // Backend stores mediaIds (ObjectIds) without URLs in list payloads.
+    media: (post.media || []).filter((m) => m && m.url),
+    mediaIds: (post.mediaIds || []).map((m) => idOf(m)),
+    createdAt: post.createdAt,
+    updatedAt: post.updatedAt,
+    reactions: Object.fromEntries(REACTION_KEYS.map((k) => [k, counts[k] || 0])),
+    totalReactions: post.totalReactions || 0,
+    reactors: [],
+    shareCount: post.shareCount || 0,
+    commentCount: post.commentCount || 0,
+    comments: (post.comments || []).map(normalizeComment),
+    deletedAt: post.deletedAt || null,
+  };
+}
+
+export function normalizeReview(review) {
+  if (!review) return null;
+  const author = authorOf(review.authorId);
+  return {
+    id: idOf(review),
+    bookTitle: review.bookTitle || '',
+    author: review.bookAuthor || '',
+    genre: review.genre || '',
+    rating: review.rating || 0,
+    reviewerId: author.id,
+    reviewerUsername: author.username,
+    reviewerName: author.fullName,
+    coverUrl: review.coverUrl || '',
+    review: review.review || '',
+    readingExperience: review.readingExperience || '',
+    createdAt: review.createdAt,
+  };
+}
+
+export function normalizeReadingItem(item, ownerUsername = '') {
+  if (!item) return null;
+  return {
+    id: idOf(item),
+    ownerUsername,
+    shelf: item.shelf,
+    title: item.title || '',
+    author: item.author || '',
+    genre: item.genre || '',
+    addedAt: item.createdAt,
+  };
+}
+
+export function normalizeChallenge(challenge) {
+  if (!challenge) return null;
+  return {
+    id: idOf(challenge),
+    titleBn: challenge.titleBn || '',
+    titleEn: challenge.titleEn || '',
+    descriptionBn: challenge.descriptionBn || '',
+    descriptionEn: challenge.descriptionEn || '',
+    type: challenge.type || 'monthly',
+    target: challenge.target || 0,
+    unitBn: challenge.unitBn || 'বই',
+    unitEn: challenge.unitEn || 'books',
+    deadline: challenge.deadline,
+    participants: challenge.participantsCount ?? challenge.participants ?? 0,
+    // Backend list endpoint does not include the viewer's participation.
+    progress: challenge.progress || 0,
+    joined: Boolean(challenge.joined),
+  };
+}
+
+const NOTIFICATION_TEXT = {
+  reaction: { bn: 'আপনার পোস্টে রিঅ্যাক্ট করেছেন।', en: 'reacted to your post.' },
+  comment: { bn: 'আপনার পোস্টে মন্তব্য করেছেন।', en: 'commented on your post.' },
+  reply: { bn: 'আপনার মন্তব্যের উত্তর দিয়েছেন।', en: 'replied to your comment.' },
+  mention: { bn: 'একটি মন্তব্যে আপনাকে মেনশন করেছেন।', en: 'mentioned you in a comment.' },
+  follow: { bn: 'আপনাকে অনুসরণ করা শুরু করেছেন।', en: 'started following you.' },
+  message: { bn: 'আপনাকে একটি নতুন বার্তা পাঠিয়েছেন।', en: 'sent you a new message.' },
+  group_invite: { bn: 'আপনাকে একটি গ্রুপে যোগ করেছেন।', en: 'added you to a group.' },
+  group_update: { bn: 'গ্রুপে একটি আপডেট আছে।', en: 'posted a group update.' },
+  announcement: { bn: 'নতুন ঘোষণা প্রকাশিত হয়েছে।', en: 'published a new announcement.' },
+  membership_approved: { bn: 'আপনার সদস্যপদ অনুমোদিত হয়েছে।', en: 'approved your membership.' },
+  moderation: { bn: 'মডারেশন সংক্রান্ত আপডেট।', en: 'sent a moderation update.' },
+};
+
+export function normalizeNotification(notification) {
+  if (!notification) return null;
+  const actor = authorOf(notification.actorId);
+  const fallback = NOTIFICATION_TEXT[notification.type] || { bn: '', en: '' };
+  return {
+    id: idOf(notification),
+    type: notification.type,
+    actorId: actor.id,
+    actorName: actor.fullName || notification.title || 'পাঠশালা CBS টিম',
+    actorUsername: actor.username,
+    textBn: notification.body || fallback.bn,
+    textEn: notification.body || fallback.en,
+    link: notification.link || '',
+    createdAt: notification.createdAt,
+    isRead: Boolean(notification.isRead),
+  };
+}
+
+export function normalizeCategory(category) {
+  if (!category) return null;
+  return {
+    id: idOf(category),
+    slug: category.slug || '',
+    nameBn: category.nameBn || '',
+    nameEn: category.nameEn || '',
+    order: category.order ?? 0,
+    active: category.isActive !== false,
+    isActive: category.isActive !== false,
+    postsCount: category.postsCount ?? null,
+  };
+}
+
+function formatBytes(bytes) {
+  if (bytes == null) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function normalizeMessage(message, currentUserId = '') {
+  if (!message) return null;
+  const sender = authorOf(message.senderId);
+  const attachmentDoc =
+    message.attachmentId && typeof message.attachmentId === 'object'
+      ? message.attachmentId
+      : null;
+  return {
+    id: idOf(message),
+    conversationId: idOf(message.conversationId),
+    senderId: sender.id || idOf(message.senderId),
+    senderName: sender.fullName,
+    senderUsername: sender.username,
+    type: message.deletedForAllAt ? 'text' : message.type || 'text',
+    content: message.deletedForAllAt ? '' : message.content || '',
+    deletedForAll: Boolean(message.deletedForAllAt),
+    replyTo: message.replyToMessageId ? idOf(message.replyToMessageId) : null,
+    attachment: attachmentDoc
+      ? {
+          id: idOf(attachmentDoc),
+          storageFileId: attachmentDoc.storageFileId
+            ? idOf(attachmentDoc.storageFileId)
+            : '',
+          name: attachmentDoc.fileName || 'attachment',
+          sizeLabel: formatBytes(attachmentDoc.sizeBytes),
+          mimeType: attachmentDoc.mimeType || '',
+          durationLabel: attachmentDoc.durationSeconds
+            ? `${Math.floor(attachmentDoc.durationSeconds / 60)}:${String(
+                attachmentDoc.durationSeconds % 60
+              ).padStart(2, '0')}`
+            : '',
+          provider: 'google_drive',
+          privacyStatus: 'private_authorized',
+          // No permanent public URL exists; access goes through
+          // GET /storage/files/:id/access on demand.
+          previewUrl: '',
+        }
+      : null,
+    createdAt: message.createdAt,
+    edited: Boolean(message.editedAt),
+    status: message.status || 'sent',
+    isMine: currentUserId ? String(sender.id || message.senderId) === String(currentUserId) : false,
+    reactions: (message.reactions || []).map((r) => ({
+      emoji: r.emoji,
+      by: r.by || idOf(r.userId),
+    })),
+  };
+}
+
+export function normalizeConversation(conversation, { currentUserId = '', participants = null } = {}) {
+  if (!conversation) return null;
+  const membership = conversation.membership || {};
+  const members = (participants || []).map((p) => {
+    const user = authorOf(p.userId);
+    return {
+      id: user.id,
+      fullName: user.fullName,
+      username: user.username,
+      avatarUrl: user.avatarUrl,
+      role: p.role || 'member',
+      online: Boolean(p.online),
+      lastSeen: p.userId?.lastSeenAt || null,
+    };
+  });
+  const other =
+    conversation.type === 'private'
+      ? members.find((m) => String(m.id) !== String(currentUserId)) || null
+      : null;
+  return {
+    id: idOf(conversation),
+    type: conversation.type,
+    name: conversation.name || '',
+    description: conversation.description || '',
+    announcement: conversation.announcement || '',
+    avatarUrl: conversation.avatarUrl || '',
+    onlyAdminsCanSend: Boolean(conversation.onlyAdminsCanSend),
+    inviteEnabled: conversation.inviteEnabled !== false,
+    participant: other
+      ? {
+          id: other.id,
+          fullName: other.fullName,
+          username: other.username,
+          avatarUrl: other.avatarUrl,
+          online: other.online,
+          lastSeen: other.lastSeen,
+        }
+      : conversation.participant || null,
+    members,
+    isPinned: Boolean(membership.isPinned),
+    isMuted: Boolean(membership.isMuted),
+    isArchived: Boolean(membership.isArchived),
+    unreadCount: membership.unreadCount || 0,
+    typing: false,
+    lastMessagePreview: conversation.lastMessagePreview || '',
+    lastMessageAt: conversation.lastMessageAt || conversation.updatedAt || null,
+    messages: conversation.messages || [],
+  };
+}
+
+export function normalizeAdminMember(member) {
+  const user = normalizeUser(member);
+  if (!user) return null;
+  return {
+    ...user,
+    joinedAt: member.createdAt || null,
+    postsCount: member.stats?.postsCount || 0,
+    commentsCount: member.stats?.commentsCount || 0,
+    // Backend admin member payload has no Drive-connection flag.
+    driveConnected: null,
+  };
+}
+
+export function normalizeAdminComment(comment) {
+  if (!comment) return null;
+  const author = authorOf(comment.authorId);
+  const post =
+    comment.postId && typeof comment.postId === 'object' ? comment.postId : null;
+  return {
+    id: idOf(comment),
+    authorName: author.fullName,
+    authorUsername: author.username,
+    postId: post ? idOf(post) : idOf(comment.postId),
+    postTitle: post ? (post.content || '').slice(0, 80) : '',
+    content: comment.deletedAt ? '' : comment.content || '',
+    createdAt: comment.createdAt,
+    flagged: false,
+    removed: Boolean(comment.deletedAt),
+  };
+}
+
+export function normalizeReport(report) {
+  if (!report) return null;
+  const reporter = authorOf(report.reporterId);
+  return {
+    id: idOf(report),
+    targetType: report.targetType,
+    targetId: idOf(report.targetId),
+    targetSummary: report.details || `${report.targetType} · ${idOf(report.targetId)}`,
+    reportedBy: reporter.username || reporter.fullName,
+    reason: report.reason,
+    details: report.details || '',
+    // Backend statuses: open | reviewing | resolved | dismissed.
+    status: report.status,
+    moderatorNote: report.resolutionNote || '',
+    createdAt: report.createdAt,
+  };
+}
+
+export function normalizeAnnouncement(announcement) {
+  if (!announcement) return null;
+  return {
+    id: idOf(announcement),
+    title: announcement.titleBn || '',
+    titleEn: announcement.titleEn || '',
+    body: announcement.bodyBn || '',
+    bodyEn: announcement.bodyEn || '',
+    pinned: Boolean(announcement.isPinned),
+    status: announcement.status || 'draft',
+    scheduledFor: announcement.scheduledAt || announcement.publishedAt || null,
+    expiresAt: announcement.expiresAt || null,
+    createdAt: announcement.createdAt,
+  };
+}
+
+export function normalizeAuditLog(log) {
+  if (!log) return null;
+  const actor = authorOf(log.actorId);
+  return {
+    id: idOf(log),
+    actor: actor.username || actor.fullName,
+    role: log.actorRole || actor.role || '',
+    action: log.action,
+    target: `${log.targetType || ''}${log.targetId ? ` · ${idOf(log.targetId)}` : ''}`,
+    metadata: log.metadata || {},
+    createdAt: log.createdAt,
+  };
+}
+
+export function normalizeModerationAction(action) {
+  if (!action) return null;
+  const actor = authorOf(action.actorId);
+  return {
+    id: idOf(action),
+    action: action.action,
+    target: `${action.targetType || ''} · ${idOf(action.targetId)}`,
+    targetType: action.targetType,
+    targetId: idOf(action.targetId),
+    actor: actor.username || actor.fullName,
+    reason: action.reason || '',
+    duration: '',
+    createdAt: action.createdAt,
+  };
+}
+
+export function normalizeStorageStatus(status) {
+  if (!status) return null;
+  const usedBytes = status.quotaUsedBytes ?? null;
+  const limitBytes = status.quotaLimitBytes ?? null;
+  return {
+    provider: status.provider || 'google_drive',
+    connected: Boolean(status.connected),
+    status: status.status || 'disconnected',
+    // Backend status payload does not include the account email hint.
+    accountEmailHint: status.accountEmailHint || '',
+    scope: status.scope || 'drive.file',
+    lastSyncAt: status.lastCheckedAt || null,
+    quotaUsedBytes: usedBytes,
+    quotaLimitBytes: limitBytes,
+    quotaTotalGB: limitBytes ? Math.round((limitBytes / (1024 * 1024 * 1024)) * 10) / 10 : null,
+    quotaUsedMB: usedBytes != null ? Math.round(usedBytes / (1024 * 1024)) : null,
+    // Per-type breakdown is not provided by the backend.
+    breakdownMB: null,
+  };
+}
+
+async function get(path, params) {
+  const { data } = await apiClient.get(path, { params });
+  return data;
+}
+async function post(path, body) {
+  const { data } = await apiClient.post(path, body);
+  return data;
+}
+async function patch(path, body) {
+  const { data } = await apiClient.patch(path, body);
+  return data;
+}
+async function del(path, params) {
+  const { data } = await apiClient.delete(path, { params });
+  return data;
+}
+
+function pageOf(data, normalize) {
+  return {
+    items: (data.items || []).map(normalize),
+    page: data.page || 1,
+    limit: data.limit || (data.items || []).length,
+    total: data.total ?? (data.items || []).length,
+    hasMore: Boolean(data.hasMore),
+    ...(data.unreadCount != null ? { unreadCount: data.unreadCount } : {}),
+  };
+}
+
+/* ---------------- Auth ---------------- */
+export const authApi = {
+  async me() {
+    const data = await get('/auth/me');
+    return normalizeUser(data.user);
+  },
+  async login({ email, password }) {
+    const data = await post('/auth/login', { email, password });
+    return normalizeUser(data.user);
+  },
+  async register({ fullName, email, password, acceptGuidelines }) {
+    const data = await post('/auth/register', {
+      fullName,
+      email,
+      password,
+      acceptGuidelines: Boolean(acceptGuidelines),
+    });
+    return normalizeUser(data.user);
+  },
+  // GIS returns a `credential`; backend validator expects { idToken }.
+  async google(credential) {
+    const data = await post('/auth/google', { idToken: credential });
+    return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
+  },
+  async refresh() {
+    const data = await post('/auth/refresh');
+    return normalizeUser(data.user);
+  },
+  async logout() {
+    return post('/auth/logout');
+  },
+};
+
+/* ---------------- Users ---------------- */
+export const usersApi = {
+  async list(params = {}) {
+    return pageOf(await get('/users', params), normalizeUser);
+  },
+  async getProfile(idOrUsername) {
+    const data = await get(`/users/${encodeURIComponent(idOrUsername)}`);
+    return normalizeUser(data.user);
+  },
+  async updateProfile(updates) {
+    const data = await patch('/users/profile', updates);
+    return normalizeUser(data.user);
+  },
+  async updateSettings(privacy) {
+    const data = await patch('/users/settings', privacy);
+    return data.privacy;
+  },
+  async toggleFollow(id) {
+    return post(`/users/${id}/follow`);
+  },
+  async toggleBlock(id) {
+    return post(`/users/${id}/block`);
+  },
+};
+
+/* ---------------- Posts & comments ---------------- */
+export const postsApi = {
+  async list(params = {}) {
+    return pageOf(await get('/posts', params), normalizePost);
+  },
+  async getById(id) {
+    const data = await get(`/posts/${id}`);
+    return normalizePost(data.post);
+  },
+  async create(payload) {
+    const data = await post('/posts', payload);
+    return normalizePost(data.post);
+  },
+  async update(id, updates) {
+    const data = await patch(`/posts/${id}`, updates);
+    return normalizePost(data.post);
+  },
+  async remove(id) {
+    return del(`/posts/${id}`);
+  },
+  async togglePin(id) {
+    return post(`/posts/${id}/pin`);
+  },
+  async toggleReaction(id, type) {
+    return post(`/posts/${id}/reactions`, { type });
+  },
+  async toggleBookmark(id) {
+    return post(`/posts/${id}/bookmark`);
+  },
+  async listComments(postId, params = {}) {
+    return pageOf(await get(`/posts/${postId}/comments`, params), normalizeComment);
+  },
+  async createComment(postId, content) {
+    const data = await post(`/posts/${postId}/comments`, { content });
+    return normalizeComment(data.comment);
+  },
+};
+
+export const commentsApi = {
+  async update(id, content) {
+    const data = await patch(`/comments/${id}`, { content });
+    return normalizeComment(data.comment);
+  },
+  async remove(id) {
+    return del(`/comments/${id}`);
+  },
+  async createReply(id, content) {
+    const data = await post(`/comments/${id}/replies`, { content });
+    return normalizeComment(data.reply);
+  },
+  async toggleReaction(id, type = 'like') {
+    return post(`/comments/${id}/reactions`, { type });
+  },
+};
+
+/* ---------------- Reviews / reading lists / categories / challenges ---------------- */
+export const reviewsApi = {
+  async list(params = {}) {
+    return pageOf(await get('/reviews', params), normalizeReview);
+  },
+  async create(payload) {
+    const data = await post('/reviews', payload);
+    return normalizeReview(data.review);
+  },
+  async remove(id) {
+    return del(`/reviews/${id}`);
+  },
+};
+
+export const readingListsApi = {
+  async mine(ownerUsername = '') {
+    const data = await get('/reading-lists/me');
+    return (data.items || []).map((item) => normalizeReadingItem(item, ownerUsername));
+  },
+  async add(payload, ownerUsername = '') {
+    const data = await post('/reading-lists/items', payload);
+    return normalizeReadingItem(data.item, ownerUsername);
+  },
+  async move(id, shelf, ownerUsername = '') {
+    const data = await patch(`/reading-lists/items/${id}`, { shelf });
+    return normalizeReadingItem(data.item, ownerUsername);
+  },
+  async remove(id) {
+    return del(`/reading-lists/items/${id}`);
+  },
+};
+
+export const categoriesApi = {
+  async list() {
+    const data = await get('/categories');
+    return (data.items || []).map(normalizeCategory);
+  },
+};
+
+export const challengesApi = {
+  async list() {
+    const data = await get('/challenges');
+    return (data.items || []).map(normalizeChallenge);
+  },
+  async toggleJoin(id) {
+    return post(`/challenges/${id}/join`);
+  },
+  async updateProgress(id, progress) {
+    const data = await patch(`/challenges/${id}/progress`, { progress });
+    return data.participation;
+  },
+};
+
+/* ---------------- Search ---------------- */
+export const searchApi = {
+  async search(q, limit = 8) {
+    const data = await get('/search', { q, limit });
+    return {
+      query: data.query || q,
+      posts: (data.posts || []).map(normalizePost),
+      members: (data.members || []).map(normalizeUser),
+      reviews: (data.reviews || []).map(normalizeReview),
+      categories: (data.categories || []).map(normalizeCategory),
+    };
+  },
+};
+
+/* ---------------- Messaging ---------------- */
+export const conversationsApi = {
+  async list(params = {}, currentUserId = '') {
+    const data = await get('/conversations', params);
+    return {
+      items: (data.items || []).map((c) => normalizeConversation(c, { currentUserId })),
+      page: data.page || 1,
+      limit: data.limit || 20,
+    };
+  },
+  async createDirect(recipientId, currentUserId = '') {
+    const data = await post('/conversations', { recipientId });
+    return normalizeConversation(data.conversation, { currentUserId });
+  },
+  async detail(id, currentUserId = '') {
+    const data = await get(`/conversations/${id}`);
+    return normalizeConversation(data.conversation, {
+      currentUserId,
+      participants: data.participants || [],
+    });
+  },
+  async updateFlags(id, flags) {
+    const data = await patch(`/conversations/${id}/flags`, flags);
+    return data.membership;
+  },
+  async listMessages(id, params = {}, currentUserId = '') {
+    const data = await get(`/conversations/${id}/messages`, params);
+    return pageOf(data, (m) => normalizeMessage(m, currentUserId));
+  },
+  async sendMessage(id, payload, currentUserId = '') {
+    const data = await post(`/conversations/${id}/messages`, payload);
+    return normalizeMessage(data.message, currentUserId);
+  },
+};
+
+export const messagesApi = {
+  async edit(id, content, currentUserId = '') {
+    const data = await patch(`/messages/${id}`, { content });
+    return normalizeMessage(data.message, currentUserId);
+  },
+  async remove(id, { forEveryone = false } = {}) {
+    return del(`/messages/${id}`, forEveryone ? { scope: 'all' } : undefined);
+  },
+  async toggleReaction(id, emoji) {
+    return post(`/messages/${id}/reactions`, { emoji });
+  },
+  async markRead(id) {
+    return patch(`/messages/${id}/read`);
+  },
+};
+
+export const groupsApi = {
+  async create(payload, currentUserId = '') {
+    const data = await post('/groups', payload);
+    return normalizeConversation(data.group, { currentUserId });
+  },
+  async update(id, updates, currentUserId = '') {
+    const data = await patch(`/groups/${id}`, updates);
+    return normalizeConversation(data.group, { currentUserId });
+  },
+  async addMembers(id, memberIds) {
+    return post(`/groups/${id}/members`, { memberIds });
+  },
+  async removeMember(id, userId) {
+    return del(`/groups/${id}/members/${userId}`);
+  },
+};
+
+/* ---------------- Notifications ---------------- */
+export const notificationsApi = {
+  async list(params = {}) {
+    return pageOf(await get('/notifications', params), normalizeNotification);
+  },
+  async markRead(id) {
+    const data = await patch(`/notifications/${id}/read`);
+    return normalizeNotification(data.notification);
+  },
+  async markAllRead() {
+    return patch('/notifications/read-all');
+  },
+  async getPreferences() {
+    const data = await get('/notifications/preferences');
+    return data.preferences;
+  },
+  async updatePreferences(patchBody) {
+    const data = await patch('/notifications/preferences', patchBody);
+    return data.preferences;
+  },
+};
+
+/* ---------------- Storage ---------------- */
+export const storageApi = {
+  async providers() {
+    const data = await get('/storage/providers');
+    return data.providers || [];
+  },
+  async googleConnectUrl() {
+    return get('/storage/google/connect'); // { url, scope }
+  },
+  async googleStatus() {
+    return normalizeStorageStatus(await get('/storage/google/status'));
+  },
+  async googleDisconnect() {
+    return post('/storage/google/disconnect');
+  },
+  async uploadFile(file, conversationId) {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('conversationId', conversationId);
+    const { data } = await apiClient.post('/storage/files/upload', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+    });
+    return data; // { storageFile, attachmentId, sharingSummary }
+  },
+  async fileAccess(id) {
+    return get(`/storage/files/${id}/access`);
+  },
+  async deleteFile(id) {
+    return del(`/storage/files/${id}`);
+  },
+};
+
+/* ---------------- Reports (member) ---------------- */
+export const reportsApi = {
+  async create({ targetType, targetId, reason, details = '' }) {
+    const data = await post('/reports', { targetType, targetId, reason, details });
+    return normalizeReport(data.report);
+  },
+};
+
+/* ---------------- Admin ---------------- */
+export const adminApi = {
+  async dashboard() {
+    const data = await get('/admin/dashboard');
+    return {
+      stats: data.stats || {},
+      queues: {
+        pendingApprovals: (data.queues?.pendingApprovals || []).map(normalizeAdminMember),
+        recentReports: (data.queues?.recentReports || []).map(normalizeReport),
+      },
+    };
+  },
+  async analytics(days = 30) {
+    return get('/admin/analytics', { days });
+  },
+  async listMembers(params = {}) {
+    return pageOf(await get('/admin/members', params), normalizeAdminMember);
+  },
+  async memberAction(id, action, reason = '') {
+    // action: approve | suspend | restore | ban
+    const data = await post(`/admin/members/${id}/${action}`, { reason });
+    return normalizeAdminMember(data.member);
+  },
+  async changeMemberRole(id, role, reason = '') {
+    const data = await patch(`/admin/members/${id}/role`, { role, reason });
+    return normalizeAdminMember(data.member);
+  },
+  async listPosts(params = {}) {
+    return pageOf(await get('/admin/posts', params), normalizePost);
+  },
+  async moderatePost(id, action, reason = '') {
+    // action: remove | restore | pin | unpin
+    const data = await post(`/admin/posts/${id}/${action}`, { reason });
+    return normalizePost(data.post);
+  },
+  async listComments(params = {}) {
+    return pageOf(await get('/admin/comments', params), normalizeAdminComment);
+  },
+  async moderateComment(id, action, reason = '') {
+    const data = await post(`/admin/comments/${id}/${action}`, { reason });
+    return normalizeAdminComment(data.comment);
+  },
+  async listReports(params = {}) {
+    return pageOf(await get('/admin/reports', params), normalizeReport);
+  },
+  async reviewReport(id, action, resolutionNote = '') {
+    // action: resolve | dismiss
+    const data = await post(`/admin/reports/${id}/${action}`, { resolutionNote });
+    return normalizeReport(data.report);
+  },
+  async listCategories() {
+    const data = await get('/admin/categories');
+    return (data.items || []).map(normalizeCategory);
+  },
+  async createCategory(payload) {
+    const data = await post('/admin/categories', payload);
+    return normalizeCategory(data.category);
+  },
+  async updateCategory(id, updates) {
+    const data = await patch(`/admin/categories/${id}`, updates);
+    return normalizeCategory(data.category);
+  },
+  async toggleCategory(id) {
+    const data = await post(`/admin/categories/${id}/toggle`);
+    return normalizeCategory(data.category);
+  },
+  async reorderCategories(items) {
+    const data = await post('/admin/categories/reorder', { items });
+    return (data.items || []).map(normalizeCategory);
+  },
+  async deleteCategory(id) {
+    return del(`/admin/categories/${id}`);
+  },
+  async listAnnouncements(params = {}) {
+    return pageOf(await get('/admin/announcements', params), normalizeAnnouncement);
+  },
+  async createAnnouncement(payload) {
+    const data = await post('/admin/announcements', payload);
+    return normalizeAnnouncement(data.announcement);
+  },
+  async updateAnnouncement(id, updates) {
+    const data = await patch(`/admin/announcements/${id}`, updates);
+    return normalizeAnnouncement(data.announcement);
+  },
+  async toggleAnnouncementPin(id) {
+    const data = await post(`/admin/announcements/${id}/pin`);
+    return normalizeAnnouncement(data.announcement);
+  },
+  async deleteAnnouncement(id) {
+    return del(`/admin/announcements/${id}`);
+  },
+  async getSettings() {
+    const data = await get('/admin/settings');
+    return data.settings;
+  },
+  async updateSettings(updates) {
+    const data = await patch('/admin/settings', updates);
+    return data.settings;
+  },
+  async listAuditLogs(params = {}) {
+    return pageOf(await get('/admin/audit-logs', params), normalizeAuditLog);
+  },
+  async listModerationActions(params = {}) {
+    return pageOf(await get('/admin/moderation-actions', params), normalizeModerationAction);
+  },
+};
+
+export const queryKeys = {
+  me: ['auth', 'me'],
+  feed: (params = {}) => ['posts', 'feed', params],
+  post: (id) => ['posts', id],
+  postComments: (id) => ['posts', id, 'comments'],
+  members: (params = {}) => ['users', params],
+  profile: (idOrUsername) => ['users', 'profile', idOrUsername],
+  reviews: (params = {}) => ['reviews', params],
+  readingLists: ['reading-lists', 'me'],
+  categories: ['categories'],
+  challenges: ['challenges'],
+  search: (q) => ['search', q],
+  conversations: ['conversations'],
+  conversation: (id) => ['conversations', id],
+  messages: (id) => ['conversations', id, 'messages'],
+  notifications: ['notifications'],
+  notificationPrefs: ['notifications', 'preferences'],
+  storageStatus: ['storage', 'google', 'status'],
+  storageProviders: ['storage', 'providers'],
+  adminDashboard: ['admin', 'dashboard'],
+  adminAnalytics: (days) => ['admin', 'analytics', days],
+  adminMembers: (params = {}) => ['admin', 'members', params],
+  adminPosts: (params = {}) => ['admin', 'posts', params],
+  adminComments: (params = {}) => ['admin', 'comments', params],
+  adminReports: (params = {}) => ['admin', 'reports', params],
+  adminCategories: ['admin', 'categories'],
+  adminAnnouncements: ['admin', 'announcements'],
+  adminSettings: ['admin', 'settings'],
+  adminAuditLogs: (params = {}) => ['admin', 'audit-logs', params],
+  adminModeration: (params = {}) => ['admin', 'moderation-actions', params],
+};

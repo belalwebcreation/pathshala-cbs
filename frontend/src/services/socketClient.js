@@ -1,0 +1,41 @@
+import { io } from 'socket.io-client';
+import { env } from '@/config/env';
+
+let socketInstance = null;
+
+/**
+ * Lazy Socket.IO client, cookie-authenticated (backend reads the
+ * access-token cookie from the handshake; withCredentials sends it).
+ * When VITE_SOCKET_URL is empty the socket targets the page origin,
+ * which the Vite dev proxy forwards to the backend.
+ */
+export function getSocket() {
+  if (!socketInstance) {
+    socketInstance = io(env.socketUrl || undefined, {
+      autoConnect: false,
+      withCredentials: true,
+      transports: ['websocket', 'polling'],
+      reconnectionAttempts: 5,
+      reconnectionDelay: 2000,
+    });
+  }
+  return socketInstance;
+}
+
+export function connectSocket() {
+  const socket = getSocket();
+  if (!socket.connected) socket.connect();
+  return socket;
+}
+
+export function disconnectSocket() {
+  if (socketInstance) {
+    socketInstance.removeAllListeners();
+    socketInstance.disconnect();
+    socketInstance = null;
+  }
+}
+
+export function isSocketConnected() {
+  return Boolean(socketInstance?.connected);
+}

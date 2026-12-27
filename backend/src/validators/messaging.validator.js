@@ -1,0 +1,54 @@
+import { z } from 'zod';
+import { MESSAGE_TYPES } from '../models/Message.js';
+import { objectIdSchema } from './social.validator.js';
+
+export const createDirectConversationSchema = z.object({
+  recipientId: objectIdSchema,
+});
+
+export const createGroupSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(500).optional().default(''),
+  memberIds: z.array(objectIdSchema).max(100).default([]),
+});
+
+export const updateGroupSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  description: z.string().trim().max(500).optional(),
+  announcement: z.string().trim().max(500).optional(),
+  onlyAdminsCanSend: z.boolean().optional(),
+  inviteEnabled: z.boolean().optional(),
+});
+
+export const addGroupMembersSchema = z.object({
+  memberIds: z.array(objectIdSchema).min(1).max(50),
+});
+
+export const sendMessageSchema = z.object({
+  type: z.enum(MESSAGE_TYPES).default('text'),
+  content: z.string().trim().max(4000).default(''),
+  replyToMessageId: objectIdSchema.optional(),
+  attachmentId: objectIdSchema.optional(),
+});
+
+export const editMessageSchema = z.object({
+  content: z.string().trim().min(1).max(4000),
+});
+
+export const messageReactionSchema = z.object({
+  emoji: z.string().trim().min(1).max(16),
+});
+
+export const conversationFlagsSchema = z.object({
+  isPinned: z.boolean().optional(),
+  isMuted: z.boolean().optional(),
+  isArchived: z.boolean().optional(),
+});
+
+export const notificationPrefsSchema = z.object({
+  inAppReactions: z.boolean().optional(),
+  inAppComments: z.boolean().optional(),
+  inAppMessages: z.boolean().optional(),
+  inAppAnnouncements: z.boolean().optional(),
+  emailDigest: z.boolean().optional(),
+});

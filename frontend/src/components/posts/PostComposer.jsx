@@ -1,0 +1,298 @@
+import { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  FileText,
+  ImagePlus,
+  Send,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Card } from '@/components/common/Card';
+import { Button } from '@/components/common/Button';
+import { Avatar } from '@/components/common/Avatar';
+import { useFeedStore } from '@/store/useFeedStore';
+import { useTranslation } from '@/hooks/useTranslation';
+import { DISCUSSION_CATEGORIES } from '@/constants';
+import { POST_TYPE_LABELS } from '@/utils/reactions';
+import { useCategoriesQuery } from '@/hooks/useApiQueries';
+
+export function PostComposer({ onPublished, initialDraft = null, compact = false }) {
+  const { isBangla } = useTranslation();
+  const currentUser = useFeedStore((s) => s.currentUser);
+  const createPost = useFeedStore((s) => s.createPost);
+  const saveDraft = useFeedStore((s) => s.saveDraft);
+
+  const [content, setContent] = useState(initialDraft?.content || '');
+  const [postType, setPostType] = useState(initialDraft?.postType || 'general');
+  const [category, setCategory] = useState(initialDraft?.category || 'bangla-sahitya');
+  const [visibility, setVisibility] = useState(initialDraft?.visibility || 'public');
+  const [bookTitle, setBookTitle] = useState('');
+  const [bookAuthor, setBookAuthor] = useState('');
+  const [rating, setRating] = useState(5);
+  const [mediaItems, setMediaItems] = useState([]);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { data: apiCategories } = useCategoriesQuery();
+  const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
+
+  useEffect(() => {
+    return () => {
+      mediaItems.forEach((item) => {
+        if (item.url.startsWith('blob:')) URL.revokeObjectURL(item.url);
+      });
+    };
+    // Only revoke created blob URLs on unmount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleFilesSelected = (event) => {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+    if (mediaItems.length + files.length > 4) {
+      toast.error(isBangla ? 'একটি পোস্টে সর্বোচ্চ ৪টি ছবি যোগ করা যাবে।' : 'Maximum 4 images per post.');
+      return;
+    }
+
+    const nextItems = [];
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) {
+        toast.error(isBangla ? 'শুধু ছবির ফাইল আপলোড করুন।' : 'Only image files are allowed.');
+        continue;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        toast.error(isBangla ? 'প্রতিটি ছবি ৫ মেগাবাইটের কম হতে হবে।' : 'Each image must be under 5 MB.');
+        continue;
+      }
+      nextItems.push({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        url: URL.createObjectURL(file),
+        alt: file.name,
+      });
+    }
+    setMediaItems((prev) => [...prev, ...nextItems]);
+    event.target.value = '';
+  };
+
+  const removeMedia = (id) => {
+    setMediaItems((prev) => {
+      const target = prev.find((m) => m.id === id);
+      if (target?.url.startsWith('blob:')) URL.revokeObjectURL(target.url);
+      return prev.filter((m) => m.id !== id);
+    });
+  };
+
+  const resetForm = () => {
+    setContent('');
+    setBookTitle('');
+    setBookAuthor('');
+    setRating(5);
+    setMediaItems([]);
+  };
+
+  const handlePublish = async (e) => {
+    e.preventDefault();
+    const trimmed = content.trim();
+    if (!trimmed) {
+      toast.error(isBangla ? 'পোস্টের লেখা ফাঁকা রাখা যাবে না।' : 'Post content cannot be empty.');
+      return;
+    }
+
+    const bookMeta =
+      postType === 'review' && bookTitle.trim()
+        ? {
+            title: bookTitle.trim(),
+            bookAuthor: bookAuthor.trim() || (isBangla ? 'অজানা লেখক' : 'Unknown author'),
+            rating: Number(rating),
+          }
+        : undefined;
+
+    if (mediaItems.length > 0) {
+      // No post-media upload endpoint exists yet (storage upload is
+      // conversation-scoped) — refuse rather than silently drop images.
+      toast.error(
+        isBangla
+          ? 'পোস্টে ছবি যোগ করা এখনো চালু হয়নি। ছবি সরিয়ে শুধু লেখা প্রকাশ করুন।'
+          : 'Post images are not supported yet. Remove the images to publish text only.'
+      );
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const created = await createPost({
+        content: trimmed,
+        postType,
+        category,
+        visibility,
+        bookMeta,
+      });
+      toast.success(isBangla ? 'পোস্টটি ফিডে প্রকাশিত হয়েছে।' : 'Post published to feed.');
+      resetForm();
+      if (onPublished) onPublished(created);
+    } catch (error) {
+      toast.error(error?.message || (isBangla ? 'পোস্ট প্রকাশ করা যায়নি।' : 'Could not publish the post.'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    const trimmed = content.trim();
+    if (!trimmed) {
+      toast.error(isBangla ? 'ড্রাফট সেভ করতে কিছু লিখুন।' : 'Write something before saving a draft.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await saveDraft({ content: trimmed, postType, category, visibility });
+      toast.success(isBangla ? 'পোস্টটি ড্রাফট হিসেবে সংরক্ষিত হয়েছে।' : 'Saved to drafts.');
+      resetForm();
+    } catch (error) {
+      toast.error(error?.message || (isBangla ? 'ড্রাফট সংরক্ষণ করা যায়নি।' : 'Could not save the draft.'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <Card className="p-4 sm:p-5">
+      <form onSubmit={handlePublish} className="space-y-4">
+        <div className="flex items-start gap-3">
+          <Avatar name={currentUser?.fullName || 'সদস্য'} src={currentUser?.avatarUrl} size="md" />
+          <textarea
+            rows={compact ? 2 : 4}
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            placeholder={
+              isBangla
+                ? 'আজ কোন বই পড়ছেন, কোন আলোচনা বা ভাবনা শেয়ার করতে চান?'
+                : 'Share a book review, literary thought, question, or quote...'
+            }
+            aria-label={isBangla ? 'নতুন পোস্ট লিখুন' : 'Create a new post'}
+            className="flex-1 rounded-xl border border-line bg-bg p-3 text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/30 resize-y"
+          />
+        </div>
+
+        {/* Extra metadata for Book Review */}
+        {postType === 'review' && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-accent/10 border border-accent/30">
+            <input
+              type="text"
+              value={bookTitle}
+              onChange={(e) => setBookTitle(e.target.value)}
+              placeholder={isBangla ? 'বইয়ের নাম' : 'Book title'}
+              className="h-9 px-3 rounded-lg border border-line bg-surface text-sm text-ink"
+            />
+            <input
+              type="text"
+              value={bookAuthor}
+              onChange={(e) => setBookAuthor(e.target.value)}
+              placeholder={isBangla ? 'লেখকের নাম' : 'Author'}
+              className="h-9 px-3 rounded-lg border border-line bg-surface text-sm text-ink"
+            />
+            <select
+              value={rating}
+              onChange={(e) => setRating(e.target.value)}
+              aria-label="Book rating"
+              className="h-9 px-3 rounded-lg border border-line bg-surface text-sm text-ink"
+            >
+              {[5, 4, 3, 2, 1].map((n) => (
+                <option key={n} value={n}>
+                  {'★'.repeat(n)} ({n}/5)
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Selected image previews */}
+        {mediaItems.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {mediaItems.map((item) => (
+              <div key={item.id} className="relative rounded-xl overflow-hidden border border-line h-24">
+                <img src={item.url} alt={item.alt} className="w-full h-full object-cover" />
+                <button
+                  type="button"
+                  onClick={() => removeMedia(item.id)}
+                  aria-label="Remove image"
+                  className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-slate-900/75 text-white inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Controls toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-line">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-line bg-surface hover:bg-surface-muted text-xs font-medium text-ink cursor-pointer">
+              <ImagePlus className="h-4 w-4 text-secondary" />
+              <span>{isBangla ? 'ছবি' : 'Photos'}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                className="sr-only"
+                onChange={handleFilesSelected}
+              />
+            </label>
+
+            <select
+              value={postType}
+              onChange={(e) => setPostType(e.target.value)}
+              aria-label="Post type"
+              className="h-8 px-2.5 rounded-xl border border-line bg-surface text-xs font-medium text-ink"
+            >
+              {Object.entries(POST_TYPE_LABELS).map(([key, meta]) => (
+                <option key={key} value={key}>
+                  {isBangla ? meta.bn : meta.en}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              aria-label="Category"
+              className="h-8 px-2.5 rounded-xl border border-line bg-surface text-xs font-medium text-ink max-w-[160px]"
+            >
+              {categories.map((cat) => (
+                <option key={cat.slug} value={cat.slug}>
+                  {isBangla ? cat.nameBn : cat.nameEn}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value)}
+              aria-label="Visibility"
+              className="h-8 px-2.5 rounded-xl border border-line bg-surface text-xs font-medium text-ink"
+            >
+              <option value="public">{isBangla ? 'সবার জন্য' : 'Public'}</option>
+              <option value="members">{isBangla ? 'শুধু সদস্য' : 'Members'}</option>
+              <option value="followers">{isBangla ? 'অনুসারী' : 'Followers'}</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2 ml-auto">
+            {!compact && (
+              <Button type="button" variant="outline" size="sm" onClick={handleSaveDraft}>
+                <FileText className="h-3.5 w-3.5" />
+                <span>{isBangla ? 'ড্রাফট' : 'Save Draft'}</span>
+              </Button>
+            )}
+            <Button type="submit" variant="primary" size="sm" isLoading={isSubmitting}>
+              {postType === 'review' ? (
+                <BookOpen className="h-3.5 w-3.5" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              <span>{isBangla ? 'প্রকাশ করুন' : 'Publish'}</span>
+            </Button>
+          </div>
+        </div>
+      </form>
+    </Card>
+  );
+}

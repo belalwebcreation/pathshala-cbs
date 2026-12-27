@@ -1,0 +1,440 @@
+import { create } from 'zustand';
+import {
+  conversationsApi,
+  groupsApi,
+  messagesApi,
+  storageApi,
+  usersApi,
+} from '@/services/api';
+import { getSocket } from '@/services/socketClient';
+import { useAuthStore } from '@/store/useAuthStore';
+
+/**
+ * Messaging + storage state backed by /api/v1/conversations,
+ * /messages, /groups and /storage (Phase 12), with Socket.IO events
+ * applied through applySocket* helpers (wired in AppProviders).
+ * Conversation list payloads carry no participant details, so private
+ * conversation names are resolved from the conversation detail endpoint.
+ */
+const FLAG_FIELDS = { isPinned: 'isPinned', isMuted: 'isMuted', isArchived: 'isArchived' };
+
+function mergeConversation(existing, incoming) {
+  if (!existing) return incoming;
+  return {
+    ...existing,
+    ...incoming,
+    participant: incoming.participant || existing.participant,
+    members: incoming.members?.length ? incoming.members : existing.members,
+    messages: existing.messages?.length ? existing.messages : incoming.messages,
+    typing: existing.typing,
+  };
+}
+
+export const useMessagingStore = create((set, get) => ({
+  currentUserId: useAuthStore.getState().user?.id || '',
+  currentUserName: useAuthStore.getState().user?.fullName || '',
+  conversations: [],
+  activeConversationId: null,
+  storage: null,
+  storageProviders: [],
+  privacyPrefs: {
+    showOnlineStatus: true,
+    showLastSeen: true,
+    readReceipts: true,
+  },
+  isLoading: false,
+  error: null,
+  socketConnected: false,
+  onlineUserIds: [],
+
+  setSocketConnected: (socketConnected) => set({ socketConnected }),
+
+  loadConversations: async () => {
+    set({ isLoading: true, error: null });
+    try {
+      const { items } = await conversationsApi.list(
+        { page: 1, limit: 50 },
+        get().currentUserId
+      );
+      set((state) => ({
+        conversations: items.map((incoming) =>
+          mergeConversation(
+            state.conversations.find((c) => c.id === incoming.id),
+            incoming
+          )
+        ),
+        isLoading: false,
+      }));
+      // Resolve participant names for private chats (list payload lacks them).
+      const unresolved = items.filter((c) => c.type === 'private' && !c.participant);
+      await Promise.allSettled(unresolved.map((c) => get().loadConversationDetail(c.id)));
+      return get().conversations;
+    } catch (error) {
+      set({ isLoading: false, error });
+      throw error;
+    }
+  },
+
+  loadConversationDetail: async (conversationId) => {
+    const detail = await conversationsApi.detail(conversationId, get().currentUserId);
+    set((state) => ({
+      conversations: state.conversations.some((c) => c.id === detail.id)
+        ? state.conversations.map((c) =>
+            c.id === detail.id ? mergeConversation(c, detail) : c
+          )
+        : [detail, ...state.conversations],
+    }));
+    return detail;
+  },
+
+  loadMessages: async (conversationId) => {
+    const { items } = await conversationsApi.listMessages(
+      conversationId,
+      { page: 1, limit: 50 },
+      get().currentUserId
+    );
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId ? { ...c, messages: items } : c
+      ),
+    }));
+    const last = items[items.length - 1];
+    if (last && last.senderId !== get().currentUserId) {
+      messagesApi.markRead(last.id).catch(() => {});
+    }
+    return items;
+  },
+
+  setActiveConversation: (id) => {
+    set((state) => ({
+      activeConversationId: id,
+      conversations: state.conversations.map((c) =>
+        c.id === id ? { ...c, unreadCount: 0 } : c
+      ),
+    }));
+    if (id) {
+      const socket = getSocket();
+      if (socket.connected) socket.emit('conversation:join', id);
+      get().loadMessages(id).catch(() => {});
+    }
+  },
+
+  startDirectConversation: async (recipientId) => {
+    const conversation = await conversationsApi.createDirect(
+      recipientId,
+      get().currentUserId
+    );
+    set((state) => ({
+      conversations: state.conversations.some((c) => c.id === conversation.id)
+        ? state.conversations
+        : [conversation, ...state.conversations],
+    }));
+    await get().loadConversationDetail(conversation.id).catch(() => {});
+    get().setActiveConversation(conversation.id);
+    return conversation;
+  },
+
+  sendMessage: async (conversationId, { content, type = 'text', replyTo = null, attachmentId = null }) => {
+    const message = await conversationsApi.sendMessage(
+      conversationId,
+      {
+        type,
+        content: content || '',
+        ...(replyTo ? { replyToMessageId: replyTo } : {}),
+        ...(attachmentId ? { attachmentId } : {}),
+      },
+      get().currentUserId
+    );
+    const withSender = { ...message, senderName: get().currentUserName, isMine: true };
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              messages: c.messages.some((m) => m.id === withSender.id)
+                ? c.messages
+                : [...c.messages, withSender],
+              lastMessagePreview: (content || `[${type}]`).slice(0, 140),
+              lastMessageAt: withSender.createdAt,
+            }
+          : c
+      ),
+    }));
+    return withSender;
+  },
+
+  /** Upload media to the sender's Drive, then send it as a message. */
+  sendMediaMessage: async (conversationId, file, type, caption = '') => {
+    const { attachmentId } = await storageApi.uploadFile(file, conversationId);
+    return get().sendMessage(conversationId, {
+      content: caption,
+      type,
+      attachmentId,
+    });
+  },
+
+  editMessage: async (conversationId, messageId, newContent) => {
+    await messagesApi.edit(messageId, newContent, get().currentUserId);
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === messageId ? { ...m, content: newContent, edited: true } : m
+              ),
+            }
+          : c
+      ),
+    }));
+  },
+
+  deleteMessage: async (conversationId, messageId, { forEveryone = false } = {}) => {
+    await messagesApi.remove(messageId, { forEveryone });
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId
+          ? { ...c, messages: c.messages.filter((m) => m.id !== messageId) }
+          : c
+      ),
+    }));
+  },
+
+  toggleMessageReaction: async (conversationId, messageId, emoji) => {
+    const { emoji: applied } = await messagesApi.toggleReaction(messageId, emoji);
+    const me = get().currentUserId;
+    set((state) => ({
+      conversations: state.conversations.map((c) => {
+        if (c.id !== conversationId) return c;
+        return {
+          ...c,
+          messages: c.messages.map((m) => {
+            if (m.id !== messageId) return m;
+            const others = m.reactions.filter((r) => r.by !== me);
+            return {
+              ...m,
+              reactions: applied ? [...others, { emoji: applied, by: me }] : others,
+            };
+          }),
+        };
+      }),
+    }));
+    return applied;
+  },
+
+  toggleConversationFlag: async (conversationId, flag) => {
+    const field = FLAG_FIELDS[flag];
+    if (!field) return null;
+    const conversation = get().conversations.find((c) => c.id === conversationId);
+    const next = !conversation?.[field];
+    await conversationsApi.updateFlags(conversationId, { [field]: next });
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId ? { ...c, [field]: next } : c
+      ),
+    }));
+    return next;
+  },
+
+  createGroup: async ({ name, description, memberList }) => {
+    const memberIds = (memberList || []).map((m) => m.id).filter(Boolean);
+    const group = await groupsApi.create(
+      { name, description: description || '', memberIds },
+      get().currentUserId
+    );
+    set((state) => ({
+      conversations: [group, ...state.conversations],
+      activeConversationId: group.id,
+    }));
+    await get().loadConversationDetail(group.id).catch(() => {});
+    return group;
+  },
+
+  updateGroupInfo: async (conversationId, patch) => {
+    const allowed = {};
+    for (const key of ['name', 'description', 'announcement', 'onlyAdminsCanSend', 'inviteEnabled']) {
+      if (patch[key] !== undefined) allowed[key] = patch[key];
+    }
+    const group = await groupsApi.update(conversationId, allowed, get().currentUserId);
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId ? mergeConversation(c, group) : c
+      ),
+    }));
+    return group;
+  },
+
+  addGroupMembers: async (conversationId, memberIds) => {
+    const result = await groupsApi.addMembers(conversationId, memberIds);
+    await get().loadConversationDetail(conversationId).catch(() => {});
+    return result;
+  },
+
+  removeGroupMember: async (conversationId, userId) => {
+    const result = await groupsApi.removeMember(conversationId, userId);
+    await get().loadConversationDetail(conversationId).catch(() => {});
+    return result;
+  },
+
+  loadStorage: async () => {
+    const [status, providers] = await Promise.all([
+      storageApi.googleStatus(),
+      storageApi.providers().catch(() => []),
+    ]);
+    set({ storage: status, storageProviders: providers });
+    return status;
+  },
+
+  connectStorage: async () => {
+    const { url } = await storageApi.googleConnectUrl();
+    if (url) window.location.assign(url);
+    return url;
+  },
+
+  disconnectStorage: async () => {
+    await storageApi.googleDisconnect();
+    return get().loadStorage();
+  },
+
+  updateStoragePreview: (patch) => {
+    // Local-only UI toggles (auto-backup/fallback have no backend field).
+    set((state) => ({ storage: state.storage ? { ...state.storage, ...patch } : state.storage }));
+  },
+
+  loadPrivacyPrefs: async () => {
+    const me = useAuthStore.getState().user;
+    if (me?.privacy) {
+      const { showOnlineStatus, showLastSeen, readReceipts } = me.privacy;
+      set({
+        privacyPrefs: {
+          showOnlineStatus: showOnlineStatus !== false,
+          showLastSeen: showLastSeen !== false,
+          readReceipts: readReceipts !== false,
+        },
+      });
+    }
+    return get().privacyPrefs;
+  },
+
+  updatePrivacyPrefs: async (patch) => {
+    const privacy = await usersApi.updateSettings(patch);
+    const me = useAuthStore.getState().user;
+    if (me) useAuthStore.getState().setUser({ ...me, privacy: { ...me.privacy, ...privacy } });
+    set((state) => ({ privacyPrefs: { ...state.privacyPrefs, ...patch } }));
+    return privacy;
+  },
+
+  /* ---- Socket event appliers (wired in AppProviders) ---- */
+  applyPresence: ({ userId, online }) => {
+    set((state) => ({
+      onlineUserIds: online
+        ? [...new Set([...state.onlineUserIds, String(userId)])]
+        : state.onlineUserIds.filter((id) => id !== String(userId)),
+      conversations: state.conversations.map((c) => ({
+        ...c,
+        participant:
+          c.participant && String(c.participant.id) === String(userId)
+            ? { ...c.participant, online }
+            : c.participant,
+        members: (c.members || []).map((m) =>
+          String(m.id) === String(userId) ? { ...m, online } : m
+        ),
+      })),
+    }));
+  },
+
+  applyTyping: ({ conversationId, userId, typing }) => {
+    if (String(userId) === String(get().currentUserId)) return;
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId ? { ...c, typing } : c
+      ),
+    }));
+  },
+
+  applyIncomingMessage: (message) => {
+    if (!message) return;
+    set((state) => {
+      const exists = state.conversations.some((c) => c.id === message.conversationId);
+      if (!exists) return state;
+      return {
+        conversations: state.conversations.map((c) => {
+          if (c.id !== message.conversationId) return c;
+          const isActive = state.activeConversationId === c.id;
+          return {
+            ...c,
+            messages: c.messages.some((m) => m.id === message.id)
+              ? c.messages
+              : [...c.messages, message],
+            unreadCount:
+              isActive || message.senderId === state.currentUserId
+                ? c.unreadCount
+                : c.unreadCount + 1,
+            lastMessagePreview: (message.content || `[${message.type}]`).slice(0, 140),
+            lastMessageAt: message.createdAt,
+            typing: false,
+          };
+        }),
+      };
+    });
+  },
+
+  applyMessageUpdated: (message) => {
+    if (!message) return;
+    set((state) => ({
+      conversations: state.conversations.map((c) => ({
+        ...c,
+        messages: c.messages.map((m) =>
+          m.id === message.id ? { ...m, content: message.content, edited: true } : m
+        ),
+      })),
+    }));
+  },
+
+  applyMessageDeleted: ({ conversationId, messageId }) => {
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId
+          ? { ...c, messages: c.messages.filter((m) => m.id !== messageId) }
+          : c
+      ),
+    }));
+  },
+
+  applyMessageReaction: ({ messageId, userId, emoji }) => {
+    set((state) => ({
+      conversations: state.conversations.map((c) => ({
+        ...c,
+        messages: c.messages.map((m) => {
+          if (m.id !== messageId) return m;
+          const others = m.reactions.filter((r) => String(r.by) !== String(userId));
+          return { ...m, reactions: emoji ? [...others, { emoji, by: String(userId) }] : others };
+        }),
+      })),
+    }));
+  },
+
+  applyMessageReceipt: ({ conversationId, messageId }) => {
+    set((state) => ({
+      conversations: state.conversations.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === messageId ? { ...m, status: 'read' } : m
+              ),
+            }
+          : c
+      ),
+    }));
+  },
+}));
+
+useAuthStore.subscribe((state) => {
+  const id = state.user?.id || '';
+  const name = state.user?.fullName || '';
+  const current = useMessagingStore.getState();
+  if (current.currentUserId !== id || current.currentUserName !== name) {
+    useMessagingStore.setState({ currentUserId: id, currentUserName: name });
+  }
+});

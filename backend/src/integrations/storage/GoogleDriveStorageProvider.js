@@ -1,0 +1,245 @@
+import { OAuth2Client } from 'google-auth-library';
+import { env } from '../../config/env.js';
+import { ApiError } from '../../utils/ApiError.js';
+import { StorageProviderInterface } from './StorageProvider.interface.js';
+
+export const DRIVE_MINIMAL_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
+const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+
+function ensureOAuthConfigured() {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REDIRECT_URI) {
+    throw ApiError.internal(
+      'Google Drive OAuth is not configured on the server (set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI)',
+      'GOOGLE_DRIVE_NOT_CONFIGURED'
+    );
+  }
+  return new OAuth2Client(
+    env.GOOGLE_CLIENT_ID,
+    env.GOOGLE_CLIENT_SECRET,
+    env.GOOGLE_REDIRECT_URI
+  );
+}
+
+function buildMultipartBody({ metadata, buffer, mimeType }) {
+  const boundary = `pcbs_${Date.now().toString(36)}`;
+  const header = Buffer.from(
+    `--${boundary}\r\n` +
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      `${JSON.stringify(metadata)}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Type: ${mimeType}\r\n\r\n`,
+    'utf8'
+  );
+  const footer = Buffer.from(`\r\n--${boundary}--`, 'utf8');
+  return {
+    contentType: `multipart/related; boundary=${boundary}`,
+    body: Buffer.concat([header, buffer, footer]),
+  };
+}
+
+function mapDriveError(status, payload) {
+  const reason = payload?.error?.errors?.[0]?.reason || '';
+  const message = payload?.error?.message || 'Google Drive API error';
+  if (status === 401) {
+    return ApiError.unauthorized('Google Drive authorization expired or revoked', 'DRIVE_TOKEN_REVOKED');
+  }
+  if (status === 403 && reason === 'storageQuotaExceeded') {
+    return new ApiError(507, 'Sender Google Drive storage quota is full', {
+      code: 'DRIVE_QUOTA_EXCEEDED',
+    });
+  }
+  if (status === 403 && reason === 'rateLimitExceeded') {
+    return new ApiError(429, 'Google Drive API rate limit reached; please retry shortly', {
+      code: 'DRIVE_RATE_LIMITED',
+    });
+  }
+  if (status === 404) {
+    return ApiError.notFound('File is no longer available on Google Drive', 'DRIVE_FILE_MISSING');
+  }
+  return new ApiError(status >= 400 && status < 600 ? status : 502, message, {
+    code: 'DRIVE_API_ERROR',
+  });
+}
+
+/**
+ * Google Drive v3 storage provider using narrow `drive.file` scope.
+ * - Never grants `anyone` / public permissions.
+ * - Never invents unsupported public download URLs.
+ */
+export class GoogleDriveStorageProvider extends StorageProviderInterface {
+  buildAuthUrl(state) {
+    const client = ensureOAuthConfigured();
+    return client.generateAuthUrl({
+      access_type: 'offline',
+      prompt: 'consent',
+      scope: [DRIVE_MINIMAL_SCOPE, 'openid', 'email'],
+      state,
+    });
+  }
+
+  async exchangeCodeForTokens(code) {
+    const client = ensureOAuthConfigured();
+    const { tokens } = await client.getToken(code);
+    return tokens;
+  }
+
+  async refreshAccessToken(refreshToken) {
+    const client = ensureOAuthConfigured();
+    client.setCredentials({ refresh_token: refreshToken });
+    const { credentials } = await client.refreshAccessToken();
+    return credentials;
+  }
+
+  async revokeToken(token) {
+    if (!token) return;
+    await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    }).catch(() => {
+      // Token may already be revoked externally; caller still clears local encrypted state
+    });
+  }
+
+  async uploadFile({ accessToken, buffer, fileName, mimeType, description = 'Pathshala CBS private media' }) {
+    const { contentType, body } = buildMultipartBody({
+      metadata: { name: fileName, description },
+      buffer,
+      mimeType,
+    });
+
+    const res = await fetch(
+      `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,mimeType,size`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': contentType,
+        },
+        body,
+      }
+    );
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw mapDriveError(res.status, data);
+
+    return {
+      providerFileId: data.id,
+      fileName: data.name || fileName,
+      mimeType: data.mimeType || mimeType,
+      sizeBytes: Number(data.size) || buffer.length,
+    };
+  }
+
+  async getFileMetadata({ accessToken, providerFileId }) {
+    const res = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}?fields=id,name,mimeType,size,trashed`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw mapDriveError(res.status, data);
+    return data;
+  }
+
+  /**
+   * Returns authenticated Drive metadata reference (never public URLs or OAuth tokens).
+   * Actual authorized streaming/viewing relies on verified Google account access or
+   * a documented short-lived server-verified flow.
+   */
+  async getAuthorizedFileAccess({ accessToken, providerFileId }) {
+    const meta = await this.getFileMetadata({ accessToken, providerFileId });
+    if (meta.trashed) {
+      throw ApiError.notFound('File has been moved to trash on Google Drive', 'DRIVE_FILE_TRASHED');
+    }
+    return {
+      provider: 'google_drive',
+      providerFileId: meta.id,
+      fileName: meta.name,
+      mimeType: meta.mimeType,
+      sizeBytes: Number(meta.size) || 0,
+      accessMode: 'authorized_google_account',
+      // Documented Drive viewer link requires recipient's Google account permission
+      authorizedViewUrl: `https://drive.google.com/file/d/${encodeURIComponent(meta.id)}/view`,
+      isPublic: false,
+    };
+  }
+
+  async shareFile({ accessToken, providerFileId, recipientEmail }) {
+    if (!recipientEmail) {
+      throw ApiError.badRequest(
+        'Recipient does not have a verified Google account email for private Drive sharing',
+        null,
+        'RECIPIENT_GOOGLE_EMAIL_MISSING'
+      );
+    }
+
+    const res = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}/permissions?sendNotificationEmail=false&fields=id,type,role`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          type: 'user',
+          role: 'reader',
+          emailAddress: recipientEmail,
+        }),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw mapDriveError(res.status, data);
+
+    return { permissionId: data.id, role: data.role };
+  }
+
+  async revokeFileAccess({ accessToken, providerFileId, permissionId }) {
+    const res = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}/permissions/${encodeURIComponent(permissionId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (!res.ok && res.status !== 404) {
+      const data = await res.json().catch(() => ({}));
+      throw mapDriveError(res.status, data);
+    }
+    return { revoked: true };
+  }
+
+  async deleteFile({ accessToken, providerFileId }) {
+    const res = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (!res.ok && res.status !== 404) {
+      const data = await res.json().catch(() => ({}));
+      throw mapDriveError(res.status, data);
+    }
+    return { deleted: true };
+  }
+
+  async checkStorageAvailability({ accessToken }) {
+    const res = await fetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user(emailAddress)`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw mapDriveError(res.status, data);
+
+    const quota = data.storageQuota || {};
+    return {
+      emailAddress: data.user?.emailAddress || '',
+      limitBytes: quota.limit ? Number(quota.limit) : null,
+      usageBytes: quota.usage ? Number(quota.usage) : 0,
+      availableBytes:
+        quota.limit && quota.usage
+          ? Math.max(0, Number(quota.limit) - Number(quota.usage))
+          : null,
+    };
+  }
+}

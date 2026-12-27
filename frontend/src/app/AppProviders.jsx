@@ -1,0 +1,161 @@
+import { useEffect } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { HelmetProvider } from 'react-helmet-async';
+import { Toaster } from 'sonner';
+import { useUiStore } from '@/store/useUiStore';
+import { useAuthStore } from '@/store/useAuthStore';
+import { useMemberStore } from '@/store/useMemberStore';
+import { useMessagingStore } from '@/store/useMessagingStore';
+import { connectSocket, disconnectSocket, getSocket } from '@/services/socketClient';
+import { normalizeMessage, queryKeys } from '@/services/api';
+import { ErrorBoundary } from '@/components/common/ErrorBoundary';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 1000 * 60, // 1 min
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+/**
+ * Session bootstrap + realtime wiring (Phase 12):
+ * - GET /auth/me on load (401 refresh-retry is in the axios interceptor)
+ * - Socket.IO connects only after auth; presence/typing/message events
+ *   update the messaging store and invalidate query caches
+ * - When the socket is offline, notifications/conversations poll instead
+ */
+function SessionBootstrap() {
+  const checkSession = useAuthStore((s) => s.checkSession);
+  const userId = useAuthStore((s) => s.user?.id || '');
+
+  useEffect(() => {
+    checkSession();
+  }, [checkSession]);
+
+  useEffect(() => {
+    if (!userId) {
+      disconnectSocket();
+      useMessagingStore.getState().setSocketConnected(false);
+      return undefined;
+    }
+
+    const socket = connectSocket();
+    const messaging = () => useMessagingStore.getState();
+
+    const onConnect = () => {
+      messaging().setSocketConnected(true);
+      const activeId = messaging().activeConversationId;
+      if (activeId) socket.emit('conversation:join', activeId);
+    };
+    const onDisconnect = () => messaging().setSocketConnected(false);
+    const onConnectError = () => messaging().setSocketConnected(false);
+    const onPresence = (payload) => messaging().applyPresence(payload);
+    const onTyping = (payload) => messaging().applyTyping(payload);
+    const onMessageNew = ({ conversationId, message }) => {
+      const normalized = normalizeMessage(
+        { ...message, conversationId: message.conversationId || conversationId },
+        userId
+      );
+      messaging().applyIncomingMessage(normalized);
+      queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+      queryClient.invalidateQueries({ queryKey: queryKeys.messages(conversationId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+    };
+    const onMessageUpdated = ({ message }) =>
+      messaging().applyMessageUpdated(normalizeMessage(message, userId));
+    const onMessageDeleted = (payload) => messaging().applyMessageDeleted(payload);
+    const onMessageReaction = (payload) => messaging().applyMessageReaction(payload);
+    const onMessageReceipt = (payload) => messaging().applyMessageReceipt(payload);
+    const onGroupEvent = () => {
+      messaging().loadConversations().catch(() => {});
+      queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+    };
+    const onNotification = () => {
+      useMemberStore.getState().loadNotifications().catch(() => {});
+      queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+    };
+
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+    socket.on('connect_error', onConnectError);
+    socket.on('presence:update', onPresence);
+    socket.on('typing:update', onTyping);
+    socket.on('message:new', onMessageNew);
+    socket.on('message:updated', onMessageUpdated);
+    socket.on('message:deleted', onMessageDeleted);
+    socket.on('message:reaction', onMessageReaction);
+    socket.on('message:receipt', onMessageReceipt);
+    socket.on('group:added', onGroupEvent);
+    socket.on('group:updated', onGroupEvent);
+    socket.on('group:members_added', onGroupEvent);
+    socket.on('group:member_removed', onGroupEvent);
+    socket.on('notification:new', onNotification);
+    if (socket.connected) onConnect();
+
+    // Initial badge/conversation data + polling fallback while offline.
+    useMemberStore.getState().loadNotifications().catch(() => {});
+    const poll = setInterval(() => {
+      if (!getSocket().connected) {
+        useMemberStore.getState().loadNotifications().catch(() => {});
+        if (useMessagingStore.getState().conversations.length) {
+          useMessagingStore.getState().loadConversations().catch(() => {});
+        }
+        queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+        queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
+      }
+    }, 45000);
+
+    return () => {
+      clearInterval(poll);
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
+      socket.off('connect_error', onConnectError);
+      socket.off('presence:update', onPresence);
+      socket.off('typing:update', onTyping);
+      socket.off('message:new', onMessageNew);
+      socket.off('message:updated', onMessageUpdated);
+      socket.off('message:deleted', onMessageDeleted);
+      socket.off('message:reaction', onMessageReaction);
+      socket.off('message:receipt', onMessageReceipt);
+      socket.off('group:added', onGroupEvent);
+      socket.off('group:updated', onGroupEvent);
+      socket.off('group:members_added', onGroupEvent);
+      socket.off('group:member_removed', onGroupEvent);
+      socket.off('notification:new', onNotification);
+    };
+  }, [userId]);
+
+  return null;
+}
+
+export function AppProviders({ children }) {
+  const initUi = useUiStore((s) => s.initUi);
+  const theme = useUiStore((s) => s.theme);
+
+  useEffect(() => {
+    initUi();
+  }, [initUi]);
+
+  return (
+    <HelmetProvider>
+      <QueryClientProvider client={queryClient}>
+        <ErrorBoundary>
+          <SessionBootstrap />
+          {children}
+          <Toaster
+            position="top-right"
+            theme={theme}
+            richColors
+            closeButton
+            toastOptions={{
+              className: 'font-sans',
+            }}
+          />
+        </ErrorBoundary>
+      </QueryClientProvider>
+    </HelmetProvider>
+  );
+}

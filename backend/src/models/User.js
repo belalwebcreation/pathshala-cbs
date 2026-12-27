@@ -1,0 +1,117 @@
+import mongoose from 'mongoose';
+import {
+  ALL_MEMBER_STATUSES,
+  ALL_ROLES,
+  MEMBER_STATUS,
+  ROLES,
+} from '../constants/index.js';
+
+const userSchema = new mongoose.Schema(
+  {
+    fullName: {
+      type: String,
+      required: true,
+      trim: true,
+      minlength: 2,
+      maxlength: 80,
+    },
+    username: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+      lowercase: true,
+      minlength: 3,
+      maxlength: 30,
+      match: /^[a-z0-9._-]+$/,
+      index: true,
+    },
+    email: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+      lowercase: true,
+      select: false, // Never expose private email publicly by default
+      index: true,
+    },
+    emailVerified: {
+      type: Boolean,
+      default: false,
+    },
+    authProvider: {
+      type: String,
+      enum: ['google', 'local'],
+      required: true,
+      default: 'google',
+    },
+    googleId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      select: false,
+    },
+    passwordHash: {
+      type: String,
+      select: false, // Never include in default queries
+    },
+    avatarUrl: { type: String, default: '' },
+    coverUrl: { type: String, default: '' },
+    bio: { type: String, trim: true, maxlength: 240, default: '' },
+    location: { type: String, trim: true, maxlength: 80, default: '' },
+    dateOfBirth: { type: Date, select: false },
+    interests: { type: [String], default: [], index: true },
+    favoriteGenres: { type: [String], default: [], index: true },
+    role: {
+      type: String,
+      enum: ALL_ROLES,
+      default: ROLES.MEMBER,
+      index: true,
+    },
+    status: {
+      type: String,
+      enum: ALL_MEMBER_STATUSES,
+      default: MEMBER_STATUS.ACTIVE,
+      index: true,
+    },
+    onboardingCompleted: {
+      type: Boolean,
+      default: false,
+    },
+    acceptedGuidelinesAt: {
+      type: Date,
+    },
+    privacy: {
+      showLocation: { type: Boolean, default: true },
+      showReadingLists: { type: Boolean, default: true },
+      allowMessages: { type: Boolean, default: true },
+      showOnlineStatus: { type: Boolean, default: true },
+      showLastSeen: { type: Boolean, default: true },
+      readReceipts: { type: Boolean, default: true },
+    },
+    stats: {
+      postsCount: { type: Number, default: 0, min: 0 },
+      commentsCount: { type: Number, default: 0, min: 0 },
+      followersCount: { type: Number, default: 0, min: 0 },
+      followingCount: { type: Number, default: 0, min: 0 },
+      reactionsReceived: { type: Number, default: 0, min: 0 },
+    },
+    lastSeenAt: { type: Date, default: Date.now },
+    deletedAt: { type: Date, default: null },
+  },
+  {
+    timestamps: true,
+    toJSON: {
+      transform(_doc, ret) {
+        delete ret.passwordHash;
+        delete ret.googleId;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
+);
+
+userSchema.index({ fullName: 'text', username: 'text', bio: 'text' });
+
+export const User = mongoose.model('User', userSchema);

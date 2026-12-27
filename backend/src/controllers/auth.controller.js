@@ -1,0 +1,66 @@
+import { COOKIE_NAMES } from '../constants/index.js';
+import { authService } from '../services/auth.service.js';
+import { clearAuthCookies, setAuthCookies } from '../services/token.service.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+
+function getSessionMeta(req) {
+  return {
+    userAgent: req.headers['user-agent'] || '',
+    ipAddress: req.ip || '',
+  };
+}
+
+export const authController = {
+  googleLogin: asyncHandler(async (req, res) => {
+    const { user, isNewUser, tokens } = await authService.loginWithGoogle({
+      idToken: req.body.idToken,
+      ...getSessionMeta(req),
+    });
+    setAuthCookies(res, tokens);
+    res.status(isNewUser ? 201 : 200).json({ user, isNewUser });
+  }),
+
+  register: asyncHandler(async (req, res) => {
+    const { user, tokens } = await authService.registerWithPassword({
+      fullName: req.body.fullName,
+      email: req.body.email,
+      password: req.body.password,
+      acceptGuidelines: req.body.acceptGuidelines,
+      ...getSessionMeta(req),
+    });
+    setAuthCookies(res, tokens);
+    res.status(201).json({ user });
+  }),
+
+  login: asyncHandler(async (req, res) => {
+    const { user, tokens } = await authService.loginWithPassword({
+      email: req.body.email,
+      password: req.body.password,
+      ...getSessionMeta(req),
+    });
+    setAuthCookies(res, tokens);
+    res.status(200).json({ user });
+  }),
+
+  refresh: asyncHandler(async (req, res) => {
+    const rawRefreshToken = req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
+    const { user, tokens } = await authService.rotateRefreshToken({
+      rawRefreshToken,
+      ...getSessionMeta(req),
+    });
+    setAuthCookies(res, tokens);
+    res.status(200).json({ user });
+  }),
+
+  logout: asyncHandler(async (req, res) => {
+    const rawRefreshToken = req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
+    await authService.logout({ rawRefreshToken });
+    clearAuthCookies(res);
+    res.status(200).json({ message: 'Logged out successfully' });
+  }),
+
+  me: asyncHandler(async (req, res) => {
+    const user = await authService.getCurrentUser(req.user.id);
+    res.status(200).json({ user });
+  }),
+};

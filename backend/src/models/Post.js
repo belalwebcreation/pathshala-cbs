@@ -1,0 +1,77 @@
+import mongoose from 'mongoose';
+
+export const POST_TYPES = ['general', 'discussion', 'review', 'question', 'quote', 'announcement'];
+export const POST_VISIBILITIES = ['public', 'members', 'followers'];
+export const POST_STATUSES = ['draft', 'published'];
+
+const postSchema = new mongoose.Schema(
+  {
+    authorId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
+    content: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 5000,
+    },
+    mediaIds: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'PostMedia' }],
+      default: [],
+    },
+    postType: {
+      type: String,
+      enum: POST_TYPES,
+      default: 'general',
+      index: true,
+    },
+    category: {
+      type: String,
+      required: true,
+      trim: true,
+      lowercase: true,
+      index: true,
+    },
+    visibility: {
+      type: String,
+      enum: POST_VISIBILITIES,
+      default: 'public',
+      index: true,
+    },
+    status: {
+      type: String,
+      enum: POST_STATUSES,
+      default: 'published',
+      index: true,
+    },
+    bookMeta: {
+      title: { type: String, trim: true, maxlength: 160 },
+      bookAuthor: { type: String, trim: true, maxlength: 120 },
+      rating: { type: Number, min: 1, max: 5 },
+    },
+    isPinned: { type: Boolean, default: false, index: true },
+    reactionCounts: {
+      like: { type: Number, default: 0, min: 0 },
+      love: { type: Number, default: 0, min: 0 },
+      care: { type: Number, default: 0, min: 0 },
+      haha: { type: Number, default: 0, min: 0 },
+      wow: { type: Number, default: 0, min: 0 },
+      sad: { type: Number, default: 0, min: 0 },
+      insightful: { type: Number, default: 0, min: 0 },
+    },
+    totalReactions: { type: Number, default: 0, min: 0, index: true },
+    commentCount: { type: Number, default: 0, min: 0 },
+    shareCount: { type: Number, default: 0, min: 0 },
+    deletedAt: { type: Date, default: null, index: true },
+  },
+  { timestamps: true }
+);
+
+postSchema.index({ status: 1, deletedAt: 1, isPinned: -1, createdAt: -1 });
+postSchema.index({ category: 1, status: 1, deletedAt: 1, createdAt: -1 });
+postSchema.index({ content: 'text', 'bookMeta.title': 'text', 'bookMeta.bookAuthor': 'text' });
+
+export const Post = mongoose.model('Post', postSchema);

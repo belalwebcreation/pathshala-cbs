@@ -1,0 +1,96 @@
+import { Router } from 'express';
+import { requireAuth } from '../middlewares/auth.middleware.js';
+import { validate } from '../middlewares/validate.middleware.js';
+import { Follow } from '../models/Follow.js';
+import { UserBlock } from '../models/UserBlock.js';
+import { userService } from '../services/user.service.js';
+import { ApiError } from '../utils/ApiError.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import {
+  updateProfileSchema,
+  updateUserSettingsSchema,
+} from '../validators/social.validator.js';
+
+const router = Router();
+
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
+    const result = await userService.listMembers({
+      q: String(req.query.q || ''),
+      interest: String(req.query.interest || ''),
+      genre: String(req.query.genre || ''),
+      sort: String(req.query.sort || 'recent'),
+      page,
+      limit,
+    });
+    res.json(result);
+  })
+);
+
+router.patch(
+  '/profile',
+  requireAuth,
+  validate(updateProfileSchema),
+  asyncHandler(async (req, res) => {
+    const user = await userService.updateOwnProfile(req.user.id, req.body);
+    res.json({ user });
+  })
+);
+
+router.patch(
+  '/settings',
+  requireAuth,
+  validate(updateUserSettingsSchema),
+  asyncHandler(async (req, res) => {
+    const privacy = await userService.updateSettings(req.user.id, req.body);
+    res.json({ privacy });
+  })
+);
+
+router.get(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const user = await userService.getPublicProfile(req.params.id);
+    res.json({ user });
+  })
+);
+
+router.post(
+  '/:id/follow',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const result = await userService.toggleFollow(req.user.id, req.params.id);
+    res.json(result);
+  })
+);
+
+router.post(
+  '/:id/block',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const targetId = req.params.id;
+    if (String(req.user.id) === String(targetId)) {
+      throw ApiError.badRequest('You cannot block yourself');
+    }
+    const removed = await UserBlock.findOneAndDelete({
+      blockerId: req.user.id,
+      blockedId: targetId,
+    });
+    if (removed) {
+      return res.json({ blocked: false });
+    }
+    await UserBlock.create({ blockerId: req.user.id, blockedId: targetId });
+    await Follow.deleteMany({
+      $or: [
+        { followerId: req.user.id, followingId: targetId },
+        { followerId: targetId, followingId: req.user.id },
+      ],
+    });
+    return res.status(201).json({ blocked: true });
+  })
+);
+
+export default router;

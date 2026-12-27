@@ -1,0 +1,515 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Bookmark,
+  BookOpen,
+  Copy,
+  Flag,
+  MessageCircle,
+  MoreHorizontal,
+  Pencil,
+  Pin,
+  Share2,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Card } from '@/components/common/Card';
+import { Badge } from '@/components/common/Badge';
+import { Avatar } from '@/components/common/Avatar';
+import { Button } from '@/components/common/Button';
+import { ReactionPicker } from '@/components/reactions/ReactionPicker';
+import { CommentSection } from '@/components/comments/CommentSection';
+import { useFeedStore } from '@/store/useFeedStore';
+import { useTranslation } from '@/hooks/useTranslation';
+import { DISCUSSION_CATEGORIES, REACTIONS } from '@/constants';
+import {
+  POST_TYPE_LABELS,
+  getReactionTotal,
+  getTopReactions,
+} from '@/utils/reactions';
+import { cn, formatRelativeDate } from '@/utils/cn';
+
+export function PostCard({ post, defaultCommentsOpen = false }) {
+  const { isBangla, lang } = useTranslation();
+  const currentUser = useFeedStore((s) => s.currentUser);
+  const userReaction = useFeedStore((s) => s.userReactions[post.id] || null);
+  const isBookmarked = useFeedStore((s) => s.bookmarkedIds.includes(post.id));
+  const setReaction = useFeedStore((s) => s.setReaction);
+  const toggleBookmark = useFeedStore((s) => s.toggleBookmark);
+  const togglePinPost = useFeedStore((s) => s.togglePinPost);
+  const updatePost = useFeedStore((s) => s.updatePost);
+  const deletePost = useFeedStore((s) => s.deletePost);
+  const reportContent = useFeedStore((s) => s.reportContent);
+  const loadComments = useFeedStore((s) => s.loadComments);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(defaultCommentsOpen);
+  const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(post.content);
+  const [showReactors, setShowReactors] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState('');
+
+  const isOwner = currentUser?.id === post.author.id;
+  const totalReactions = getReactionTotal(post.reactions);
+  const topReactions = getTopReactions(post.reactions, 3);
+  const typeMeta = POST_TYPE_LABELS[post.postType] || POST_TYPE_LABELS.general;
+  const categoryMeta = DISCUSSION_CATEGORIES.find((c) => c.slug === post.category);
+  const loadedCommentCount = (post.comments || []).reduce(
+    (sum, c) => sum + 1 + (c.replies?.length || 0),
+    0
+  );
+  const commentCount = Math.max(post.commentCount || 0, loadedCommentCount);
+  const isLong = post.content.length > 340;
+  const displayContent =
+    isLong && !expanded ? `${post.content.slice(0, 340)}…` : post.content;
+
+  const handleCopyLink = async () => {
+    const url = `${window.location.origin}/posts/${post.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success(isBangla ? 'পোস্টের লিংক কপি হয়েছে!' : 'Post link copied!');
+    } catch {
+      toast.info(url);
+    }
+  };
+
+  const handleShare = () => {
+    // No share-count endpoint; sharing copies the post link.
+    handleCopyLink();
+  };
+
+  const handleSaveEdit = async () => {
+    const trimmed = editDraft.trim();
+    if (!trimmed) return;
+    try {
+      await updatePost(post.id, { content: trimmed });
+      setEditing(false);
+      toast.success(isBangla ? 'পোস্ট আপডেট হয়েছে।' : 'Post updated.');
+    } catch (error) {
+      toast.error(error?.message || (isBangla ? 'পোস্ট আপডেট করা যায়নি।' : 'Could not update the post.'));
+    }
+  };
+
+  const toggleComments = () => {
+    setCommentsOpen((open) => {
+      if (!open) loadComments(post.id).catch(() => {});
+      return !open;
+    });
+  };
+
+  return (
+    <>
+      <Card className="p-4 sm:p-5 space-y-4">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <Avatar name={post.author.fullName} src={post.author.avatarUrl} size="md" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Link
+                  to={`/members/${post.author.username}`}
+                  className="text-sm sm:text-base font-semibold text-ink hover:text-secondary transition-colors truncate"
+                >
+                  {post.author.fullName}
+                </Link>
+                {post.isPinned && (
+                  <Badge tone="accent">
+                    <Pin className="h-3 w-3" />
+                    {isBangla ? 'পিন করা' : 'Pinned'}
+                  </Badge>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted mt-0.5">
+                <span>@{post.author.username}</span>
+                <span>•</span>
+                <span>{formatRelativeDate(post.createdAt, lang)}</span>
+                {categoryMeta && (
+                  <>
+                    <span>•</span>
+                    <span className="font-medium text-secondary">
+                      {isBangla ? categoryMeta.nameBn : categoryMeta.nameEn}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <Badge tone={typeMeta.tone} className="hidden sm:inline-flex">
+              {isBangla ? typeMeta.bn : typeMeta.en}
+            </Badge>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((v) => !v)}
+                aria-label="Post actions"
+                className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+
+              {menuOpen && (
+                <div
+                  className="absolute right-0 top-full mt-1.5 z-30 w-48 rounded-2xl border border-line bg-surface shadow-lg p-1.5 space-y-0.5 text-sm"
+                  onMouseLeave={() => setMenuOpen(false)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCopyLink();
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-ink hover:bg-surface-muted cursor-pointer"
+                  >
+                    <Copy className="h-4 w-4 text-ink-muted" />
+                    <span>{isBangla ? 'লিংক কপি করুন' : 'Copy link'}</span>
+                  </button>
+
+                  {currentUser?.isModerator && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        try {
+                          await togglePinPost(post.id);
+                        } catch (error) {
+                          toast.error(error?.message || 'Pin failed.');
+                        }
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-ink hover:bg-surface-muted cursor-pointer"
+                    >
+                      <Pin className="h-4 w-4 text-accent" />
+                      <span>
+                        {post.isPinned
+                          ? isBangla
+                            ? 'আনপিন করুন'
+                            : 'Unpin post'
+                          : isBangla
+                            ? 'পিন করুন'
+                            : 'Pin post'}
+                      </span>
+                    </button>
+                  )}
+
+                  {isOwner && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditDraft(post.content);
+                          setEditing(true);
+                          setMenuOpen(false);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-ink hover:bg-surface-muted cursor-pointer"
+                      >
+                        <Pencil className="h-4 w-4 text-secondary" />
+                        <span>{isBangla ? 'সম্পাদনা করুন' : 'Edit post'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setMenuOpen(false);
+                          try {
+                            await deletePost(post.id);
+                            toast.success(isBangla ? 'পোস্ট মুছে ফেলা হয়েছে।' : 'Post deleted.');
+                          } catch (error) {
+                            toast.error(error?.message || 'Delete failed.');
+                          }
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-danger hover:bg-danger/10 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>{isBangla ? 'মুছে ফেলুন' : 'Delete post'}</span>
+                      </button>
+                    </>
+                  )}
+
+                  {!isOwner && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        try {
+                          await reportContent({ targetType: 'post', targetId: post.id, reason: 'other' });
+                          toast.success(
+                            isBangla
+                              ? 'রিপোর্টটি মডারেশন টিমের কাছে পাঠানো হয়েছে।'
+                              : 'Report sent to the moderation team.'
+                          );
+                        } catch (error) {
+                          toast.error(
+                            error?.status === 409
+                              ? isBangla
+                                ? 'আপনি ইতিমধ্যে এই পোস্টটি রিপোর্ট করেছেন।'
+                                : 'You already have an open report for this post.'
+                              : error?.message || 'Report failed.'
+                          );
+                        }
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-warning hover:bg-warning/10 cursor-pointer"
+                    >
+                      <Flag className="h-4 w-4" />
+                      <span>{isBangla ? 'রিপোর্ট করুন' : 'Report post'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Book Review Metadata */}
+        {post.bookMeta && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/35 bg-accent/10 px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-sm">
+              <BookOpen className="h-4 w-4 text-accent-hover shrink-0" />
+              <span className="font-semibold text-ink">{post.bookMeta.title}</span>
+              <span className="text-ink-muted">— {post.bookMeta.bookAuthor}</span>
+            </div>
+            <div className="inline-flex items-center gap-0.5 text-amber-500" aria-label={`Rating ${post.bookMeta.rating} out of 5`}>
+              {Array.from({ length: 5 }).map((_, i) => (
+                <Star
+                  key={i}
+                  className={cn(
+                    'h-3.5 w-3.5',
+                    i < post.bookMeta.rating ? 'fill-current' : 'opacity-30'
+                  )}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Content */}
+        {editing ? (
+          <div className="space-y-2.5">
+            <textarea
+              rows={4}
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              className="w-full rounded-xl border border-line bg-bg p-3 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-secondary/30"
+            />
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                {isBangla ? 'বাতিল' : 'Cancel'}
+              </Button>
+              <Button size="sm" variant="primary" onClick={handleSaveEdit}>
+                {isBangla ? 'আপডেট করুন' : 'Save Changes'}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="text-sm sm:text-[15px] text-ink leading-relaxed whitespace-pre-line break-words">
+            {displayContent}
+            {isLong && (
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                className="ml-1.5 font-semibold text-secondary hover:underline cursor-pointer"
+              >
+                {expanded
+                  ? isBangla
+                    ? 'সংক্ষেপে দেখুন'
+                    : 'Show less'
+                  : isBangla
+                    ? 'আরও পড়ুন'
+                    : 'Read more'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Multi-image grid */}
+        {post.media?.length > 0 && (
+          <div
+            className={cn(
+              'grid gap-2 rounded-2xl overflow-hidden',
+              post.media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+            )}
+          >
+            {post.media.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setLightboxUrl(item.url)}
+                className="block w-full overflow-hidden rounded-xl border border-line bg-surface-muted cursor-zoom-in"
+              >
+                <img
+                  src={item.url}
+                  alt={item.alt || 'Post media'}
+                  loading="lazy"
+                  className={cn(
+                    'w-full object-cover hover:scale-[1.02] transition-transform duration-200',
+                    post.media.length === 1 ? 'max-h-[420px]' : 'h-48 sm:h-56'
+                  )}
+                />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Stats row */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+          <button
+            type="button"
+            onClick={() => setShowReactors((v) => !v)}
+            className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
+          >
+            {topReactions.length > 0 && (
+              <span className="inline-flex -space-x-1">
+                {topReactions.map((r) => (
+                  <span key={r.key} className="text-sm leading-none">
+                    {r.emoji}
+                  </span>
+                ))}
+              </span>
+            )}
+            <span>
+              {totalReactions} {isBangla ? 'রিঅ্যাকশন' : 'reactions'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={toggleComments}
+              className="hover:text-ink cursor-pointer"
+            >
+              {commentCount} {isBangla ? 'মন্তব্য' : 'comments'}
+            </button>
+            <span>
+              {post.shareCount || 0} {isBangla ? 'শেয়ার' : 'shares'}
+            </span>
+          </div>
+        </div>
+
+        {/* Reaction breakdown drawer */}
+        {showReactors && totalReactions > 0 && (
+          <div className="rounded-xl bg-bg border border-line p-3 space-y-2 text-xs">
+            <div className="flex flex-wrap gap-2">
+              {REACTIONS.map((r) => {
+                const count = post.reactions?.[r.key] || 0;
+                if (!count) return null;
+                return (
+                  <span
+                    key={r.key}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-line font-medium text-ink"
+                  >
+                    {r.emoji} {count}
+                  </span>
+                );
+              })}
+            </div>
+            {post.reactors?.length > 0 && (
+              <p className="text-ink-muted">
+                {post.reactors.map((u) => u.fullName).join(', ')}
+                {isBangla ? ' এবং আরও অনেকে রিঅ্যাক্ট করেছেন।' : ' and others reacted.'}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Action bar */}
+        <div className="flex items-center justify-between gap-1 pt-2 border-t border-line">
+          <ReactionPicker
+            activeReaction={userReaction}
+            onSelect={(key) =>
+              setReaction(post.id, key).catch((error) =>
+                toast.error(error?.message || 'Reaction failed.')
+              )
+            }
+          />
+
+          <button
+            type="button"
+            onClick={toggleComments}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer"
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span>{isBangla ? 'মন্তব্য' : 'Comment'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShare}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer"
+          >
+            <Share2 className="h-4 w-4" />
+            <span className="hidden sm:inline">{isBangla ? 'শেয়ার' : 'Share'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const bookmarked = await toggleBookmark(post.id);
+                toast.success(
+                  bookmarked
+                    ? isBangla
+                      ? 'সংরক্ষিত তালিকায় যুক্ত হয়েছে।'
+                      : 'Saved to bookmarks.'
+                    : isBangla
+                      ? 'সংরক্ষিত তালিকা থেকে সরানো হয়েছে।'
+                      : 'Removed from bookmarks.'
+                );
+              } catch (error) {
+                toast.error(error?.message || 'Bookmark failed.');
+              }
+            }}
+            aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark post'}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium transition-colors cursor-pointer',
+              isBookmarked
+                ? 'text-accent-hover bg-accent/15'
+                : 'text-ink-muted hover:text-ink hover:bg-surface-muted'
+            )}
+          >
+            <Bookmark className={cn('h-4 w-4', isBookmarked && 'fill-current')} />
+            <span className="hidden sm:inline">
+              {isBookmarked
+                ? isBangla
+                  ? 'সংরক্ষিত'
+                  : 'Saved'
+                : isBangla
+                  ? 'সংরক্ষণ'
+                  : 'Save'}
+            </span>
+          </button>
+        </div>
+
+        {/* Threaded comments */}
+        {commentsOpen && <CommentSection post={post} />}
+      </Card>
+
+      {/* Lightbox modal */}
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setLightboxUrl('')}
+          role="dialog"
+          aria-modal="true"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxUrl('')}
+            aria-label="Close image preview"
+            className="absolute top-4 right-4 h-10 w-10 rounded-full bg-white/15 text-white hover:bg-white/25 inline-flex items-center justify-center cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="Full preview"
+            className="max-h-[90vh] max-w-[92vw] rounded-2xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </>
+  );
+}

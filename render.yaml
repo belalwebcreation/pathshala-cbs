@@ -1,0 +1,56 @@
+# Pathshala CBS — Render Blueprint (backend API only).
+# Frontend is deployed separately on Cloudflare Pages (see README.md).
+# In Render: New > Blueprint > connect this repo. Secret values (sync: false)
+# are prompted for in the dashboard and never stored in git.
+services:
+  - type: web
+    name: pathshala-cbs-api
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    # Returns 200 only when MongoDB is connected, 503 while degraded.
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # PORT is injected by Render automatically — do not set it here.
+      - key: MONGO_URI
+        sync: false
+      # Exact frontend origin(s), comma-separated, e.g.
+      # https://pathshala-cbs.pages.dev
+      - key: CLIENT_URLS
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: JWT_ACCESS_EXPIRES_IN
+        value: 15m
+      - key: JWT_REFRESH_EXPIRES_DAYS
+        value: "30"
+      - key: COOKIE_DOMAIN
+        value: ""
+      # Frontend (Cloudflare Pages) and API (Render) are cross-site,
+      # so auth cookies need SameSite=None + Secure (HTTPS on both).
+      - key: COOKIE_SAME_SITE
+        value: none
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      # https://<your-api>.onrender.com/api/v1/storage/google/callback
+      # Must match the redirect URI registered in Google Cloud Console.
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      # 64-char hex (32 bytes). See backend/.env.example for generation.
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      # Optional Cloudinary fallback (adapter not active yet).
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
