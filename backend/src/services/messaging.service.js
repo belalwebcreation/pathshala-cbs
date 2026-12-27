@@ -21,6 +21,17 @@ function buildDirectKey(userA, userB) {
  * follow is removed; they are hidden from the inbox and sending is blocked
  * until the follow becomes mutual again.
  */
+/** Attach persisted reactions to lean messages (refresh-proof hydration). */
+export function attachMessageReactions(items, reactionRows) {
+  const byMessage = new Map();
+  for (const r of reactionRows || []) {
+    const key = String(r.messageId);
+    if (!byMessage.has(key)) byMessage.set(key, []);
+    byMessage.get(key).push({ emoji: r.emoji, by: String(r.userId) });
+  }
+  return items.map((m) => ({ ...m, reactions: byMessage.get(String(m._id)) || [] }));
+}
+
 export const FOLLOW_BACK_SYSTEM_MESSAGE =
   '🎉 নতুন ফলোয়ার যুক্ত হয়েছেন! এখন আপনারা Messenger-এ চ্যাট করতে পারবেন।';
 
@@ -273,7 +284,14 @@ export const messagingService = {
       Message.countDocuments(filter),
     ]);
 
-    return { items: items.reverse(), page, limit, total, hasMore: skip + items.length < total };
+    const reactionRows = items.length
+      ? await MessageReaction.find({ messageId: { $in: items.map((m) => m._id) } })
+          .select('messageId userId emoji').lean()
+      : [];
+    return {
+      items: attachMessageReactions(items.reverse(), reactionRows),
+      page, limit, total, hasMore: skip + items.length < total,
+    };
   },
 
   async sendMessage(conversationId, senderId, data) {

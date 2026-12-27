@@ -129,20 +129,51 @@ export function InlineImage({ attachment, isBangla }) {
 
 export function InlineVideo({ attachment, isBangla }) {
   const [src, setSrc] = useState('');
+  const [poster, setPoster] = useState('');
+  const [duration, setDuration] = useState(attachment?.durationSeconds || 0);
   const [loading, setLoading] = useState(false);
+  // Poster comes from Google Drive's own thumbnail (browser -> Google
+  // directly); only the tiny access JSON passes our server.
+  useEffect(() => {
+    if (!attachment?.storageFileId) return undefined;
+    let alive = true;
+    let retry;
+    const loadPoster = (attempt) => {
+      storageApi.fileAccess(attachment.storageFileId)
+        .then((access) => {
+          if (!alive) return;
+          if (access?.thumbnailUrl) setPoster(access.thumbnailUrl);
+          else if (attempt === 0) retry = setTimeout(() => loadPoster(1), 8000);
+          if (access?.durationMillis) setDuration(Math.round(access.durationMillis / 1000));
+        })
+        .catch(() => {});
+    };
+    loadPoster(0);
+    return () => { alive = false; clearTimeout(retry); };
+  }, [attachment?.storageFileId]);
   const load = async () => {
     try { setLoading(true); setSrc(await fetchDriveBlobUrl(attachment.storageFileId)); }
     catch (e) { toast.error(e?.message || (isBangla ? 'ভিডিওটি চালানো যায়নি।' : 'Could not play video.')); }
     finally { setLoading(false); }
   };
-  if (!src) return (
-    <button type="button" onClick={load} disabled={loading}
-      className="flex h-36 w-56 items-center justify-center gap-2 rounded-2xl bg-black/70 text-white cursor-pointer">
-      {loading ? <Loader2 className="h-6 w-6 animate-spin" /> : <Play className="h-8 w-8" />}
-      <span className="text-xs">{attachment.name}</span>
+  if (src) return <video src={src} poster={poster || undefined} controls autoPlay playsInline className="max-h-72 w-full rounded-2xl bg-black" />;
+  return (
+    <button type="button" onClick={load} disabled={loading} aria-label={isBangla ? 'ভিডিও চালান' : 'Play video'}
+      className="relative block h-40 w-60 max-w-full overflow-hidden rounded-2xl bg-gradient-to-br from-slate-700 to-slate-900 text-white cursor-pointer">
+      {poster && <img src={poster} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
+      <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-black/55">
+          {loading ? <Loader2 className="h-6 w-6 animate-spin" /> : <Play className="ml-0.5 h-6 w-6 fill-white" />}
+        </span>
+      </span>
+      {duration > 0 && (
+        <span className="absolute right-2 top-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium">{fmt(duration)}</span>
+      )}
+      <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/70 to-transparent px-2.5 pb-1.5 pt-5 text-left text-[11px]">
+        {attachment.name}
+      </span>
     </button>
   );
-  return <video src={src} controls autoPlay playsInline className="max-h-72 w-full rounded-2xl bg-black" />;
 }
 
 export function FileAttachmentCard({ attachment, isMine, isBangla }) {

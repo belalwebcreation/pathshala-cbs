@@ -201,25 +201,32 @@ export const useMessagingStore = create((set, get) => ({
   },
 
   toggleMessageReaction: async (conversationId, messageId, emoji) => {
-    const { emoji: applied } = await messagesApi.toggleReaction(messageId, emoji);
     const me = get().currentUserId;
-    set((state) => ({
-      conversations: state.conversations.map((c) => {
-        if (c.id !== conversationId) return c;
-        return {
-          ...c,
-          messages: c.messages.map((m) => {
-            if (m.id !== messageId) return m;
-            const others = m.reactions.filter((r) => r.by !== me);
-            return {
-              ...m,
-              reactions: applied ? [...others, { emoji: applied, by: me }] : others,
-            };
-          }),
-        };
-      }),
-    }));
-    return applied;
+    const apply = (applied) =>
+      set((state) => ({
+        conversations: state.conversations.map((c) =>
+          c.id !== conversationId ? c : {
+            ...c,
+            messages: c.messages.map((m) => {
+              if (m.id !== messageId) return m;
+              const others = (m.reactions || []).filter((r) => String(r.by) !== String(me));
+              return { ...m, reactions: applied ? [...others, { emoji: applied, by: me }] : others };
+            }),
+          }
+        ),
+      }));
+    const conv = get().conversations.find((c) => c.id === conversationId);
+    const prev = conv?.messages.find((m) => m.id === messageId)?.reactions
+      ?.find((r) => String(r.by) === String(me))?.emoji || null;
+    apply(prev === emoji ? null : emoji); // optimistic
+    try {
+      const { emoji: applied } = await messagesApi.toggleReaction(messageId, emoji);
+      apply(applied);
+      return applied;
+    } catch (err) {
+      apply(prev); // rollback
+      throw err;
+    }
   },
 
   toggleConversationFlag: async (conversationId, flag) => {

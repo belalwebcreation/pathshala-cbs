@@ -165,7 +165,7 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
 
   async getFileMetadata({ accessToken, providerFileId }) {
     const res = await fetch(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}?fields=id,name,mimeType,size,trashed`,
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}?fields=id,name,mimeType,size,trashed,thumbnailLink,hasThumbnail,videoMediaMetadata(durationMillis,width,height)`,
       { headers: { Authorization: `Bearer ${accessToken}` } }
     );
     const data = await res.json().catch(() => ({}));
@@ -196,6 +196,12 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
       // server / Render bandwidth). Frontend fetches this URL with the
       // short-lived access token below as Authorization header.
       streamUrl: `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}?alt=media`,
+      // Drive-generated thumbnail served by Google directly (browser ->
+      // Google, no Render bytes). Upscale the default small thumb.
+      thumbnailUrl: meta.thumbnailLink
+        ? meta.thumbnailLink.replace(/=s\d+$/, '=s640')
+        : '',
+      durationMillis: Number(meta.videoMediaMetadata?.durationMillis) || 0,
       accessToken,
       isPublic: false,
     };
