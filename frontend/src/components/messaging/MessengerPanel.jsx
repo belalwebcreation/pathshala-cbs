@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { BellOff, MessageCircle, MoreHorizontal, Search, SquarePen, X } from 'lucide-react';
 import { Avatar } from '@/components/common/Avatar';
@@ -37,6 +38,7 @@ export function MessengerPanel() {
   const [tab, setTab] = useState('all');
   const [query, setQuery] = useState('');
   const panelRef = useRef(null);
+  const dropdownRef = useRef(null);
 
   const unread = conversations.reduce((n, c) => n + (c.unreadCount || 0), 0);
 
@@ -46,7 +48,9 @@ export function MessengerPanel() {
     loadConversations().catch(() => {});
     const onKey = (e) => e.key === 'Escape' && setOpen(false);
     const onClick = (e) => {
-      if (panelRef.current && !panelRef.current.contains(e.target)) setOpen(false);
+      const insideButton = panelRef.current?.contains(e.target);
+      const insideDropdown = dropdownRef.current?.contains(e.target);
+      if (!insideButton && !insideDropdown) setOpen(false);
     };
     document.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onClick);
@@ -95,8 +99,13 @@ export function MessengerPanel() {
         )}
       </button>
 
-      {open && (
-        <div className="fixed right-0 top-16 w-[min(100vw,380px)] h-[calc(100dvh-64px)] sm:h-[min(calc(100dvh-76px),720px)] sm:top-[68px] sm:right-2 z-[55] rounded-none sm:rounded-2xl border border-r-0 sm:border-r border-line bg-surface shadow-2xl flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
+      {open && createPortal(
+        // Portal to <body>: the panel lives in the sticky header (z-40 stacking
+        // context), so an in-header z-index could never rise above the chat
+        // dock (z-80) and dock windows covered the chat list. At body level
+        // z-[90] sits above the dock; height stops ~80px short of the bottom
+        // so the dock composer area stays visible below the panel.
+        <div ref={dropdownRef} className="fixed right-0 top-16 w-[min(100vw,380px)] h-[calc(100dvh-144px)] sm:h-[min(calc(100dvh-148px),640px)] sm:top-[68px] sm:right-2 z-[90] rounded-none sm:rounded-2xl border border-r-0 sm:border-r border-line bg-surface shadow-2xl flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
           <div className="flex items-center gap-1 px-4 pt-3.5 pb-2">
             <h2 className="flex-1 text-[22px] font-bold tracking-tight text-ink">
               {isBangla ? 'চ্যাট' : 'Chats'}
@@ -186,7 +195,8 @@ export function MessengerPanel() {
             className="block border-t border-line py-3 text-center text-sm font-semibold text-[#0084FF] hover:bg-surface-muted transition-colors">
             {isBangla ? 'সব Messenger-এ দেখুন' : 'See all in Messenger'}
           </Link>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
