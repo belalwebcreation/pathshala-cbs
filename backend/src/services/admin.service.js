@@ -261,8 +261,17 @@ export const adminService = {
     }
     const member = await User.findOne({ _id: memberId, deletedAt: null });
     if (!member) throw ApiError.notFound('Member not found');
+    if (actor.role !== ROLES.SUPER_ADMIN) {
+      throw ApiError.forbidden('Only a super admin can change roles', 'ROLE_FORBIDDEN');
+    }
     const fromRole = member.role;
     if (fromRole === role) throw ApiError.conflict('Member already has this role', 'ROLE_UNCHANGED');
+    if (fromRole === ROLES.SUPER_ADMIN && role !== ROLES.SUPER_ADMIN) {
+      const superAdmins = await User.countDocuments({ role: ROLES.SUPER_ADMIN, deletedAt: null });
+      if (superAdmins <= 1) {
+        throw ApiError.forbidden('Cannot demote the last super admin', 'LAST_SUPER_ADMIN');
+      }
+    }
     member.role = role;
     await member.save();
     await auditAndModerate(

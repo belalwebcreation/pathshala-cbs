@@ -85,7 +85,7 @@ for (const [path, status] of [
 
 router.patch(
   '/members/:id/role',
-  requirePermission(PERMISSIONS.MANAGE_ROLES),
+  requireRoles(ROLES.SUPER_ADMIN),
   validate(memberRoleSchema),
   asyncHandler(async (req, res) => {
     const member = await adminService.changeMemberRole(

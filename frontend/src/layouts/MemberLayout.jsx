@@ -38,7 +38,7 @@ export function MemberLayout() {
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  const navItems = getMemberNavItems(t);
+  const navItems = getMemberNavItems(t, user?.role);
   const bottomItems = getMobileBottomNavItems(t);
   const isWideWorkspace =
     location.pathname.startsWith(ROUTES.MESSAGES) ||

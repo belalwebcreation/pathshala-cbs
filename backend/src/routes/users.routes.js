@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { optionalAuth, requireAuth } from '../middlewares/auth.middleware.js';
+import { requireRoles } from '../middlewares/rbac.middleware.js';
+import { ADMIN_ROLES } from '../constants/index.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { Follow } from '../models/Follow.js';
 import { UserBlock } from '../models/UserBlock.js';
@@ -15,7 +17,8 @@ const router = Router();
 
 router.get(
   '/',
-  optionalAuth,
+  requireAuth,
+  requireRoles(...ADMIN_ROLES),
   asyncHandler(async (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));

@@ -185,7 +185,7 @@ export function AppRouter() {
           <Route path={ROUTES.READING_LISTS} element={<ReadingListsPage />} />
           <Route path={ROUTES.DISCUSSIONS} element={<DiscussionsPage />} />
           <Route path={ROUTES.CHALLENGES} element={<ChallengesPage />} />
-          <Route path={ROUTES.MEMBERS} element={<MemberDirectoryPage />} />
+          <Route element={<RequireAdmin />}><Route path={ROUTES.MEMBERS} element={<MemberDirectoryPage />} /></Route>
           <Route path={ROUTES.PROFILE} element={<ProfilePage />} />
           <Route path={ROUTES.MEMBER_PROFILE} element={<ProfilePage />} />
           <Route path={ROUTES.EDIT_PROFILE} element={<EditProfilePage />} />

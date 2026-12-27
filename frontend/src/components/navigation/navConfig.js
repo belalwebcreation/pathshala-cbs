@@ -26,7 +26,8 @@ import {
 } from 'lucide-react';
 import { ROUTES } from '@/constants/routes';
 
-export function getMemberNavItems(t) {
+export function getMemberNavItems(t, userRole) {
+  const isAdmin = ['super_admin','admin','moderator','content_moderator','community_manager'].includes(userRole);
   return [
     { to: ROUTES.FEED, label: t.nav.feed, icon: Home },
     { to: ROUTES.EXPLORE, label: t.nav.explore, icon: Compass },
@@ -34,7 +35,7 @@ export function getMemberNavItems(t) {
     { to: ROUTES.READING_LISTS, label: t.nav.readingLists, icon: Bookmark },
     { to: ROUTES.DISCUSSIONS, label: t.nav.discussions, icon: MessagesSquare },
     { to: ROUTES.CHALLENGES, label: t.nav.challenges, icon: Trophy },
-    { to: ROUTES.MEMBERS, label: t.nav.members, icon: Users },
+    ...(isAdmin ? [{ to: ROUTES.MEMBERS, label: t.nav.members, icon: Users }] : []),
     { to: ROUTES.MESSAGES, label: t.nav.messages, icon: MessageSquare },
     { to: ROUTES.GROUPS, label: t.nav.groups, icon: Sparkles },
     { to: ROUTES.NOTIFICATIONS, label: t.nav.notifications, icon: Bell },

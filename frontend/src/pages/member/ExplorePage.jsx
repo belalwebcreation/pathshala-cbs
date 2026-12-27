@@ -11,6 +11,8 @@ import { useCategoriesQuery, useSearchQuery } from '@/hooks/useApiQueries';
 import { useFeedStore } from '@/store/useFeedStore';
 import { useMemberStore } from '@/store/useMemberStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useAuthStore } from '@/store/useAuthStore';
+import { ADMIN_ROLES } from '@/constants';
 import { useDebounce } from '@/hooks/useDebounce';
 import { DISCUSSION_CATEGORIES } from '@/constants';
 import { ROUTES } from '@/constants/routes';
@@ -35,6 +37,7 @@ export function ExplorePage() {
 
   const loadFeed = useFeedStore((s) => s.loadFeed);
   const loadMembers = useMemberStore((s) => s.loadMembers);
+  const currentRole = useAuthStore((s) => s.user?.role);
   const loadReviews = useMemberStore((s) => s.loadReviews);
   const { data: apiCategories } = useCategoriesQuery();
   const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
@@ -47,9 +50,9 @@ export function ExplorePage() {
 
   useEffect(() => {
     loadFeed().catch(() => {});
-    loadMembers().catch(() => {});
+    if (ADMIN_ROLES.includes(currentRole)) loadMembers().catch(() => {});
     loadReviews().catch(() => {});
-  }, [loadFeed, loadMembers, loadReviews]);
+  }, [loadFeed, loadMembers, loadReviews, currentRole]);
 
   const results = useMemo(() => {
     if (q && search.data) {

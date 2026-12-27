@@ -8,6 +8,7 @@ import { Button } from '@/components/common/Button';
 import { EmptyListState, ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useAdminStore } from '@/store/useAdminStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useAuthStore } from '@/store/useAuthStore';
 
 const STATUS_TONE = {
   active: 'success',
@@ -27,6 +28,8 @@ const ROLE_OPTIONS = [
 
 export function AdminMembersPage() {
   const { isBangla } = useTranslation();
+  const currentUser = useAuthStore((s) => s.user);
+  const isSuperAdmin = currentUser?.role === 'super_admin';
   const members = useAdminStore((s) => s.members);
   const updateStatus = useAdminStore((s) => s.updateMemberStatus);
   const updateRole = useAdminStore((s) => s.updateMemberRole);
@@ -145,18 +148,25 @@ export function AdminMembersPage() {
                       <Badge tone={STATUS_TONE[m.status] || 'neutral'}>{m.status}</Badge>
                     </td>
                     <td className="px-4 py-3">
-                      <select
-                        value={m.role}
-                        onChange={(e) => handleRole(m, e.target.value)}
-                        aria-label={`Role for ${m.username}`}
-                        className="h-8 px-2 rounded-lg border border-line bg-surface text-xs text-ink"
-                      >
-                        {ROLE_OPTIONS.map((r) => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-2">
+                        <Badge tone={m.role === 'super_admin' ? 'danger' : m.role === 'member' ? 'neutral' : 'success'}>
+                          {m.role}
+                        </Badge>
+                        {isSuperAdmin && m.id !== currentUser?.id && (
+                          <select
+                            value={m.role}
+                            onChange={(e) => handleRole(m, e.target.value)}
+                            aria-label={`Role for ${m.username}`}
+                            className="h-8 px-2 rounded-lg border border-line bg-surface text-xs text-ink"
+                          >
+                            {ROLE_OPTIONS.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs text-ink-muted whitespace-nowrap">
                       {m.postsCount} / {m.commentsCount}
