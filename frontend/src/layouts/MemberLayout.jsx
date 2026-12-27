@@ -25,6 +25,7 @@ import { useMemberStore } from '@/store/useMemberStore';
 import { DISCUSSION_CATEGORIES } from '@/constants';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
+import { FloatingMessenger } from '@/components/messaging/FloatingMessenger';
 
 export function MemberLayout() {
   const { t, isBangla } = useTranslation();
@@ -278,6 +279,8 @@ export function MemberLayout() {
           </aside>
         )}
       </div>
+
+      <FloatingMessenger />
 
       {/* Mobile bottom navigation bar */}
       <nav

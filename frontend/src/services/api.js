@@ -131,6 +131,8 @@ export function normalizePost(post) {
     updatedAt: post.updatedAt,
     reactions: Object.fromEntries(REACTION_KEYS.map((k) => [k, counts[k] || 0])),
     totalReactions: post.totalReactions || 0,
+    myReaction: post.myReaction || null,
+    isBookmarked: Boolean(post.isBookmarked),
     reactors: [],
     shareCount: post.shareCount || 0,
     commentCount: post.commentCount || 0,

@@ -13,7 +13,7 @@ export const useFeedStore = create((set, get) => ({
   currentUser: useAuthStore.getState().user,
   posts: [],
   drafts: [],
-  userReactions: {}, // session-known only: list API omits viewer's reaction
+  userReactions: {}, // hydrated from API myReaction per viewer
   bookmarkedIds: [],
   savedPosts: [],
   isLoading: false,
@@ -36,7 +36,14 @@ export const useFeedStore = create((set, get) => ({
         }));
         // Replace (not merge) so switching tabs/categories never shows
         // stale posts from the previous query.
-        return { posts: merged, isLoading: false, hasLoaded: true };
+        const userReactions = { ...state.userReactions };
+        const bookmarked = new Set(state.bookmarkedIds);
+        merged.forEach((post) => {
+          if (post.myReaction) userReactions[post.id] = post.myReaction;
+          else delete userReactions[post.id];
+          if (post.isBookmarked) bookmarked.add(post.id); else bookmarked.delete(post.id);
+        });
+        return { posts: merged, userReactions, bookmarkedIds: [...bookmarked], isLoading: false, hasLoaded: true };
       });
       return items;
     } catch (error) {
@@ -355,7 +362,13 @@ export const useFeedStore = create((set, get) => ({
 
 // Keep currentUser in sync with the auth session.
 useAuthStore.subscribe((state) => {
-  if (useFeedStore.getState().currentUser !== state.user) {
-    useFeedStore.setState({ currentUser: state.user });
+  const prev = useFeedStore.getState().currentUser;
+  if (prev !== state.user) {
+    // Account switch/logout: never carry another user's saved/reaction state.
+    if ((prev?.id || null) !== (state.user?.id || null)) {
+      useFeedStore.setState({ currentUser: state.user, posts: [], savedPosts: [], bookmarkedIds: [], userReactions: {}, drafts: [] });
+    } else {
+      useFeedStore.setState({ currentUser: state.user });
+    }
   }
 });

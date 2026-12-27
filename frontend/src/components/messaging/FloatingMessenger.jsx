@@ -1,0 +1,115 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { MessageCircle, Send, X, ChevronLeft, ExternalLink } from 'lucide-react';
+import { Avatar } from '@/components/common/Avatar';
+import { useMessagingStore } from '@/store/useMessagingStore';
+import { useTranslation } from '@/hooks/useTranslation';
+import { ROUTES } from '@/constants/routes';
+import { cn } from '@/utils/cn';
+
+function convName(c) {
+  return c.title || c.participant?.fullName || c.participant?.name || 'Chat';
+}
+
+export function FloatingMessenger() {
+  const { isBangla } = useTranslation();
+  const location = useLocation();
+  const conversations = useMessagingStore((s) => s.conversations);
+  const loadConversations = useMessagingStore((s) => s.loadConversations);
+  const setActiveConversation = useMessagingStore((s) => s.setActiveConversation);
+  const sendMessage = useMessagingStore((s) => s.sendMessage);
+  const [open, setOpen] = useState(false);
+  const [activeId, setActiveId] = useState(null);
+  const [text, setText] = useState('');
+  const scrollRef = useRef(null);
+
+  const hidden = location.pathname.startsWith(ROUTES.MESSAGES);
+  const unread = conversations.reduce((n, c) => n + (c.unreadCount || 0), 0);
+  const active = conversations.find((c) => c.id === activeId);
+
+  useEffect(() => { loadConversations().catch(() => {}); }, [loadConversations]);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [active?.messages?.length, open]);
+
+  if (hidden) return null;
+
+  const openChat = (id) => { setActiveId(id); setActiveConversation(id); };
+  const send = async () => {
+    const content = text.trim();
+    if (!content || !activeId) return;
+    setText('');
+    await sendMessage(activeId, { content }).catch(() => setText(content));
+  };
+
+  return (
+    <div className="fixed bottom-20 lg:bottom-6 right-4 z-[60] flex flex-col items-end gap-3">
+      {open && (
+        <div className="w-[min(92vw,360px)] h-[min(70vh,520px)] rounded-2xl border border-line bg-surface shadow-2xl flex flex-col overflow-hidden">
+          <div className="flex items-center gap-2 px-3 py-2.5 border-b border-line bg-[#0084FF] text-white">
+            {active && (
+              <button type="button" onClick={() => setActiveId(null)} aria-label="Back" className="cursor-pointer"><ChevronLeft className="h-5 w-5" /></button>
+            )}
+            <span className="font-semibold text-sm flex-1 truncate">
+              {active ? convName(active) : isBangla ? 'মেসেজ' : 'Messages'}
+            </span>
+            <Link to={ROUTES.MESSAGES} aria-label="Open Messenger" className="opacity-90 hover:opacity-100"><ExternalLink className="h-4 w-4" /></Link>
+            <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="cursor-pointer"><X className="h-5 w-5" /></button>
+          </div>
+
+          {!active ? (
+            <div className="flex-1 overflow-y-auto p-2">
+              {conversations.length === 0 && (
+                <p className="text-sm text-ink-muted text-center py-8">{isBangla ? 'কোনো কথোপকথন নেই' : 'No conversations yet'}</p>
+              )}
+              {conversations.map((c) => (
+                <button key={c.id} type="button" onClick={() => openChat(c.id)}
+                  className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-surface-muted text-left cursor-pointer">
+                  <Avatar name={convName(c)} src={c.participant?.avatarUrl} size="md" />
+                  <span className="flex-1 min-w-0">
+                    <span className={cn('block text-sm truncate', c.unreadCount ? 'font-bold' : 'font-medium')}>{convName(c)}</span>
+                    <span className={cn('block text-xs truncate', c.unreadCount ? 'font-semibold text-ink' : 'text-ink-muted')}>{c.lastMessagePreview || ''}</span>
+                  </span>
+                  {c.unreadCount > 0 && <span className="h-2.5 w-2.5 rounded-full bg-[#0084FF] shrink-0" />}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-1.5">
+                {(active.messages || []).map((m) => (
+                  <div key={m.id} className={cn('flex', m.isMine ? 'justify-end' : 'justify-start')}>
+                    <div className={cn('max-w-[78%] px-3 py-1.5 rounded-2xl text-sm break-words',
+                      m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
+                      {m.content || m.text || ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 p-2 border-t border-line">
+                <input value={text} onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && send()}
+                  placeholder={isBangla ? 'মেসেজ লিখুন…' : 'Type a message…'}
+                  className="flex-1 h-9 px-3 rounded-full border border-line bg-bg text-sm focus:outline-none focus:ring-2 focus:ring-[#0084FF]/40" />
+                <button type="button" onClick={send} aria-label="Send" className="h-9 w-9 rounded-full bg-[#0084FF] text-white inline-flex items-center justify-center cursor-pointer">
+                  <Send className="h-4 w-4" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      <button type="button" onClick={() => setOpen((v) => !v)}
+        aria-label={isBangla ? 'মেসেঞ্জার খুলুন' : 'Open Messenger'}
+        className="relative h-14 w-14 rounded-full bg-[#0084FF] text-white shadow-xl inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer">
+        <MessageCircle className="h-7 w-7 fill-current" />
+        {unread > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-[22px] h-[22px] px-1 rounded-full bg-red-500 text-white text-[11px] font-bold inline-flex items-center justify-center ring-2 ring-surface">
+            {unread > 9 ? '9+' : unread}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+}

@@ -15,6 +15,18 @@ const MODERATOR_ROLES = new Set([
   ROLES.CONTENT_MODERATOR,
 ]);
 
+async function withViewerState(posts, viewerId) {
+  const list = Array.isArray(posts) ? posts : [posts];
+  if (!viewerId || !list.length) return list.map(p=>({...withMedia(p), myReaction:null, isBookmarked:false}));
+  const ids=list.map(p=>p._id);
+  const [reactions, bookmarks]=await Promise.all([
+    Reaction.find({postId:{$in:ids},userId:viewerId}).select('postId type').lean(),
+    Bookmark.find({postId:{$in:ids},userId:viewerId}).select('postId').lean(),
+  ]);
+  const rMap=new Map(reactions.map(r=>[String(r.postId),r.type]));
+  const bSet=new Set(bookmarks.map(b=>String(b.postId)));
+  return list.map(p=>({...withMedia(p), myReaction:rMap.get(String(p._id))||null, isBookmarked:bSet.has(String(p._id))}));
+}
 function withMedia(post) {
   if (!post) return post;
   const media = (post.mediaIds || [])
@@ -80,7 +92,7 @@ export const postService = {
       Post.countDocuments(filter),
     ]);
 
-    return { items: items.map(withMedia), page, limit, total, hasMore: skip + items.length < total };
+    return { items: await withViewerState(items, viewerId), page, limit, total, hasMore: skip + items.length < total };
   },
 
   async createPost(authorId, data) {
@@ -138,7 +150,7 @@ export const postService = {
       throw ApiError.forbidden('You do not have access to this draft');
     }
 
-    return withMedia(post);
+    return (await withViewerState(post, viewerId))[0];
   },
 
   async updatePost(postId, user, updates) {
