@@ -13,10 +13,9 @@ import {
   SmilePlus,
   Trash2,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import { useTranslation } from '@/hooks/useTranslation';
-import { storageApi } from '@/services/api';
 import { Avatar } from '@/components/common/Avatar';
+import { InlineAttachment } from './InlineMedia';
 import { cn, formatRelativeDate } from '@/utils/cn';
 
 const QUICK_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '💡'];
@@ -29,47 +28,6 @@ function StatusIcon({ status }) {
   if (status === 'read')
     return <CheckCheck className="h-3.5 w-3.5 text-accent" aria-label="Read" />;
   return null;
-}
-
-function VoiceMessageBar({ attachment, isMine, onOpen }) {
-  const [playing, setPlaying] = useState(false);
-
-  return (
-    <div
-      className={cn(
-        'flex items-center gap-2.5 min-w-[210px] py-1',
-        isMine ? 'text-white' : 'text-ink'
-      )}
-    >
-      <button
-        type="button"
-        onClick={() => { setPlaying((v) => !v); onOpen?.(); }}
-        aria-label={playing ? 'Pause voice message' : 'Play voice message'}
-        className={cn(
-          'h-8 w-8 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer',
-          isMine ? 'bg-white/20 hover:bg-white/30' : 'bg-primary text-white'
-        )}
-      >
-        {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 ml-0.5" />}
-      </button>
-      <div className="flex-1 flex items-center gap-[3px] h-6" aria-hidden="true">
-        {[40, 70, 50, 90, 60, 100, 45, 75, 55, 85, 40, 65, 80, 50, 70].map((h, i) => (
-          <span
-            key={i}
-            className={cn(
-              'flex-1 rounded-full transition-all',
-              isMine ? 'bg-white/75' : 'bg-secondary/70',
-              playing && i % 2 === 0 && 'opacity-50'
-            )}
-            style={{ height: `${h}%` }}
-          />
-        ))}
-      </div>
-      <span className="text-[11px] font-medium shrink-0 opacity-85">
-        {attachment?.durationLabel || '0:30'}
-      </span>
-    </div>
-  );
 }
 
 export function MessageBubble({
@@ -87,18 +45,6 @@ export function MessageBubble({
   const { isBangla, lang } = useTranslation();
   const [showReactions, setShowReactions] = useState(false);
 
-  const openAttachment = async () => {
-    const fileId = message.attachment?.storageFileId;
-    if (!fileId) return;
-    try {
-      const access = await storageApi.fileAccess(fileId);
-      if (access?.authorizedViewUrl) {
-        window.open(access.authorizedViewUrl, '_blank', 'noopener,noreferrer');
-      }
-    } catch (error) {
-      toast.error(error?.message || (isBangla ? 'ফাইলটি খোলা যায়নি।' : 'Could not open the file.'));
-    }
-  };
 
   if (message.type === 'system') {
     return (
@@ -158,60 +104,8 @@ export function MessageBubble({
             </div>
           )}
 
-          {/* Media Attachment */}
-          {message.type === 'image' && message.attachment?.previewUrl && (
-            <div className="space-y-1.5">
-              <img
-                src={message.attachment.previewUrl}
-                alt={message.attachment.name}
-                loading="lazy"
-                className="rounded-2xl max-h-60 w-full object-cover border border-black/10"
-              />
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1 text-[10px] opacity-85',
-                  isMine ? 'text-blue-100' : 'text-ink-muted'
-                )}
-              >
-                <HardDrive className="h-3 w-3" />
-                {isBangla ? 'Google Drive (প্রাইভেট)' : 'Google Drive (Private)'}
-              </span>
-            </div>
-          )}
-
-          {message.type !== 'text' && message.type !== 'voice' && message.attachment && !message.attachment.previewUrl && (
-            <button
-              type="button"
-              onClick={openAttachment}
-              className={cn(
-                'flex items-center gap-3 rounded-xl p-2.5 border text-left cursor-pointer',
-                isMine
-                  ? 'bg-white/15 border-white/20'
-                  : 'bg-surface-muted border-line'
-              )}
-            >
-              <span
-                className={cn(
-                  'h-9 w-9 rounded-lg inline-flex items-center justify-center shrink-0',
-                  isMine ? 'bg-white/20 text-white' : 'bg-secondary/15 text-secondary'
-                )}
-              >
-                <FileText className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold truncate max-w-[180px]">
-                  {message.attachment.name}
-                </p>
-                <p className="text-[10px] opacity-80 inline-flex items-center gap-1">
-                  <HardDrive className="h-2.5 w-2.5" />
-                  {message.attachment.sizeLabel} • Drive Private
-                </p>
-              </div>
-            </button>
-          )}
-
-          {(message.type === 'voice' || message.type === 'audio') && (
-            <VoiceMessageBar attachment={message.attachment} isMine={isMine} onOpen={openAttachment} />
+          {message.attachment && message.type !== 'text' && (
+            <InlineAttachment message={message} isMine={isMine} isBangla={isBangla} />
           )}
 
           {/* Text content */}

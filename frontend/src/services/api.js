@@ -289,6 +289,7 @@ export function normalizeMessage(message, currentUserId = '') {
           name: attachmentDoc.fileName || 'attachment',
           sizeLabel: formatBytes(attachmentDoc.sizeBytes),
           mimeType: attachmentDoc.mimeType || '',
+          durationSeconds: attachmentDoc.durationSeconds || 0,
           durationLabel: attachmentDoc.durationSeconds
             ? `${Math.floor(attachmentDoc.durationSeconds / 60)}:${String(
                 attachmentDoc.durationSeconds % 60

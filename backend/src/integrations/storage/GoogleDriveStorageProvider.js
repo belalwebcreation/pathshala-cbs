@@ -192,6 +192,11 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
       accessMode: 'authorized_google_account',
       // Documented Drive viewer link requires recipient's Google account permission
       authorizedViewUrl: `https://drive.google.com/file/d/${encodeURIComponent(meta.id)}/view`,
+      // Direct browser -> Google stream (bytes never pass through our
+      // server / Render bandwidth). Frontend fetches this URL with the
+      // short-lived access token below as Authorization header.
+      streamUrl: `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}?alt=media`,
+      accessToken,
       isPublic: false,
     };
   }
