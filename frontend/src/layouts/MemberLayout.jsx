@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { ThemeToggle } from '@/components/common/ThemeToggle';
-import { LanguageToggle } from '@/components/common/LanguageToggle';
+import { MessengerPanel } from '@/components/messaging/MessengerPanel';
 import { Badge } from '@/components/common/Badge';
 import { Avatar } from '@/components/common/Avatar';
 import {
@@ -89,7 +89,7 @@ export function MemberLayout() {
                 </span>
               )}
             </Link>
-            <LanguageToggle className="hidden sm:inline-flex" />
+            <MessengerPanel />
             <ThemeToggle />
             <Link
               to={ROUTES.PROFILE}
@@ -165,9 +165,6 @@ export function MemberLayout() {
                 <span>{t.nav.admin}</span>
               </Link>
               )}
-              <div className="flex items-center justify-between pt-1 sm:hidden">
-                <LanguageToggle />
-              </div>
             </div>
           </aside>
         </div>

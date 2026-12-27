@@ -38,6 +38,12 @@ export function FloatingMessenger() {
 
   useEffect(() => { loadConversations().catch(() => {}); }, [loadConversations]);
   useEffect(() => {
+    const onOpen = (e) => { setOpen(true); if (e.detail?.id) openChat(e.detail.id); };
+    window.addEventListener('pathshala:open-chat', onOpen);
+    return () => window.removeEventListener('pathshala:open-chat', onOpen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [active?.messages?.length, open]);
 
