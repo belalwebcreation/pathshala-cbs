@@ -11,6 +11,9 @@ import { StorageFile } from '../models/StorageFile.js';
 import { StorageOperationLog } from '../models/StorageOperationLog.js';
 import { StoragePermission } from '../models/StoragePermission.js';
 import { User } from '../models/User.js';
+import { Conversation } from '../models/Conversation.js';
+import { ALLOWED_MEDIA_MIME_TYPES } from '../middlewares/upload.middleware.js';
+import { followBackRequiredError, isMutualFollow } from './messaging.service.js';
 import { ApiError } from '../utils/ApiError.js';
 import { decryptSecret, encryptSecret } from '../utils/tokenCipher.js';
 
@@ -92,6 +95,108 @@ async function getValidDriveAccessToken(userId) {
     await logOp({ userId, operation: 'access', outcome: 'revoked', errorCode: err.code || 'REFRESH_FAILED' });
     throw ApiError.unauthorized('Google Drive access could not be refreshed; please reconnect.', 'DRIVE_TOKEN_REVOKED');
   }
+}
+
+
+export const MAX_DIRECT_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
+
+/** Participant + mutual-follow gate shared by every media path. */
+async function assertCanSendMedia(userId, conversationId) {
+  const membership = await ConversationParticipant.exists({
+    conversationId,
+    userId,
+    leftAt: null,
+  });
+  if (!membership) throw ApiError.forbidden('You are not a member of this conversation');
+  const conversation = await Conversation.findById(conversationId).select('type directKey').lean();
+  if (!conversation) throw ApiError.notFound('Conversation not found');
+  if (conversation.type === 'private') {
+    const otherId =
+      conversation.directKey?.split(':').find((id) => id !== String(userId)) ||
+      (await ConversationParticipant.findOne({ conversationId, userId: { $ne: userId }, leftAt: null })
+        .select('userId').lean())?.userId;
+    if (otherId && !(await isMutualFollow(userId, otherId))) throw followBackRequiredError();
+  }
+  return conversation;
+}
+
+function assertUploadable({ fileName, mimeType, sizeBytes }) {
+  if (!fileName || String(fileName).length > 200) throw ApiError.badRequest('Valid fileName is required');
+  if (!ALLOWED_MEDIA_MIME_TYPES.has(mimeType)) {
+    throw ApiError.badRequest(`Unsupported file type: ${mimeType}`, null, 'UNSUPPORTED_MIME_TYPE');
+  }
+  if (!Number.isFinite(sizeBytes) || sizeBytes < 1 || sizeBytes > MAX_DIRECT_UPLOAD_BYTES) {
+    throw ApiError.badRequest('File must be between 1 byte and 100 MB', null, 'FILE_TOO_LARGE');
+  }
+}
+
+/** Persist metadata + share privately with verified-Google recipients. */
+async function registerUploadedFile({ userId, conversationId, uploaded, durationSeconds = null }) {
+  const storageFile = await StorageFile.create({
+    ownerId: userId,
+    conversationId,
+    provider: 'google_drive',
+    providerFileId: uploaded.providerFileId,
+    originalName: uploaded.fileName,
+    mimeType: uploaded.mimeType,
+    sizeBytes: uploaded.sizeBytes,
+    isPublic: false,
+    referenceCount: 1,
+    status: 'active',
+  });
+  const attachment = await MessageAttachment.create({
+    conversationId,
+    ownerId: userId,
+    storageFileId: storageFile._id,
+    fileName: uploaded.fileName,
+    mimeType: uploaded.mimeType,
+    sizeBytes: uploaded.sizeBytes,
+    durationSeconds,
+  });
+  const drive = getStorageProvider('google_drive');
+  const { accessToken } = await getValidDriveAccessToken(userId);
+  const otherMembers = await ConversationParticipant.find({
+    conversationId, userId: { $ne: userId }, leftAt: null,
+  }).select('userId').lean();
+  const recipientUsers = otherMembers.length
+    ? await User.find({ _id: { $in: otherMembers.map((m) => m.userId) } })
+        .select('+email emailVerified authProvider').lean()
+    : [];
+  const sharingSummary = [];
+  for (const recipient of recipientUsers) {
+    if (recipient.authProvider !== 'google' || !recipient.emailVerified || !recipient.email) {
+      await StoragePermission.create({
+        storageFileId: storageFile._id, grantedToUserId: recipient._id,
+        status: 'pending', lastError: 'Recipient does not have a verified Google account email',
+      });
+      sharingSummary.push({ userId: String(recipient._id), status: 'pending' });
+      continue;
+    }
+    try {
+      const perm = await drive.shareFile({ accessToken, providerFileId: uploaded.providerFileId, recipientEmail: recipient.email });
+      await StoragePermission.create({
+        storageFileId: storageFile._id, grantedToUserId: recipient._id,
+        providerPermissionId: perm.permissionId, status: 'granted',
+      });
+      sharingSummary.push({ userId: String(recipient._id), status: 'granted' });
+    } catch (err) {
+      await StoragePermission.create({
+        storageFileId: storageFile._id, grantedToUserId: recipient._id,
+        status: 'failed', lastError: err.message,
+      });
+      sharingSummary.push({ userId: String(recipient._id), status: 'failed' });
+    }
+  }
+  await logOp({ userId, operation: 'upload', outcome: 'success', sizeBytes: uploaded.sizeBytes });
+  return {
+    storageFile: {
+      id: String(storageFile._id), provider: storageFile.provider,
+      fileName: storageFile.originalName, mimeType: storageFile.mimeType,
+      sizeBytes: storageFile.sizeBytes, isPublic: false,
+    },
+    attachmentId: String(attachment._id),
+    sharingSummary,
+  };
 }
 
 export const storageService = {
@@ -218,135 +323,67 @@ export const storageService = {
     return { disconnected: true };
   },
 
-  async uploadConversationMedia({ userId, conversationId, file }) {
-    // 1. Verify sender is an authorized participant of the conversation
-    const membership = await ConversationParticipant.exists({
-      conversationId,
-      userId,
-      leftAt: null,
-    });
-    if (!membership) {
-      throw ApiError.forbidden('You are not a member of this conversation');
-    }
-
-    // 2. Acquire verified Drive access token (never silently fall back without consent)
+  /**
+   * Direct browser -> Google Drive upload (zero server bandwidth):
+   * server only opens a pre-authorized resumable session; the browser
+   * PUTs the bytes straight to Google, then calls completeDirectUpload.
+   */
+  async initDirectUpload({ userId, conversationId, fileName, mimeType, sizeBytes, origin }) {
+    await assertCanSendMedia(userId, conversationId);
+    assertUploadable({ fileName, mimeType, sizeBytes });
     const { accessToken } = await getValidDriveAccessToken(userId);
     const drive = getStorageProvider('google_drive');
+    const { uploadUrl } = await drive.createResumableUploadSession({
+      accessToken, fileName, mimeType, sizeBytes, origin,
+    });
+    return { uploadUrl, maxBytes: MAX_DIRECT_UPLOAD_BYTES };
+  },
 
-    // 3. Upload file to sender's personal Google Drive
+  async completeDirectUpload({ userId, conversationId, providerFileId, durationSeconds = null }) {
+    await assertCanSendMedia(userId, conversationId);
+    if (!providerFileId || String(providerFileId).length > 200) {
+      throw ApiError.badRequest('providerFileId is required');
+    }
+    const existing = await StorageFile.findOne({ providerFileId }).lean();
+    if (existing) throw ApiError.conflict('This file is already registered', 'FILE_ALREADY_REGISTERED');
+    const { accessToken } = await getValidDriveAccessToken(userId);
+    const drive = getStorageProvider('google_drive');
+    // Verify against Drive itself: the file must exist in the sender's
+    // Drive (drive.file scope means only app-created files are visible).
+    const meta = await drive.getFileMetadata({ accessToken, providerFileId });
+    if (meta.trashed) throw ApiError.badRequest('Uploaded file is in Drive trash', null, 'DRIVE_FILE_TRASHED');
+    const uploaded = {
+      providerFileId: meta.id,
+      fileName: meta.name,
+      mimeType: meta.mimeType,
+      sizeBytes: Number(meta.size) || 0,
+    };
+    assertUploadable({ fileName: uploaded.fileName, mimeType: uploaded.mimeType, sizeBytes: uploaded.sizeBytes });
+    const duration = Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? Math.min(Math.round(durationSeconds), 3600) : null;
+    return registerUploadedFile({ userId, conversationId, uploaded, durationSeconds: duration });
+  },
+
+  /** Legacy server-proxied upload (kept as fallback; prefer direct). */
+  async uploadConversationMedia({ userId, conversationId, file }) {
+    await assertCanSendMedia(userId, conversationId);
+    assertUploadable({ fileName: file.originalname, mimeType: file.mimetype, sizeBytes: file.size });
+    const { accessToken } = await getValidDriveAccessToken(userId);
+    const drive = getStorageProvider('google_drive');
     let uploaded;
     try {
       uploaded = await drive.uploadFile({
-        accessToken,
-        buffer: file.buffer,
-        fileName: file.originalname,
-        mimeType: file.mimetype,
+        accessToken, buffer: file.buffer, fileName: file.originalname, mimeType: file.mimetype,
       });
     } catch (err) {
       await logOp({
-        userId,
-        operation: 'upload',
+        userId, operation: 'upload',
         outcome: err.code === 'DRIVE_QUOTA_EXCEEDED' ? 'quota_exceeded' : 'failed',
-        errorCode: err.code || 'UPLOAD_FAILED',
-        sizeBytes: file.size,
+        errorCode: err.code || 'UPLOAD_FAILED', sizeBytes: file.size,
       });
       throw err;
     }
-
-    // 4. Persist metadata ONLY in MongoDB (file remains private by default)
-    const storageFile = await StorageFile.create({
-      ownerId: userId,
-      conversationId,
-      provider: 'google_drive',
-      providerFileId: uploaded.providerFileId,
-      originalName: uploaded.fileName,
-      mimeType: uploaded.mimeType,
-      sizeBytes: uploaded.sizeBytes,
-      isPublic: false,
-      referenceCount: 1,
-      status: 'active',
-    });
-
-    const attachment = await MessageAttachment.create({
-      conversationId,
-      ownerId: userId,
-      storageFileId: storageFile._id,
-      fileName: uploaded.fileName,
-      mimeType: uploaded.mimeType,
-      sizeBytes: uploaded.sizeBytes,
-    });
-
-    // 5. Grant authorized reader permissions to other participants with verified Google emails
-    const otherMembers = await ConversationParticipant.find({
-      conversationId,
-      userId: { $ne: userId },
-      leftAt: null,
-    })
-      .select('userId')
-      .lean();
-
-    const recipientUsers = otherMembers.length
-      ? await User.find({ _id: { $in: otherMembers.map((m) => m.userId) } })
-          .select('+email emailVerified authProvider')
-          .lean()
-      : [];
-
-    const sharingSummary = [];
-    for (const recipient of recipientUsers) {
-      if (recipient.authProvider !== 'google' || !recipient.emailVerified || !recipient.email) {
-        await StoragePermission.create({
-          storageFileId: storageFile._id,
-          grantedToUserId: recipient._id,
-          status: 'pending',
-          lastError: 'Recipient does not have a verified Google account email',
-        });
-        sharingSummary.push({ userId: String(recipient._id), status: 'pending' });
-        continue;
-      }
-
-      try {
-        const perm = await drive.shareFile({
-          accessToken,
-          providerFileId: uploaded.providerFileId,
-          recipientEmail: recipient.email,
-        });
-        await StoragePermission.create({
-          storageFileId: storageFile._id,
-          grantedToUserId: recipient._id,
-          providerPermissionId: perm.permissionId,
-          status: 'granted',
-        });
-        sharingSummary.push({ userId: String(recipient._id), status: 'granted' });
-      } catch (err) {
-        await StoragePermission.create({
-          storageFileId: storageFile._id,
-          grantedToUserId: recipient._id,
-          status: 'failed',
-          lastError: err.message,
-        });
-        sharingSummary.push({ userId: String(recipient._id), status: 'failed' });
-      }
-    }
-
-    await logOp({
-      userId,
-      operation: 'upload',
-      outcome: 'success',
-      sizeBytes: uploaded.sizeBytes,
-    });
-
-    return {
-      storageFile: {
-        id: String(storageFile._id),
-        provider: storageFile.provider,
-        fileName: storageFile.originalName,
-        mimeType: storageFile.mimeType,
-        sizeBytes: storageFile.sizeBytes,
-        isPublic: false,
-      },
-      attachmentId: String(attachment._id),
-      sharingSummary,
-    };
+    return registerUploadedFile({ userId, conversationId, uploaded });
   },
 
   async getAuthorizedFileAccess({ fileId, requesterId }) {

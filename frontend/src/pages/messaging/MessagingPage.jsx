@@ -3,15 +3,10 @@ import { Helmet } from 'react-helmet-async';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  FileText,
   Phone,
-  Plus,
   Smile,
   HardDrive,
-  ImagePlus,
   Info,
-  Mic,
-  Paperclip,
   Send,
   ThumbsUp,
   Users,
@@ -23,6 +18,7 @@ import { Avatar } from '@/components/common/Avatar';
 import { ConversationSidebar } from '@/components/messaging/ConversationSidebar';
 import { MessageBubble } from '@/components/messaging/MessageBubble';
 import { ChatInfoDrawer } from '@/components/messaging/ChatInfoDrawer';
+import { AttachmentControls } from '@/components/messaging/AttachmentControls';
 import { useMessagingStore } from '@/store/useMessagingStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
@@ -54,11 +50,9 @@ export function MessagingPage() {
   const [searchParams] = useSearchParams();
   const requestedConversationId = searchParams.get('conversation');
   const loadStorage = useMessagingStore((s) => s.loadStorage);
-  const sendMediaMessage = useMessagingStore((s) => s.sendMediaMessage);
   const isLoading = useMessagingStore((s) => s.isLoading);
   const loadError = useMessagingStore((s) => s.error);
   const socketConnected = useMessagingStore((s) => s.socketConnected);
-  const fileInputRef = useRef(null);
   const typingTimeoutRef = useRef(null);
 
   useEffect(() => {
@@ -103,7 +97,6 @@ export function MessagingPage() {
   const [messageText, setMessageText] = useState('');
   const [replyTo, setReplyTo] = useState(null);
   const [editingMessage, setEditingMessage] = useState(null);
-  const [attachOpen, setAttachOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(true);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
@@ -201,53 +194,6 @@ export function MessagingPage() {
     typingTimeoutRef.current = setTimeout(() => {
       socket.emit('typing:stop', { conversationId: activeConversation.id });
     }, 2000);
-  };
-
-  const handleAttachmentPick = (accept) => {
-    setAttachOpen(false);
-    if (!storage?.connected) {
-      toast.warning(
-        isBangla
-          ? 'ব্যক্তিগত Google Drive সংযুক্ত নয়। মিডিয়া পাঠাতে Storage Settings থেকে Drive কানেক্ট করুন।'
-          : 'Google Drive is not connected. Connect Drive in Storage Settings to send media.'
-      );
-      return;
-    }
-    if (fileInputRef.current) {
-      fileInputRef.current.accept = accept;
-      fileInputRef.current.click();
-    }
-  };
-
-  const handleFileSelected = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || !activeConversation) return;
-    const type = file.type.startsWith('image/')
-      ? 'image'
-      : file.type.startsWith('video/')
-        ? 'video'
-        : file.type.startsWith('audio/')
-          ? 'audio'
-          : 'document';
-    try {
-      toast.info(isBangla ? 'আপলোড হচ্ছে…' : 'Uploading…');
-      await sendMediaMessage(activeConversation.id, file, type, messageText.trim());
-      setMessageText('');
-      toast.success(isBangla ? 'মিডিয়া পাঠানো হয়েছে।' : 'Media sent.');
-    } catch (error) {
-      if (isFollowBackRequired(error)) {
-        reportSendError(error, 'Failed.');
-        return;
-      }
-      toast.error(
-        error?.code === 'DRIVE_NOT_CONNECTED'
-          ? isBangla
-            ? 'Google Drive সংযুক্ত নয়। Storage Settings থেকে কানেক্ট করুন।'
-            : 'Google Drive is not connected. Connect it in Storage Settings.'
-          : error?.message || (isBangla ? 'আপলোড ব্যর্থ হয়েছে।' : 'Upload failed.')
-      );
-    }
   };
 
   const activeTitle = activeConversation
@@ -511,42 +457,13 @@ export function MessagingPage() {
 
               {/* Rounded Messenger-style composer */}
               <div className="px-2 sm:px-3 py-2 bg-surface relative shrink-0">
-                {attachOpen && (
-                  <div
-                    onMouseLeave={() => setAttachOpen(false)}
-                    className="absolute bottom-full left-4 mb-2 z-30 w-56 rounded-2xl border border-line bg-surface shadow-xl p-2 space-y-1 text-sm"
-                  >
-                    {[
-                      { Icon: ImagePlus, bn: 'ছবি (JPEG/PNG/WebP)', en: 'Photo', color: 'text-secondary', accept: 'image/jpeg,image/png,image/webp,image/gif' },
-                      { Icon: Video, bn: 'ভিডিও (MP4/WebM)', en: 'Video', color: 'text-primary dark:text-blue-300', accept: 'video/mp4,video/webm' },
-                      { Icon: FileText, bn: 'ডকুমেন্ট (PDF/DOCX)', en: 'Document', color: 'text-accent-hover', accept: '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt' },
-                      { Icon: Mic, bn: 'অডিও ফাইল', en: 'Audio file', color: 'text-success', accept: 'audio/*' },
-                      { Icon: Paperclip, bn: 'GIF পাঠান', en: 'Send GIF', color: 'text-[#0084FF]', accept: 'image/gif' },
-                    ].map((item) => (
-                      <button
-                        key={item.en}
-                        type="button"
-                        onClick={() => handleAttachmentPick(item.accept)}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-surface-muted text-ink text-left cursor-pointer text-xs font-medium"
-                      >
-                        <item.Icon className={cn('h-4 w-4', item.color)} />
-                        <span>{isBangla ? item.bn : item.en}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  className="sr-only"
-                  aria-label="Attach file"
-                  onChange={handleFileSelected}
-                />
                 <form onSubmit={handleSend} className="flex items-center gap-2">
-                  <button type="button" onClick={() => setAttachOpen((v) => !v)} aria-label="More actions" className="h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] inline-flex items-center justify-center shrink-0 cursor-pointer"><Plus className="h-6 w-6" /></button>
-                  <button type="button" onClick={() => handleAttachmentPick('image/jpeg,image/png,image/webp,image/gif')} aria-label="Send photo" className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer"><ImagePlus className="h-5 w-5" /></button>
-                  <button type="button" onClick={() => handleAttachmentPick('audio/*')} aria-label="Send voice/audio file" title={isBangla ? 'অডিও ফাইল পাঠান' : 'Send audio file'} className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer"><Mic className="h-5 w-5" /></button>
+                  <AttachmentControls
+                    conversationId={activeConversation.id}
+                    isBangla={isBangla}
+                    caption={messageText.trim()}
+                    onSent={() => setMessageText('')}
+                  />
 
                   <div className="relative flex-1">
                     <input

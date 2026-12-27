@@ -803,6 +803,44 @@ export const storageApi = {
   async googleDisconnect() {
     return post('/storage/google/disconnect');
   },
+  /**
+   * Direct browser -> Google Drive resumable upload. Our server only
+   * issues the pre-authorized session URL; file bytes go straight to
+   * Google, so Render bandwidth is not used for media at all.
+   */
+  async directUpload(file, conversationId, { onProgress, durationSeconds = null } = {}) {
+    const { uploadUrl } = await post('/storage/files/direct/init', {
+      conversationId,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      sizeBytes: file.size,
+    });
+    const providerFileId = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl, true);
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100));
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const data = JSON.parse(xhr.responseText || '{}');
+            if (data.id) return resolve(data.id);
+          } catch { /* fall through */ }
+          return reject(new Error('Google Drive upload did not return a file id.'));
+        }
+        reject(new Error(`Google Drive upload failed (${xhr.status}).`));
+      };
+      xhr.onerror = () => reject(new Error('Network error during Google Drive upload.'));
+      xhr.send(file);
+    });
+    return post('/storage/files/direct/complete', {
+      conversationId,
+      providerFileId,
+      ...(durationSeconds ? { durationSeconds } : {}),
+    }); // { storageFile, attachmentId, sharingSummary }
+  },
   async uploadFile(file, conversationId) {
     const form = new FormData();
     form.append('file', file);

@@ -164,8 +164,8 @@ export const useMessagingStore = create((set, get) => ({
   },
 
   /** Upload media to the sender's Drive, then send it as a message. */
-  sendMediaMessage: async (conversationId, file, type, caption = '') => {
-    const { attachmentId } = await storageApi.uploadFile(file, conversationId);
+  sendMediaMessage: async (conversationId, file, type, caption = '', opts = {}) => {
+    const { attachmentId } = await storageApi.directUpload(file, conversationId, opts);
     return get().sendMessage(conversationId, {
       content: caption,
       type,

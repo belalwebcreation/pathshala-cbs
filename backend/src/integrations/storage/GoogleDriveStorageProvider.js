@@ -131,6 +131,38 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
     };
   }
 
+  /**
+   * Create a resumable upload session. The returned session URL is
+   * pre-authorized: the browser PUTs file bytes straight to Google,
+   * so media never passes through (or bills bandwidth to) our server.
+   * No OAuth access token is exposed to the browser.
+   */
+  async createResumableUploadSession({ accessToken, fileName, mimeType, sizeBytes, origin }) {
+    const res = await fetch(
+      `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': mimeType,
+          'X-Upload-Content-Length': String(sizeBytes),
+          ...(origin ? { Origin: origin } : {}),
+        },
+        body: JSON.stringify({ name: fileName, description: 'Pathshala CBS private media' }),
+      }
+    );
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw mapDriveError(res.status, data);
+    }
+    const uploadUrl = res.headers.get('location');
+    if (!uploadUrl) {
+      throw ApiError.internal('Google Drive did not return an upload session', 'DRIVE_UPLOAD_SESSION_MISSING');
+    }
+    return { uploadUrl };
+  }
+
   async getFileMetadata({ accessToken, providerFileId }) {
     const res = await fetch(
       `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}?fields=id,name,mimeType,size,trashed`,

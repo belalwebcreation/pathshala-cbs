@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { MessageCircle, Send, X, ChevronLeft, ExternalLink } from 'lucide-react';
+import { MessageCircle, Send, X, ChevronLeft, ExternalLink, FileText, Mic } from 'lucide-react';
+import { AttachmentControls } from '@/components/messaging/AttachmentControls';
+import { storageApi } from '@/services/api';
 import { toast } from 'sonner';
 import { Avatar } from '@/components/common/Avatar';
 import { useMessagingStore } from '@/store/useMessagingStore';
@@ -136,6 +138,22 @@ export function FloatingMessenger() {
                       <p className="max-w-[90%] rounded-full bg-success/10 px-3 py-1.5 text-center text-xs font-medium text-ink">
                         {m.content}
                       </p>
+                    ) : m.attachment ? (
+                      <button type="button"
+                        onClick={async () => {
+                          try {
+                            const access = await storageApi.fileAccess(m.attachment.storageFileId);
+                            if (access?.authorizedViewUrl) window.open(access.authorizedViewUrl, '_blank', 'noopener,noreferrer');
+                          } catch (e) { toast.error(e?.message || (isBangla ? 'ফাইলটি খোলা যায়নি।' : 'Could not open the file.')); }
+                        }}
+                        className={cn('max-w-[78%] px-3 py-2 rounded-2xl text-sm text-left cursor-pointer flex items-center gap-2',
+                          m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
+                        {m.type === 'voice' || m.type === 'audio' ? <Mic className="h-4 w-4 shrink-0" /> : <FileText className="h-4 w-4 shrink-0" />}
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">{m.type === 'voice' ? (isBangla ? 'ভয়েস বার্তা' : 'Voice message') : m.attachment.name}</span>
+                          <span className="block text-[11px] opacity-80">{m.attachment.sizeLabel} • Drive</span>
+                        </span>
+                      </button>
                     ) : /^(\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u.test((m.content || m.text || '').trim()) ? (
                       <div className="text-4xl leading-none py-0.5" aria-label={m.content || m.text}>{m.content || m.text}</div>
                     ) : (
@@ -147,7 +165,8 @@ export function FloatingMessenger() {
                   </div>
                 ))}
               </div>
-              <div className="flex items-center gap-2 p-2 border-t border-line">
+              <div className="relative flex items-center gap-1.5 p-2 border-t border-line">
+                <AttachmentControls conversationId={activeId} isBangla={isBangla} compact caption={text.trim()} onSent={() => setText('')} />
                 <input value={text} onChange={(e) => setText(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && send()}
                   placeholder={isBangla ? 'মেসেজ লিখুন…' : 'Type a message…'}

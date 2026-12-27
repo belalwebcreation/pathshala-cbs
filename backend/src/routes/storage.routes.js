@@ -63,6 +63,46 @@ router.post(
   })
 );
 
+// Direct browser -> Google Drive upload: server issues only a
+// pre-authorized resumable session URL (no file bytes, no bandwidth).
+router.post(
+  '/files/direct/init',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const conversationId = String(req.body.conversationId || '');
+    if (!/^[0-9a-fA-F]{24}$/.test(conversationId)) {
+      throw ApiError.badRequest('Valid conversationId is required');
+    }
+    const result = await storageService.initDirectUpload({
+      userId: req.user.id,
+      conversationId,
+      fileName: String(req.body.fileName || ''),
+      mimeType: String(req.body.mimeType || ''),
+      sizeBytes: Number(req.body.sizeBytes),
+      origin: req.headers.origin,
+    });
+    res.json(result);
+  })
+);
+
+router.post(
+  '/files/direct/complete',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const conversationId = String(req.body.conversationId || '');
+    if (!/^[0-9a-fA-F]{24}$/.test(conversationId)) {
+      throw ApiError.badRequest('Valid conversationId is required');
+    }
+    const result = await storageService.completeDirectUpload({
+      userId: req.user.id,
+      conversationId,
+      providerFileId: String(req.body.providerFileId || ''),
+      durationSeconds: req.body.durationSeconds != null ? Number(req.body.durationSeconds) : null,
+    });
+    res.status(201).json(result);
+  })
+);
+
 router.post(
   '/files/upload',
   requireAuth,

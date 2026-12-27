@@ -31,7 +31,7 @@ function StatusIcon({ status }) {
   return null;
 }
 
-function VoiceMessageBar({ attachment, isMine }) {
+function VoiceMessageBar({ attachment, isMine, onOpen }) {
   const [playing, setPlaying] = useState(false);
 
   return (
@@ -43,7 +43,7 @@ function VoiceMessageBar({ attachment, isMine }) {
     >
       <button
         type="button"
-        onClick={() => setPlaying((v) => !v)}
+        onClick={() => { setPlaying((v) => !v); onOpen?.(); }}
         aria-label={playing ? 'Pause voice message' : 'Play voice message'}
         className={cn(
           'h-8 w-8 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer',
@@ -211,7 +211,7 @@ export function MessageBubble({
           )}
 
           {(message.type === 'voice' || message.type === 'audio') && (
-            <VoiceMessageBar attachment={message.attachment} isMine={isMine} />
+            <VoiceMessageBar attachment={message.attachment} isMine={isMine} onOpen={openAttachment} />
           )}
 
           {/* Text content */}

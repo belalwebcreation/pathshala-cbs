@@ -6,6 +6,7 @@ export const ALLOWED_MEDIA_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/gif',
   // Videos
   'video/mp4',
   'video/webm',
@@ -14,6 +15,8 @@ export const ALLOWED_MEDIA_MIME_TYPES = new Set([
   'audio/mp4',
   'audio/wav',
   'audio/ogg',
+  'audio/webm',
+  'audio/x-m4a',
   // Documents
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -44,7 +47,8 @@ export const uploadSingleMedia = multer({
   },
 }).single('file');
 
-export const POST_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+export const POST_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp',
+  'image/gif', 'image/gif']);
 
 /** News feed post photos: max 4 images, 10 MB each (Cloudinary). */
 export const uploadPostImages = multer({
