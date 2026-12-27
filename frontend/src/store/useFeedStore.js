@@ -62,13 +62,20 @@ export const useFeedStore = create((set, get) => ({
 
   loadPost: async (postId) => {
     const post = await postsApi.getById(postId);
-    set((state) => ({
-      posts: state.posts.some((p) => p.id === post.id)
-        ? state.posts.map((p) =>
-            p.id === post.id ? { ...post, comments: p.comments } : p
-          )
-        : [post, ...state.posts],
-    }));
+    set((state) => {
+      const userReactions = { ...state.userReactions };
+      if (post.myReaction) userReactions[post.id] = post.myReaction;
+      else delete userReactions[post.id];
+      const bookmarked = new Set(state.bookmarkedIds);
+      if (post.isBookmarked) bookmarked.add(post.id); else bookmarked.delete(post.id);
+      return {
+        userReactions,
+        bookmarkedIds: [...bookmarked],
+        posts: state.posts.some((p) => p.id === post.id)
+          ? state.posts.map((p) => (p.id === post.id ? { ...post, comments: p.comments } : p))
+          : [post, ...state.posts],
+      };
+    });
     return post;
   },
 

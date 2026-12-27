@@ -18,7 +18,7 @@ function extractMentions(text) {
 }
 
 export const commentService = {
-  async listByPost(postId, { page = 1, limit = 20 }) {
+  async listByPost(postId, { page = 1, limit = 20, viewerId = null }) {
     const skip = (page - 1) * limit;
     const [topComments, total] = await Promise.all([
       Comment.find({ postId, parentCommentId: null, deletedAt: null })
@@ -45,9 +45,14 @@ export const commentService = {
       replyMap.get(key).push(r);
     }
 
+    const allIds = [...topComments, ...replies].map((c) => c._id);
+    const liked = viewerId && allIds.length
+      ? new Set((await CommentReaction.find({ commentId: { $in: allIds }, userId: viewerId }).select('commentId').lean()).map((r) => String(r.commentId)))
+      : new Set();
     const items = topComments.map((c) => ({
       ...c,
-      replies: replyMap.get(String(c._id)) || [],
+      likedByMe: liked.has(String(c._id)),
+      replies: (replyMap.get(String(c._id)) || []).map((r) => ({ ...r, likedByMe: liked.has(String(r._id)) })),
     }));
 
     return { items, page, limit, total, hasMore: skip + topComments.length < total };

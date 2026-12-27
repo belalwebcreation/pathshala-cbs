@@ -2,6 +2,7 @@ import { Server } from 'socket.io';
 import { env } from '../config/env.js';
 import { COOKIE_NAMES } from '../constants/index.js';
 import { ConversationParticipant } from '../models/ConversationParticipant.js';
+import { userRepository } from '../repositories/user.repository.js';
 import { verifyAccessToken } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
 
@@ -102,7 +103,9 @@ export function initSocketServer(httpServer) {
         sockets.delete(socket.id);
         if (sockets.size === 0) {
           onlineUsers.delete(userId);
-          io.emit('presence:update', { userId, online: false });
+          const lastSeen = new Date().toISOString();
+          userRepository.updateLastSeen(userId).catch(() => {});
+          io.emit('presence:update', { userId, online: false, lastSeen });
         }
       }
     });

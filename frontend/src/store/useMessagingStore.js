@@ -346,7 +346,7 @@ export const useMessagingStore = create((set, get) => ({
   },
 
   /* ---- Socket event appliers (wired in AppProviders) ---- */
-  applyPresence: ({ userId, online }) => {
+  applyPresence: ({ userId, online, lastSeen }) => {
     set((state) => ({
       onlineUserIds: online
         ? [...new Set([...state.onlineUserIds, String(userId)])]
@@ -355,10 +355,10 @@ export const useMessagingStore = create((set, get) => ({
         ...c,
         participant:
           c.participant && String(c.participant.id) === String(userId)
-            ? { ...c.participant, online }
+            ? { ...c.participant, online, lastSeen: online ? c.participant.lastSeen : lastSeen || new Date().toISOString() }
             : c.participant,
         members: (c.members || []).map((m) =>
-          String(m.id) === String(userId) ? { ...m, online } : m
+          String(m.id) === String(userId) ? { ...m, online, lastSeen: online ? m.lastSeen : lastSeen || new Date().toISOString() } : m
         ),
       })),
     }));

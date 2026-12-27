@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../middlewares/auth.middleware.js';
+import { optionalAuth, requireAuth } from '../middlewares/auth.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { uploadPostImages } from '../middlewares/upload.middleware.js';
 import { commentService } from '../services/comment.service.js';
@@ -16,6 +16,7 @@ const router = Router();
 
 router.get(
   '/',
+  optionalAuth,
   asyncHandler(async (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
@@ -54,6 +55,7 @@ router.post(
 
 router.get(
   '/:id',
+  optionalAuth,
   asyncHandler(async (req, res) => {
     const post = await postService.getPostById(req.params.id, req.user?.id || null);
     res.json({ post });
@@ -110,10 +112,11 @@ router.post(
 // Post comments
 router.get(
   '/:id/comments',
+  optionalAuth,
   asyncHandler(async (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
-    const result = await commentService.listByPost(req.params.id, { page, limit });
+    const result = await commentService.listByPost(req.params.id, { page, limit, viewerId: req.user?.id || null });
     res.json(result);
   })
 );

@@ -6,6 +6,7 @@ import { useMessagingStore } from '@/store/useMessagingStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
+import { presenceLabel } from '@/utils/presence';
 
 function convName(c) {
   return c.title || c.participant?.fullName || c.participant?.name || 'Chat';
@@ -50,8 +51,26 @@ export function FloatingMessenger() {
             {active && (
               <button type="button" onClick={() => setActiveId(null)} aria-label="Back" className="cursor-pointer"><ChevronLeft className="h-5 w-5" /></button>
             )}
-            <span className="font-semibold text-sm flex-1 truncate">
-              {active ? convName(active) : isBangla ? 'মেসেজ' : 'Messages'}
+            {active && active.type === 'private' && (
+              <Avatar name={convName(active)} src={active.participant?.avatarUrl} size="sm"
+                online={Boolean(active.participant?.online)} />
+            )}
+            <span className="flex-1 min-w-0">
+              <span className="block font-semibold text-sm truncate">
+                {active ? convName(active) : isBangla ? 'মেসেজ' : 'Messages'}
+              </span>
+              {active && (
+                <span className="flex items-center gap-1 text-[11px] leading-tight opacity-90 truncate">
+                  {active.type === 'private' && (
+                    <span className={cn('h-2 w-2 rounded-full shrink-0', active.participant?.online ? 'bg-green-400' : 'bg-white/50')} />
+                  )}
+                  {active.type === 'group'
+                    ? `${active.members?.length || 0} ${isBangla ? 'জন সদস্য' : 'members'}`
+                    : active.typing
+                      ? (isBangla ? 'লিখছেন…' : 'typing…')
+                      : presenceLabel(active.participant, isBangla)}
+                </span>
+              )}
             </span>
             <Link to={ROUTES.MESSAGES} aria-label="Open Messenger" className="opacity-90 hover:opacity-100"><ExternalLink className="h-4 w-4" /></Link>
             <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="cursor-pointer"><X className="h-5 w-5" /></button>
@@ -65,10 +84,16 @@ export function FloatingMessenger() {
               {conversations.map((c) => (
                 <button key={c.id} type="button" onClick={() => openChat(c.id)}
                   className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-surface-muted text-left cursor-pointer">
-                  <Avatar name={convName(c)} src={c.participant?.avatarUrl} size="md" />
+                  <Avatar name={convName(c)} src={c.participant?.avatarUrl} size="md" online={c.type === 'private' ? Boolean(c.participant?.online) : undefined} />
                   <span className="flex-1 min-w-0">
                     <span className={cn('block text-sm truncate', c.unreadCount ? 'font-bold' : 'font-medium')}>{convName(c)}</span>
                     <span className={cn('block text-xs truncate', c.unreadCount ? 'font-semibold text-ink' : 'text-ink-muted')}>{c.lastMessagePreview || ''}</span>
+                    {c.type === 'private' && (
+                      <span className={cn('flex items-center gap-1 text-[11px] truncate', c.participant?.online ? 'text-green-600 dark:text-green-400 font-medium' : 'text-ink-muted')}>
+                        <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', c.participant?.online ? 'bg-green-500' : 'bg-slate-400')} />
+                        {presenceLabel(c.participant, isBangla)}
+                      </span>
+                    )}
                   </span>
                   {c.unreadCount > 0 && <span className="h-2.5 w-2.5 rounded-full bg-[#0084FF] shrink-0" />}
                 </button>
@@ -79,10 +104,14 @@ export function FloatingMessenger() {
               <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-1.5">
                 {(active.messages || []).map((m) => (
                   <div key={m.id} className={cn('flex', m.isMine ? 'justify-end' : 'justify-start')}>
-                    <div className={cn('max-w-[78%] px-3 py-1.5 rounded-2xl text-sm break-words',
-                      m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
-                      {m.content || m.text || ''}
-                    </div>
+                    {/^(\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u.test((m.content || m.text || '').trim()) ? (
+                      <div className="text-4xl leading-none py-0.5" aria-label={m.content || m.text}>{m.content || m.text}</div>
+                    ) : (
+                      <div className={cn('max-w-[78%] px-3 py-1.5 rounded-2xl text-sm break-words',
+                        m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
+                        {m.content || m.text || ''}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

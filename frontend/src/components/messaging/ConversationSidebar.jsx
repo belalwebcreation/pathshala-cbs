@@ -11,6 +11,7 @@ import { Avatar } from '@/components/common/Avatar';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 import { cn, formatRelativeDate } from '@/utils/cn';
+import { presenceLabel } from '@/utils/presence';
 
 const FILTERS = [
   { key: 'all', bn: 'সব', en: 'All' },
@@ -181,6 +182,12 @@ export function ConversationSidebar({
                     </span>
                   </div>
 
+                  {conv.type === 'private' && (
+                    <p className={cn('flex items-center gap-1 text-[11px] truncate mt-0.5', online ? 'text-green-600 dark:text-green-400 font-medium' : 'text-ink-muted')}>
+                      <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', online ? 'bg-green-500' : 'bg-slate-400')} />
+                      {presenceLabel(conv.participant, isBangla)}
+                    </p>
+                  )}
                   <div className="flex items-center justify-between gap-2 mt-0.5">
                     <p
                       className={cn(

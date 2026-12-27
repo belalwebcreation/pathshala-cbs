@@ -26,6 +26,7 @@ import { useMessagingStore } from '@/store/useMessagingStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
+import { presenceLabel } from '@/utils/presence';
 import { getSocket } from '@/services/socketClient';
 
 export function MessagingPage() {
@@ -260,6 +261,7 @@ export function MessagingPage() {
                   </button>
                   <Avatar
                     name={activeTitle}
+                    src={activeConversation.participant?.avatarUrl}
                     size="md"
                     online={
                       activeConversation.type === 'private'
@@ -278,17 +280,11 @@ export function MessagingPage() {
                           ? isBangla
                             ? 'লিখছেন…'
                             : 'typing…'
-                          : activeConversation.participant?.online
-                            ? isBangla
-                              ? 'এখন সক্রিয়'
-                              : 'Active now'
-                            : socketConnected
-                              ? isBangla
-                                ? 'সম্প্রতি সক্রিয় ছিলেন'
-                                : 'Recently active'
-                              : isBangla
-                                ? 'অফলাইন মোড — বার্তা পোলিংয়ে আসবে'
-                                : 'Offline mode — polling for messages'}
+                          : socketConnected
+                            ? presenceLabel(activeConversation.participant, isBangla)
+                            : isBangla
+                              ? 'অফলাইন মোড — বার্তা পোলিংয়ে আসবে'
+                              : 'Offline mode — polling for messages'}
                     </p>
                   </div>
                 </div>

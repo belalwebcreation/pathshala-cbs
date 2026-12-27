@@ -15,6 +15,23 @@ function extractAccessToken(req) {
   return null;
 }
 
+/** Attaches req.user when a valid token is present; never rejects.
+ *  Public GET routes use this so per-viewer state (myReaction,
+ *  isBookmarked, likedByMe) survives a page refresh. */
+export const optionalAuth = asyncHandler(async (req, _res, next) => {
+  const token = extractAccessToken(req);
+  if (token) {
+    try {
+      const payload = verifyAccessToken(token);
+      const user = await userRepository.findByIdPublic(payload.sub);
+      if (user && user.status !== MEMBER_STATUS.BANNED && user.status !== MEMBER_STATUS.SUSPENDED) {
+        req.user = { id: String(user._id), username: user.username, role: user.role, status: user.status };
+      }
+    } catch { /* anonymous viewer */ }
+  }
+  next();
+});
+
 export const requireAuth = asyncHandler(async (req, _res, next) => {
   const token = extractAccessToken(req);
   if (!token) {
