@@ -19,6 +19,7 @@ const postMediaSchema = new mongoose.Schema(
       required: true,
     },
     providerFileId: { type: String, required: true },
+    url: { type: String, default: '' },
     mimeType: { type: String, required: true },
     sizeBytes: { type: Number, required: true, min: 1 },
     alt: { type: String, trim: true, maxlength: 200, default: '' },

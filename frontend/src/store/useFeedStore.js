@@ -73,7 +73,7 @@ export const useFeedStore = create((set, get) => ({
     return items;
   },
 
-  createPost: async ({ content, postType, category, visibility, bookMeta }) => {
+  createPost: async ({ content, postType, category, visibility, bookMeta, media }) => {
     const post = await postsApi.create({
       content,
       postType: postType || 'general',
@@ -81,6 +81,7 @@ export const useFeedStore = create((set, get) => ({
       visibility: visibility || 'public',
       status: 'published',
       ...(bookMeta?.title ? { bookMeta } : {}),
+      ...(media?.length ? { media } : {}),
     });
     // Create response authorId is unpopulated; attach the signed-in user.
     const me = get().currentUser;

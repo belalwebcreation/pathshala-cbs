@@ -48,6 +48,29 @@ export const createPostSchema = z.object({
   visibility: z.enum(POST_VISIBILITIES).default('public'),
   status: z.enum(POST_STATUSES).default('published'),
   mediaIds: z.array(objectIdSchema).max(4).optional().default([]),
+  media: z
+    .array(
+      z.object({
+        url: z
+          .string()
+          .url()
+          .max(600)
+          .refine((u) => u.startsWith('https://res.cloudinary.com/'), 'Media URL must be Cloudinary'),
+        publicId: z
+          .string()
+          .trim()
+          .max(300)
+          .regex(/^pathshala-cbs\/posts\/[A-Za-z0-9_\/-]+$/, 'Invalid media publicId'),
+        mimeType: z.string().trim().max(60).optional().default('image/jpeg'),
+        sizeBytes: z.coerce.number().int().min(1).max(10 * 1024 * 1024).optional().default(1),
+        width: z.coerce.number().int().positive().optional(),
+        height: z.coerce.number().int().positive().optional(),
+        alt: z.string().trim().max(200).optional().default(''),
+      })
+    )
+    .max(4)
+    .optional()
+    .default([]),
   bookMeta: z
     .object({
       title: z.string().trim().min(1).max(160),

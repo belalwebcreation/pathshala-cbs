@@ -6,6 +6,8 @@
 **Remaining:** 0 / 13 Phases  
 **Next Step:** Owner manual setup (Atlas, Google OAuth/Drive, Render + Cloudflare Pages env, seed:rbac) — see README.md checklist
 
+> **2026-12-27 update — Cloudinary feed photos:** News feed post photos now upload to Cloudinary (`POST /api/v1/posts/media`, folder `pathshala-cbs/posts`, max 4 × 10 MB); post delete destroys the Cloudinary assets. Messaging attachments (personal + group) remain on each member's personal Google Drive, unchanged. Set `CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET` on Render to enable; without them photo upload returns 503 `CLOUDINARY_NOT_CONFIGURED` and text posts still work.
+
 ---
 
 ## Completed Phases

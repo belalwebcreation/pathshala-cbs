@@ -1,10 +1,10 @@
-import { env } from '../../config/env.js';
+import { v2 as cloudinary } from 'cloudinary';
 import { ApiError } from '../../utils/ApiError.js';
 import { StorageProviderInterface } from './StorageProvider.interface.js';
 
 /**
- * Optional alternative storage provider adapter (Cloudinary).
- * Used ONLY when configured by admins and explicitly permitted by the user.
+ * Cloudinary storage — used ONLY for news feed post photos.
+ * Messaging attachments stay on each member's personal Google Drive.
  */
 export class CloudinaryStorageProvider extends StorageProviderInterface {
   isConfigured() {
@@ -15,25 +15,62 @@ export class CloudinaryStorageProvider extends StorageProviderInterface {
     );
   }
 
-  async uploadFile() {
+  #client() {
     if (!this.isConfigured()) {
-      throw ApiError.internal(
-        'Cloudinary alternative storage is not configured',
+      throw ApiError.serviceUnavailable(
+        'Cloudinary is not configured on the server. Post photos are unavailable; text posts still work.',
         'CLOUDINARY_NOT_CONFIGURED'
       );
     }
-    throw ApiError.internal(
-      `Cloudinary signed upload adapter placeholder (${env.NODE_ENV}) — configure Cloudinary credentials before enabling fallback`,
-      'CLOUDINARY_ADAPTER_PENDING'
-    );
+    cloudinary.config({
+      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+      api_key: process.env.CLOUDINARY_API_KEY,
+      api_secret: process.env.CLOUDINARY_API_SECRET,
+      secure: true,
+    });
+    return cloudinary;
   }
 
-  async getFileMetadata() {
-    throw ApiError.internal('Cloudinary adapter not active');
+  async uploadFile({ buffer, folder = 'pathshala-cbs/posts' } = {}) {
+    const client = this.#client();
+    if (!buffer?.length) throw ApiError.badRequest('Empty file', null, 'EMPTY_FILE');
+    const result = await new Promise((resolve, reject) => {
+      const stream = client.uploader.upload_stream(
+        { folder, resource_type: 'image' },
+        (error, uploaded) => (error ? reject(error) : resolve(uploaded))
+      );
+      stream.end(buffer);
+    }).catch((error) => {
+      throw ApiError.serviceUnavailable(
+        `Cloudinary upload failed: ${error?.message || 'unknown error'}`,
+        'CLOUDINARY_UPLOAD_FAILED'
+      );
+    });
+    return {
+      provider: 'cloudinary',
+      providerFileId: result.public_id,
+      publicId: result.public_id,
+      url: result.secure_url,
+      mimeType: `image/${result.format}`,
+      sizeBytes: result.bytes,
+      width: result.width,
+      height: result.height,
+    };
   }
 
-  async getAuthorizedFileAccess() {
-    throw ApiError.internal('Cloudinary adapter not active');
+  async deleteFile({ publicId, providerFileId } = {}) {
+    const id = publicId || providerFileId;
+    if (!id || !this.isConfigured()) return { skipped: true };
+    const result = await this.#client().uploader.destroy(id, { resource_type: 'image' });
+    return { deleted: result?.result === 'ok' || result?.result === 'not found' };
+  }
+
+  async getFileMetadata({ publicId } = {}) {
+    return this.#client().api.resource(publicId, { resource_type: 'image' });
+  }
+
+  async getAuthorizedFileAccess({ url } = {}) {
+    return { url, isPublic: true };
   }
 
   async shareFile() {
@@ -44,11 +81,9 @@ export class CloudinaryStorageProvider extends StorageProviderInterface {
     return { skipped: true };
   }
 
-  async deleteFile() {
-    throw ApiError.internal('Cloudinary adapter not active');
-  }
-
   async checkStorageAvailability() {
     return { configured: this.isConfigured() };
   }
 }
+
+export const cloudinaryProvider = new CloudinaryStorageProvider();

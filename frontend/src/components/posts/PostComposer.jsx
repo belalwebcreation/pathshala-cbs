@@ -15,6 +15,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { DISCUSSION_CATEGORIES } from '@/constants';
 import { POST_TYPE_LABELS } from '@/utils/reactions';
 import { useCategoriesQuery } from '@/hooks/useApiQueries';
+import { postsApi } from '@/services/api';
 
 export function PostComposer({ onPublished, initialDraft = null, compact = false }) {
   const { isBangla } = useTranslation();
@@ -31,6 +32,7 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
   const [rating, setRating] = useState(5);
   const [mediaItems, setMediaItems] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const { data: apiCategories } = useCategoriesQuery();
   const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
 
@@ -58,13 +60,14 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
         toast.error(isBangla ? 'শুধু ছবির ফাইল আপলোড করুন।' : 'Only image files are allowed.');
         continue;
       }
-      if (file.size > 5 * 1024 * 1024) {
-        toast.error(isBangla ? 'প্রতিটি ছবি ৫ মেগাবাইটের কম হতে হবে।' : 'Each image must be under 5 MB.');
+      if (file.size > 10 * 1024 * 1024) {
+        toast.error(isBangla ? 'প্রতিটি ছবি ১০ মেগাবাইটের কম হতে হবে।' : 'Each image must be under 10 MB.');
         continue;
       }
       nextItems.push({
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         url: URL.createObjectURL(file),
+        file,
         alt: file.name,
       });
     }
@@ -105,32 +108,40 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
           }
         : undefined;
 
-    if (mediaItems.length > 0) {
-      // No post-media upload endpoint exists yet (storage upload is
-      // conversation-scoped) — refuse rather than silently drop images.
-      toast.error(
-        isBangla
-          ? 'পোস্টে ছবি যোগ করা এখনো চালু হয়নি। ছবি সরিয়ে শুধু লেখা প্রকাশ করুন।'
-          : 'Post images are not supported yet. Remove the images to publish text only.'
-      );
-      return;
-    }
     setIsSubmitting(true);
     try {
+      // Feed photos go to Cloudinary first; messaging files stay on Google Drive.
+      let media;
+      if (mediaItems.length > 0) {
+        setUploadProgress(0);
+        const uploaded = await postsApi.uploadMedia(
+          mediaItems.map((m) => m.file).filter(Boolean),
+          setUploadProgress
+        );
+        media = uploaded.map((u, i) => ({ ...u, alt: mediaItems[i]?.alt || '' }));
+      }
       const created = await createPost({
         content: trimmed,
         postType,
         category,
         visibility,
         bookMeta,
+        media,
       });
       toast.success(isBangla ? 'পোস্টটি ফিডে প্রকাশিত হয়েছে।' : 'Post published to feed.');
       resetForm();
       if (onPublished) onPublished(created);
     } catch (error) {
-      toast.error(error?.message || (isBangla ? 'পোস্ট প্রকাশ করা যায়নি।' : 'Could not publish the post.'));
+      toast.error(
+        error?.code === 'CLOUDINARY_NOT_CONFIGURED'
+          ? isBangla
+            ? 'ছবি আপলোড এখনো চালু হয়নি (Cloudinary সেটআপ বাকি)। ছবি সরিয়ে শুধু লেখা প্রকাশ করুন।'
+            : 'Photo upload is not configured yet (Cloudinary setup pending). Remove images to publish text only.'
+          : error?.message || (isBangla ? 'পোস্ট প্রকাশ করা যায়নি।' : 'Could not publish the post.')
+      );
     } finally {
       setIsSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -275,6 +286,11 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
             </select>
           </div>
 
+          {uploadProgress !== null && (
+            <span className="text-xs text-ink-muted" role="status">
+              {isBangla ? `ছবি আপলোড হচ্ছে… ${uploadProgress}%` : `Uploading photos… ${uploadProgress}%`}
+            </span>
+          )}
           <div className="flex items-center gap-2 ml-auto">
             {!compact && (
               <Button type="button" variant="outline" size="sm" onClick={handleSaveDraft}>

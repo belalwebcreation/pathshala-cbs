@@ -124,7 +124,7 @@ export function normalizePost(post) {
           }
         : undefined,
     content: post.deletedAt ? '' : post.content || '',
-    // Backend stores mediaIds (ObjectIds) without URLs in list payloads.
+    // Backend returns media: [{ url, publicId, alt }] (Cloudinary feed photos).
     media: (post.media || []).filter((m) => m && m.url),
     mediaIds: (post.mediaIds || []).map((m) => idOf(m)),
     createdAt: post.createdAt,
@@ -557,6 +557,18 @@ export const postsApi = {
   async create(payload) {
     const data = await post('/posts', payload);
     return normalizePost(data.post);
+  },
+  /** Feed post photos -> Cloudinary via backend. Returns [{url, publicId, ...}]. */
+  async uploadMedia(files, onProgress) {
+    const form = new FormData();
+    files.forEach((file) => form.append('images', file));
+    const { data } = await apiClient.post('/posts/media', form, {
+      timeout: 60000,
+      onUploadProgress: (event) => {
+        if (onProgress && event.total) onProgress(Math.round((event.loaded / event.total) * 100));
+      },
+    });
+    return data.media || [];
   },
   async update(id, updates) {
     const data = await patch(`/posts/${id}`, updates);

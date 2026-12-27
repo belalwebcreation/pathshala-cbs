@@ -114,7 +114,7 @@ In dev, Vite proxies `/api` and `/socket.io` to `http://localhost:5000`
 | `GOOGLE_CLIENT_SECRET` | for Drive | Server-only, never in frontend |
 | `GOOGLE_REDIRECT_URI` | for Drive | Must match Google Console exactly, e.g. `https://<api>.onrender.com/api/v1/storage/google/callback` |
 | `TOKEN_ENCRYPTION_KEY` | for Drive | Exactly 64 hex chars (32 bytes); changing it orphans stored Drive tokens |
-| `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | no | Optional fallback storage; adapter is a placeholder, not needed at launch |
+| `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | for feed photos | **News feed post photos only** (folder `pathshala-cbs/posts`, max 4 × 10 MB via `POST /api/v1/posts/media`). Messaging attachments stay on each member's personal Google Drive. Without these, photo upload returns 503 and text posts still work |
 
 Generate secrets:
 

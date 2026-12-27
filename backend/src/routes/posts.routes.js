@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
+import { uploadPostImages } from '../middlewares/upload.middleware.js';
 import { commentService } from '../services/comment.service.js';
 import { postService } from '../services/post.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -27,6 +28,17 @@ router.get(
       limit,
     });
     res.json(result);
+  })
+);
+
+// News feed post photos -> Cloudinary (messaging attachments stay on Google Drive)
+router.post(
+  '/media',
+  requireAuth,
+  uploadPostImages,
+  asyncHandler(async (req, res) => {
+    const media = await postService.uploadPostMedia(req.files);
+    res.status(201).json({ media });
   })
 );
 

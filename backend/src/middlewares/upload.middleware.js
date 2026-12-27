@@ -43,3 +43,19 @@ export const uploadSingleMedia = multer({
     return callback(null, true);
   },
 }).single('file');
+
+export const POST_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+/** News feed post photos: max 4 images, 10 MB each (Cloudinary). */
+export const uploadPostImages = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 4 },
+  fileFilter(_req, file, callback) {
+    if (!POST_IMAGE_MIME_TYPES.has(file.mimetype)) {
+      return callback(
+        ApiError.badRequest(`Unsupported image type: ${file.mimetype}`, null, 'UNSUPPORTED_MIME_TYPE')
+      );
+    }
+    return callback(null, true);
+  },
+}).array('images', 4);

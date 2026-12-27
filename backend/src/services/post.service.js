@@ -1,6 +1,8 @@
 import { Bookmark } from '../models/Bookmark.js';
 import { Follow } from '../models/Follow.js';
 import { Post } from '../models/Post.js';
+import { PostMedia } from '../models/PostMedia.js';
+import { cloudinaryProvider } from '../integrations/storage/CloudinaryStorageProvider.js';
 import { Reaction } from '../models/Reaction.js';
 import { User } from '../models/User.js';
 import { ROLES } from '../constants/index.js';
@@ -13,7 +15,35 @@ const MODERATOR_ROLES = new Set([
   ROLES.CONTENT_MODERATOR,
 ]);
 
+function withMedia(post) {
+  if (!post) return post;
+  const media = (post.mediaIds || [])
+    .filter((m) => m && typeof m === 'object' && m.url)
+    .map((m) => ({ id: m._id, url: m.url, publicId: m.providerFileId, alt: m.alt || '', width: m.width, height: m.height }));
+  return { ...post, media, mediaIds: (post.mediaIds || []).map((m) => (m && m._id ? m._id : m)) };
+}
+
 export const postService = {
+  async uploadPostMedia(files) {
+    if (!cloudinaryProvider.isConfigured()) {
+      throw ApiError.serviceUnavailable(
+        'Cloudinary is not configured on the server. Post photos are unavailable; text posts still work.',
+        'CLOUDINARY_NOT_CONFIGURED'
+      );
+    }
+    if (!files?.length) throw ApiError.badRequest('No images uploaded', null, 'NO_IMAGES');
+    const uploaded = [];
+    try {
+      for (const file of files) {
+        uploaded.push(await cloudinaryProvider.uploadFile({ buffer: file.buffer }));
+      }
+    } catch (error) {
+      await Promise.allSettled(uploaded.map((u) => cloudinaryProvider.deleteFile(u)));
+      throw error;
+    }
+    return uploaded;
+  },
+
   async listFeed({ viewerId = null, category = '', postType = '', feed = 'all', page = 1, limit = 12 }) {
     const filter = { deletedAt: null, status: 'published' };
 
@@ -42,6 +72,7 @@ export const postService = {
     const [items, total] = await Promise.all([
       Post.find(filter)
         .populate('authorId', 'fullName username avatarUrl role')
+        .populate('mediaIds', 'url providerFileId alt width height')
         .sort(sortSpec)
         .skip(skip)
         .limit(limit)
@@ -49,7 +80,7 @@ export const postService = {
       Post.countDocuments(filter),
     ]);
 
-    return { items, page, limit, total, hasMore: skip + items.length < total };
+    return { items: items.map(withMedia), page, limit, total, hasMore: skip + items.length < total };
   },
 
   async createPost(authorId, data) {
@@ -64,16 +95,41 @@ export const postService = {
       ...(data.bookMeta ? { bookMeta: data.bookMeta } : {}),
     });
 
+    let media = [];
+    if (data.media?.length) {
+      const docs = await PostMedia.insertMany(
+        data.media.map((m) => ({
+          postId: post._id,
+          ownerId: authorId,
+          provider: 'cloudinary',
+          providerFileId: m.publicId,
+          url: m.url,
+          mimeType: m.mimeType || 'image/jpeg',
+          sizeBytes: m.sizeBytes || 1,
+          width: m.width,
+          height: m.height,
+          alt: m.alt || '',
+          isPublic: true,
+        }))
+      );
+      post.mediaIds = docs.map((d) => d._id);
+      await post.save();
+      media = docs.map((d) => ({
+        id: d._id, url: d.url, publicId: d.providerFileId, alt: d.alt, width: d.width, height: d.height,
+      }));
+    }
+
     if (data.status === 'published') {
       await User.updateOne({ _id: authorId }, { $inc: { 'stats.postsCount': 1 } });
     }
 
-    return post;
+    return { ...post.toObject(), media };
   },
 
   async getPostById(postId, viewerId = null) {
     const post = await Post.findOne({ _id: postId, deletedAt: null })
       .populate('authorId', 'fullName username avatarUrl role')
+      .populate('mediaIds', 'url providerFileId alt width height')
       .lean();
 
     if (!post) throw ApiError.notFound('Post not found', 'POST_NOT_FOUND');
@@ -82,7 +138,7 @@ export const postService = {
       throw ApiError.forbidden('You do not have access to this draft');
     }
 
-    return post;
+    return withMedia(post);
   },
 
   async updatePost(postId, user, updates) {
@@ -112,6 +168,11 @@ export const postService = {
 
     post.deletedAt = new Date();
     await post.save();
+    const mediaDocs = await PostMedia.find({ postId: post._id, provider: 'cloudinary' }).lean();
+    await Promise.allSettled(
+      mediaDocs.map((m) => cloudinaryProvider.deleteFile({ publicId: m.providerFileId }))
+    );
+    await PostMedia.deleteMany({ postId: post._id });
     if (post.status === 'published') {
       await User.updateOne({ _id: post.authorId }, { $inc: { 'stats.postsCount': -1 } });
     }
