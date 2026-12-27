@@ -12,7 +12,16 @@ export function validate(schema, source = 'body') {
         ApiError.badRequest('Validation failed', details, 'VALIDATION_ERROR')
       );
     }
-    req[source] = parsed.data;
+    // Express 5 defines req.query as a getter-only property, so a plain
+    // assignment throws "Cannot set property query ... only a getter"
+    // and every query-validated route 500s (admin analytics included).
+    // Redefine the property instead of assigning to it.
+    Object.defineProperty(req, source, {
+      value: parsed.data,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
     return next();
   };
 }
