@@ -170,6 +170,30 @@ async function assertParticipant(conversationId, userId) {
 
 export const messagingService = {
   assertParticipant,
+  /** Members who mutually follow the viewer — the only people a new
+   *  private chat can be started with (new-chat picker). */
+  async listMutualMembers(userId) {
+    const [iFollow, followsMe] = await Promise.all([
+      Follow.find({ followerId: userId }).select('followingId').lean(),
+      Follow.find({ followingId: userId }).select('followerId').lean(),
+    ]);
+    const followerIds = new Set(followsMe.map((f) => String(f.followerId)));
+    const mutualIds = iFollow.map((f) => String(f.followingId)).filter((id) => followerIds.has(id));
+    if (!mutualIds.length) return { items: [] };
+    const users = await User.find({ _id: { $in: mutualIds }, status: { $ne: 'banned' } })
+      .select('fullName username avatarUrl lastSeenAt')
+      .sort({ fullName: 1 })
+      .lean();
+    return {
+      items: users.map((u) => ({
+        id: String(u._id),
+        fullName: u.fullName,
+        username: u.username,
+        avatarUrl: u.avatarUrl || '',
+        lastSeenAt: u.lastSeenAt || null,
+      })),
+    };
+  },
   isMutualFollow,
   ensureDirectConversation,
   postSystemMessage,

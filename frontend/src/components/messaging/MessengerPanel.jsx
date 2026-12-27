@@ -96,7 +96,7 @@ export function MessengerPanel() {
       </button>
 
       {open && (
-        <div className="fixed right-0 top-16 w-[min(100vw,380px)] h-[calc(100dvh-64px)] sm:h-[min(calc(100dvh-76px),720px)] sm:top-[68px] sm:right-2 z-[70] rounded-none sm:rounded-2xl border border-r-0 sm:border-r border-line bg-surface shadow-2xl flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
+        <div className="fixed right-0 top-16 w-[min(100vw,380px)] h-[calc(100dvh-64px)] sm:h-[min(calc(100dvh-76px),720px)] sm:top-[68px] sm:right-2 z-[55] rounded-none sm:rounded-2xl border border-r-0 sm:border-r border-line bg-surface shadow-2xl flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
           <div className="flex items-center gap-1 px-4 pt-3.5 pb-2">
             <h2 className="flex-1 text-[22px] font-bold tracking-tight text-ink">
               {isBangla ? 'চ্যাট' : 'Chats'}

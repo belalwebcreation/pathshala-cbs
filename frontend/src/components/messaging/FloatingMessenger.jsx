@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import { MessageCircle, Minus, Send, Smile, ThumbsUp, X } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
+import { Minus, Search, Send, Smile, SquarePen, ThumbsUp, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { AttachmentControls } from '@/components/messaging/AttachmentControls';
 import { InlineAttachment } from '@/components/messaging/InlineMedia';
@@ -9,6 +9,7 @@ import { useMessagingStore } from '@/store/useMessagingStore';
 import { useChatDockStore } from '@/store/useChatDockStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { getSocket } from '@/services/socketClient';
+import { conversationsApi } from '@/services/api';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
 import { presenceLabel } from '@/utils/presence';
@@ -87,7 +88,7 @@ function ChatWindow({ conversation, focused, isBangla }) {
       className={cn(
         'flex flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-surface shadow-2xl',
         'w-[min(100vw,340px)] h-[min(78dvh,460px)]',
-        'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-16 max-sm:w-full max-sm:h-[min(82dvh,560px)] max-sm:z-[65]',
+        'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-16 max-sm:w-full max-sm:h-[min(82dvh,560px)] max-sm:z-[85]',
         focused ? 'ring-1 ring-[#0084FF]/40' : ''
       )}
     >
@@ -193,6 +194,61 @@ function ChatWindow({ conversation, focused, isBangla }) {
   );
 }
 
+
+/** New-chat picker: mutual-follow members only (private chat rule). */
+function NewChatPicker({ isBangla, onClose, onPick }) {
+  const [members, setMembers] = useState(null);
+  const [query, setQuery] = useState('');
+  const [busyId, setBusyId] = useState(null);
+  useEffect(() => {
+    conversationsApi.mutualMembers().then(setMembers).catch(() => setMembers([]));
+  }, []);
+  const q = query.trim().toLowerCase();
+  const filtered = (members || []).filter(
+    (m) => !q || m.fullName?.toLowerCase().includes(q) || m.username?.toLowerCase().includes(q)
+  );
+  return (
+    <div className="absolute bottom-14 right-0 w-[min(92vw,320px)] rounded-2xl border border-line bg-surface shadow-2xl overflow-hidden">
+      <div className="flex items-center gap-2 px-4 pt-3 pb-2">
+        <h3 className="flex-1 text-base font-bold text-ink">{isBangla ? 'নতুন মেসেজ' : 'New message'}</h3>
+        <button type="button" onClick={onClose} aria-label="Close"
+          className="h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:bg-surface-muted cursor-pointer">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="px-3 pb-2">
+        <label className="relative block">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-muted pointer-events-none" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} autoFocus
+            placeholder={isBangla ? 'সদস্য খুঁজুন' : 'Search members'}
+            className="w-full h-9 pl-9 pr-3 rounded-full bg-surface-muted text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-[#0084FF]/40" />
+        </label>
+      </div>
+      <div className="max-h-[320px] overflow-y-auto px-1.5 pb-2">
+        {members === null && <p className="px-3 py-6 text-center text-sm text-ink-muted">{isBangla ? 'লোড হচ্ছে…' : 'Loading…'}</p>}
+        {members !== null && filtered.length === 0 && (
+          <p className="px-3 py-6 text-center text-sm leading-relaxed text-ink-muted">
+            {isBangla
+              ? 'এখনো কোনো বন্ধু নেই। যারা আপনাকে ফলো ব্যাক করেছেন, শুধু তাদের সঙ্গেই চ্যাট করা যাবে।'
+              : 'No friends yet. You can chat with members who follow you back.'}
+          </p>
+        )}
+        {filtered.map((m) => (
+          <button key={m.id} type="button" disabled={busyId === m.id}
+            onClick={async () => { setBusyId(m.id); try { await onPick(m); } finally { setBusyId(null); } }}
+            className="w-full flex items-center gap-3 px-2.5 py-2 rounded-xl hover:bg-surface-muted text-left transition-colors cursor-pointer disabled:opacity-60">
+            <Avatar name={m.fullName} src={m.avatarUrl} size="md" />
+            <span className="flex-1 min-w-0">
+              <span className="block text-sm font-semibold truncate text-ink">{m.fullName}</span>
+              <span className="block text-xs truncate text-ink-muted">@{m.username}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Facebook-style chat dock: open windows side by side along the bottom,
  * minimized chats as a round avatar stack at the bottom-right corner.
@@ -207,9 +263,10 @@ export function FloatingMessenger() {
   const focusedId = useChatDockStore((s) => s.focusedId);
   const openChat = useChatDockStore((s) => s.openChat);
   const closeChat = useChatDockStore((s) => s.closeChat);
+  const startDirectConversation = useMessagingStore((s) => s.startDirectConversation);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const hidden = location.pathname.startsWith(ROUTES.MESSAGES);
-  const unread = conversations.reduce((n, c) => n + (c.unreadCount || 0), 0);
 
   const loadMessages = useMessagingStore((s) => s.loadMessages);
   useEffect(() => {
@@ -239,7 +296,7 @@ export function FloatingMessenger() {
   const minimized = windows.filter((w) => w.minimized && byId.has(w.id));
 
   return (
-    <div className="fixed bottom-0 right-3 sm:right-5 z-[60] flex items-end gap-3 pointer-events-none">
+    <div className="fixed bottom-0 right-3 sm:right-5 z-[80] flex items-end gap-3 pointer-events-none">
       <div className="flex items-end gap-3 pointer-events-auto max-sm:contents">
         {openWindows.map((w) => (
           <ChatWindow
@@ -287,18 +344,37 @@ export function FloatingMessenger() {
           );
         })}
 
-        <Link
-          to={ROUTES.MESSAGES}
-          aria-label={isBangla ? 'মেসেঞ্জার খুলুন' : 'Open Messenger'}
-          className="relative h-12 w-12 rounded-full bg-[#0084FF] text-white shadow-xl inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
-        >
-          <MessageCircle className="h-6 w-6 fill-current" />
-          {unread > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold inline-flex items-center justify-center ring-2 ring-surface">
-              {unread > 9 ? '9+' : unread}
-            </span>
+        <span className="relative">
+          {pickerOpen && (
+            <NewChatPicker
+              isBangla={isBangla}
+              onClose={() => setPickerOpen(false)}
+              onPick={async (member) => {
+                try {
+                  const conversation = await startDirectConversation(member.id);
+                  setPickerOpen(false);
+                  openChat(conversation.id, maxOpenWindows());
+                  setActiveConversation(conversation.id);
+                } catch (error) {
+                  toast.error(
+                    isFollowBackRequired(error)
+                      ? followBackRequiredText(isBangla)
+                      : error?.message || (isBangla ? 'চ্যাট শুরু করা যায়নি।' : 'Could not start the chat.')
+                  );
+                }
+              }}
+            />
           )}
-        </Link>
+          <button
+            type="button"
+            onClick={() => setPickerOpen((v) => !v)}
+            aria-label={isBangla ? 'নতুন মেসেজ' : 'New message'}
+            aria-expanded={pickerOpen}
+            className="relative h-12 w-12 rounded-full bg-surface text-ink border border-line shadow-xl inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+          >
+            <SquarePen className="h-5 w-5" />
+          </button>
+        </span>
       </div>
     </div>
   );

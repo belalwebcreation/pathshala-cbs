@@ -714,6 +714,10 @@ export const conversationsApi = {
       limit: data.limit || 20,
     };
   },
+  async mutualMembers() {
+    const data = await get('/conversations/mutual-members');
+    return data.items || [];
+  },
   async createDirect(recipientId, currentUserId = '') {
     const data = await post('/conversations', { recipientId });
     return normalizeConversation(data.conversation, { currentUserId });

@@ -23,6 +23,13 @@ router.get(
   })
 );
 
+router.get(
+  '/mutual-members',
+  asyncHandler(async (req, res) => {
+    res.json(await messagingService.listMutualMembers(req.user.id));
+  })
+);
+
 router.post(
   '/',
   validate(createDirectConversationSchema),

@@ -401,3 +401,11 @@ test('profile and directory expose viewer follow flags', async () => {
   assert.equal(anon.isFollowing, false);
   assert.equal(anon.followsMe, false);
 });
+
+test('listMutualMembers returns only mutual follows (new-chat picker)', async () => {
+  follow(A, B); // one-way: excluded
+  mutual(A, C);
+  const { items } = await messagingService.listMutualMembers(A);
+  assert.deepEqual(items.map((i) => i.id), [String(C)]);
+  assert.equal(items[0].username, 'member3');
+});
