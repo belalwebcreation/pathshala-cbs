@@ -43,5 +43,7 @@ const notificationSchema = new mongoose.Schema(
 );
 
 notificationSchema.index({ recipientId: 1, isRead: 1, createdAt: -1 });
+// Reaction-notification dedupe lookup (recipient + actor + type + link, recent)
+notificationSchema.index({ recipientId: 1, actorId: 1, type: 1, link: 1, createdAt: -1 });
 
 export const Notification = mongoose.model('Notification', notificationSchema);

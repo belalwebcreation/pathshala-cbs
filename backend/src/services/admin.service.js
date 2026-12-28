@@ -13,6 +13,8 @@ import { Post } from '../models/Post.js';
 import { Report } from '../models/Report.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
+import { emitToPost } from '../sockets/index.js';
+import { softDeleteCommentTree } from './comment.service.js';
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -369,24 +371,34 @@ export const adminService = {
     assertValidId(commentId);
     const comment = await Comment.findById(commentId);
     if (!comment) throw ApiError.notFound('Comment not found');
+    let cascade = null;
     if (action === 'remove') {
       if (comment.deletedAt) throw ApiError.conflict('Comment is already removed', 'ALREADY_REMOVED');
-      comment.deletedAt = new Date();
+      // Same cascade as commentService.deleteComment: removing a parent
+      // soft-deletes its replies too, counts drop by 1 + replies.
+      cascade = await softDeleteCommentTree(comment);
+      emitToPost(comment.postId, 'post:comment_deleted', {
+        postId: String(comment.postId),
+        commentId: String(comment._id),
+        parentCommentId: comment.parentCommentId ? String(comment.parentCommentId) : null,
+        deletedCount: cascade.deletedCount,
+        deletedCommentIds: cascade.deletedIds,
+        deletedReplyIds: cascade.deletedReplyIds,
+      });
     } else {
       if (!comment.deletedAt) throw ApiError.conflict('Comment is not removed', 'NOT_REMOVED');
       comment.deletedAt = null;
+      await comment.save();
+      // Restore brings back this comment only; replies removed with it
+      // stay removed, so counts rise by exactly 1.
+      await Promise.all([
+        Post.updateOne({ _id: comment.postId }, { $inc: { commentCount: 1 } }),
+        User.updateOne({ _id: comment.authorId }, { $inc: { 'stats.commentsCount': 1 } }),
+        ...(comment.parentCommentId
+          ? [Comment.updateOne({ _id: comment.parentCommentId }, { $inc: { replyCount: 1 } })]
+          : []),
+      ]);
     }
-    await comment.save();
-    // Keep post commentCount / author commentsCount / parent replyCount
-    // in sync (mirrors commentService.deleteComment).
-    const delta = action === 'remove' ? -1 : 1;
-    await Promise.all([
-      Post.updateOne({ _id: comment.postId }, { $inc: { commentCount: delta } }),
-      User.updateOne({ _id: comment.authorId }, { $inc: { 'stats.commentsCount': delta } }),
-      ...(comment.parentCommentId
-        ? [Comment.updateOne({ _id: comment.parentCommentId }, { $inc: { replyCount: delta } })]
-        : []),
-    ]);
     await auditAndModerate(
       actor,
       `COMMENT_${action.toUpperCase()}`,
@@ -394,7 +406,10 @@ export const adminService = {
       'comment',
       comment._id,
       reason,
-      { postId: String(comment.postId) },
+      {
+        postId: String(comment.postId),
+        ...(cascade ? { deletedCount: cascade.deletedCount } : {}),
+      },
       ip
     );
     return comment.toObject();

@@ -6,14 +6,14 @@ import { PostCard } from '@/components/posts/PostCard';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { Button } from '@/components/common/Button';
-import { useFeedStore } from '@/store/useFeedStore';
+import { selectPostById, useFeedStore } from '@/store/useFeedStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 
 export function PostDetailPage() {
   const { id } = useParams();
   const { isBangla } = useTranslation();
-  const post = useFeedStore((s) => s.posts.find((p) => p.id === id));
+  const post = useFeedStore((s) => selectPostById(s, id));
   const loadPost = useFeedStore((s) => s.loadPost);
   const loadComments = useFeedStore((s) => s.loadComments);
   const [isLoading, setIsLoading] = useState(!post);
@@ -77,7 +77,7 @@ export function PostDetailPage() {
           <span>{isBangla ? 'ফিডে ফিরে যান' : 'Back to Feed'}</span>
         </Link>
 
-        <PostCard post={post} defaultCommentsOpen />
+        <PostCard post={post} defaultCommentsOpen realtime />
       </div>
     </>
   );

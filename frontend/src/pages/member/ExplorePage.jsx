@@ -28,7 +28,7 @@ const SEARCH_TABS = [
 
 export function ExplorePage() {
   const { isBangla } = useTranslation();
-  const posts = useFeedStore((s) => s.posts);
+  const posts = useFeedStore((s) => s.feedSlices.explore.posts);
   const members = useMemberStore((s) => s.members);
   const bookReviews = useMemberStore((s) => s.bookReviews);
   const recentSearches = useMemberStore((s) => s.recentSearches);
@@ -56,7 +56,7 @@ export function ExplorePage() {
   const search = useSearchQuery(q);
 
   useEffect(() => {
-    loadFeed().catch(() => {});
+    loadFeed({}, { slice: 'explore' }).catch(() => {});
     if (ADMIN_ROLES.includes(currentRole)) loadMembers().catch(() => {});
     loadReviews().catch(() => {});
   }, [loadFeed, loadMembers, loadReviews, currentRole]);

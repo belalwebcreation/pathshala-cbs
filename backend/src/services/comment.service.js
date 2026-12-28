@@ -26,21 +26,118 @@ function snippet(content) {
   return text.length > 140 ? `${text.slice(0, 140)}…` : text;
 }
 
-function emitComment(postId, comment, viewer) {
+/**
+ * Emit a new comment/reply to the post room with the author populated
+ * (same authorId object shape as listByPost), so clients can render
+ * name/avatar immediately instead of a bare id. Populating the doc
+ * also makes the HTTP response carry the populated author. Falls back
+ * to a user lookup when populate is unavailable/fails.
+ */
+async function emitComment(postId, comment, viewer) {
+  const rawAuthorId = comment.authorId?._id || comment.authorId;
+  let author = null;
+  if (typeof comment.populate === 'function') {
+    try {
+      await comment.populate('authorId', 'fullName username avatarUrl');
+      if (comment.authorId && typeof comment.authorId === 'object') {
+        author = comment.authorId;
+      }
+    } catch { /* fall through to the lookup below */ }
+  }
+  if (!author) {
+    author = await User.findById(rawAuthorId)
+      .select('fullName username avatarUrl')
+      .lean()
+      .catch(() => null);
+  }
+  const authorPayload = {
+    _id: rawAuthorId,
+    fullName: author?.fullName || null,
+    username: author?.username || viewer?.username || null,
+    avatarUrl: author?.avatarUrl || null,
+  };
   emitToPost(postId, 'post:comment', {
     postId: String(postId),
     comment: {
       id: comment._id,
+      _id: comment._id,
       postId: comment.postId,
       parentCommentId: comment.parentCommentId || null,
-      authorId: comment.authorId,
-      authorUsername: viewer?.username || null,
+      authorId: authorPayload,
+      author: authorPayload,
+      authorUsername: authorPayload.username,
       content: comment.content,
       mentions: comment.mentions || [],
       depth: comment.depth,
+      reactionCount: comment.reactionCount || 0,
+      replyCount: comment.replyCount || 0,
       createdAt: comment.createdAt,
     },
   });
+}
+
+/**
+ * Soft-delete a comment AND every live descendant reply, keeping counts
+ * exact: post commentCount drops by 1 + replies, each author's
+ * commentsCount drops by their own deleted comments, and a deleted
+ * reply still decrements its parent's replyCount by 1. Shared by
+ * commentService.deleteComment and admin moderateComment('remove').
+ * Returns { deletedCount, deletedIds, deletedReplyIds }.
+ */
+export async function softDeleteCommentTree(comment, now = new Date()) {
+  const seen = new Set([String(comment._id)]);
+  const descendants = [];
+  let frontier = [comment._id];
+  while (frontier.length) {
+    const rows = await Comment.find({
+      parentCommentId: { $in: frontier },
+      deletedAt: null,
+    })
+      .select('_id authorId parentCommentId')
+      .lean();
+    const fresh = rows.filter((r) => !seen.has(String(r._id)));
+    for (const row of fresh) seen.add(String(row._id));
+    descendants.push(...fresh);
+    frontier = fresh.map((r) => r._id);
+  }
+
+  if (descendants.length) {
+    await Comment.updateMany(
+      { _id: { $in: descendants.map((d) => d._id) }, deletedAt: null },
+      { $set: { deletedAt: now } }
+    );
+  }
+  comment.deletedAt = now;
+  if (typeof comment.save === 'function') {
+    await comment.save();
+  } else {
+    await Comment.updateOne({ _id: comment._id }, { $set: { deletedAt: now } });
+  }
+
+  const deleted = [comment, ...descendants];
+  const byAuthor = new Map();
+  for (const row of deleted) {
+    const key = String(row.authorId?._id || row.authorId);
+    byAuthor.set(key, (byAuthor.get(key) || 0) + 1);
+  }
+  await Promise.all([
+    Post.updateOne(
+      { _id: comment.postId },
+      { $inc: { commentCount: -deleted.length } }
+    ),
+    ...[...byAuthor].map(([authorId, count]) =>
+      User.updateOne({ _id: authorId }, { $inc: { 'stats.commentsCount': -count } })
+    ),
+    ...(comment.parentCommentId
+      ? [Comment.updateOne({ _id: comment.parentCommentId }, { $inc: { replyCount: -1 } })]
+      : []),
+  ]);
+
+  return {
+    deletedCount: deleted.length,
+    deletedIds: deleted.map((d) => String(d._id)),
+    deletedReplyIds: descendants.map((d) => String(d._id)),
+  };
 }
 
 export const commentService = {
@@ -82,7 +179,10 @@ export const commentService = {
         .skip(skip)
         .limit(limit + 1)
         .lean(),
-      Comment.countDocuments({ postId, parentCommentId: null, deletedAt: null, ...authorFilter }),
+      // Cursor mode: hasMore comes from the extra row; skip the count.
+      cursor
+        ? Promise.resolve(null)
+        : Comment.countDocuments({ postId, parentCommentId: null, deletedAt: null, ...authorFilter }),
     ]);
 
     const hasMore = fetched.length > limit;
@@ -138,7 +238,7 @@ export const commentService = {
       User.updateOne({ _id: v.id }, { $inc: { 'stats.commentsCount': 1 } }),
     ]);
 
-    emitComment(postId, comment, v);
+    await emitComment(postId, comment, v);
     const link = `/posts/${postId}`;
     await createNotification({
       recipientId: post.authorId,
@@ -201,7 +301,7 @@ export const commentService = {
       User.updateOne({ _id: v.id }, { $inc: { 'stats.commentsCount': 1 } }),
     ]);
 
-    emitComment(parent.postId, reply, v);
+    await emitComment(parent.postId, reply, v);
     const link = `/posts/${parent.postId}`;
     await createNotification({
       recipientId: parent.authorId,
@@ -247,21 +347,18 @@ export const commentService = {
       throw ApiError.forbidden('Only the author or a moderator can delete this comment');
     }
 
-    comment.deletedAt = new Date();
-    await comment.save();
-    await Promise.all([
-      Post.updateOne({ _id: comment.postId }, { $inc: { commentCount: -1 } }),
-      User.updateOne({ _id: comment.authorId }, { $inc: { 'stats.commentsCount': -1 } }),
-      ...(comment.parentCommentId
-        ? [Comment.updateOne({ _id: comment.parentCommentId }, { $inc: { replyCount: -1 } })]
-        : []),
-    ]);
+    // Parent delete cascades to its replies; counts drop by 1 + replies.
+    const { deletedCount, deletedIds, deletedReplyIds } =
+      await softDeleteCommentTree(comment);
     emitToPost(comment.postId, 'post:comment_deleted', {
       postId: String(comment.postId),
       commentId: String(comment._id),
       parentCommentId: comment.parentCommentId ? String(comment.parentCommentId) : null,
+      deletedCount,
+      deletedCommentIds: deletedIds,
+      deletedReplyIds,
     });
-    return { deleted: true };
+    return { deleted: true, deletedCount, deletedReplyIds };
   },
 
   async toggleReaction(commentId, viewer, type = 'like') {

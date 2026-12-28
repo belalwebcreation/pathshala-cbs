@@ -78,6 +78,10 @@ postSchema.index({ authorId: 1, status: 1, deletedAt: 1, createdAt: -1, _id: -1 
 // Popular feed keyset pagination (totalReactions, createdAt, _id)
 postSchema.index({ status: 1, deletedAt: 1, totalReactions: -1, createdAt: -1, _id: -1 });
 postSchema.index({ category: 1, status: 1, deletedAt: 1, isPinned: -1, createdAt: -1, _id: -1 });
+// postType-filtered feed (mirrors the category compound above)
+postSchema.index({ postType: 1, status: 1, deletedAt: 1, isPinned: -1, createdAt: -1, _id: -1 });
+// Latest feed: pure recency sort, pinned posts get no boost
+postSchema.index({ status: 1, deletedAt: 1, createdAt: -1, _id: -1 });
 postSchema.index({ content: 'text', 'bookMeta.title': 'text', 'bookMeta.bookAuthor': 'text' });
 
 export const Post = mongoose.model('Post', postSchema);

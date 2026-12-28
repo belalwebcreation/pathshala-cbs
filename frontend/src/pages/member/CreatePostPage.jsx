@@ -54,15 +54,17 @@ export function CreatePostPage() {
         <PostComposer
           key={editingDraft?.id || 'new'}
           initialDraft={editingDraft}
-          onPublished={async () => {
-            // Publishing an edited draft consumes the draft itself.
-            if (editingDraft) await deleteDraft(editingDraft.id).catch(() => {});
+          onPublished={() => {
+            // Publishing an edited draft PATCHes it to published in
+            // place — there is no separate draft left to delete.
+            setEditingDraft(null);
             navigate(ROUTES.FEED);
           }}
+          onDraftSaved={() => setEditingDraft(null)}
         />
         {editingDraft && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent/10 px-3.5 py-2.5 text-sm text-ink">
-            <span>{isBangla ? 'ড্রাফট সম্পাদনা করছেন — প্রকাশ করলে ড্রাফটটি সরিয়ে দেওয়া হবে।' : 'Editing a draft — publishing will remove the draft.'}</span>
+            <span>{isBangla ? 'ড্রাফট সম্পাদনা করছেন — সেভ করলে এই ড্রাফটটিই আপডেট হবে, প্রকাশ করলে এটিই প্রকাশিত হবে।' : 'Editing a draft — saving updates this draft, publishing publishes it.'}</span>
             <Button size="sm" variant="ghost" onClick={() => setEditingDraft(null)}>
               {isBangla ? 'বাতিল' : 'Cancel'}
             </Button>

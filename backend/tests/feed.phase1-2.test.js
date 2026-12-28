@@ -140,6 +140,7 @@ test('listFeed cursor pagination returns nextCursor/hasMore and keyset filter', 
     isPinned: pinned, createdAt: new Date(Date.UTC(2026, 11, 28 - n)),
   });
   const filters = [];
+  let countCalls = 0;
   let pageItems = [mk(1, true), mk(2, false), mk(3, false)];
   await withStubs([
     [Follow, 'find', () => chain([])],
@@ -151,7 +152,7 @@ test('listFeed cursor pagination returns nextCursor/hasMore and keyset filter', 
       q.limit = (n) => chain(pageItems.slice(0, n));
       return q;
     }],
-    [Post, 'countDocuments', async () => 10],
+    [Post, 'countDocuments', async () => { countCalls += 1; return 10; }],
   ], async () => {
     const first = await postService.listFeed({ viewer: null, feed: 'all', limit: 2 });
     assert.equal(first.items.length, 2);
@@ -166,6 +167,8 @@ test('listFeed cursor pagination returns nextCursor/hasMore and keyset filter', 
     assert.equal(second.items.length, 1);
     assert.equal(second.hasMore, false);
     assert.equal(second.nextCursor, null);
+    assert.equal(second.total, null); // cursor mode skips countDocuments
+    assert.equal(countCalls, 1); // only the offset-mode first page counted
     const keyset = filters[1].$and[filters[1].$and.length - 1];
     assert.ok(Array.isArray(keyset.$or));
     assert.deepEqual(keyset.$or[0], { isPinned: { $lt: false } });
@@ -228,6 +231,7 @@ test('toggleReaction: atomic branches, counters only on change, notification on 
     [Reaction, 'findOneAndUpdate', () => chain(null)],
     [Reaction, 'updateOne', async () => ({ upsertedCount: 1 })],
     [Post, 'updateOne', async (_f, update) => { incs.push(update.$inc); return {}; }],
+    [Notification, 'exists', async () => null],
     [Notification, 'create', async (doc) => { notifications.push(doc); return doc; }],
   ]), async () => {
     const result = await postService.toggleReaction(POST_ID, viewer, 'love');
@@ -395,16 +399,29 @@ test('draft->published update adjusts postsCount; admin moderate counters', asyn
 
   const incs = [];
   const draft = {
-    _id: POST_ID, authorId: VIEWER, status: 'draft', deletedAt: null,
+    _id: POST_ID, authorId: VIEWER, status: 'draft', deletedAt: null, mediaIds: [],
     async save() { return this; },
+    async populate() {
+      this.authorId = { _id: VIEWER, fullName: 'Viewer', username: 'viewer' };
+      return this;
+    },
+    toObject() { return { ...this }; },
   };
+  const { Reaction } = await import('../src/models/Reaction.js');
+  const { Bookmark } = await import('../src/models/Bookmark.js');
   await withStubs([
     [Post, 'findOne', async () => draft],
     [CommunitySettings, 'findOne', () => chain({ postingEnabled: true })],
     [User, 'updateOne', async (_f, u) => { incs.push(u.$inc); return {}; }],
+    [Reaction, 'find', () => chain([])],
+    [Bookmark, 'find', () => chain([])],
   ], async () => {
-    await postService.updatePost(POST_ID, viewer, { status: 'published' });
+    const updated = await postService.updatePost(POST_ID, viewer, { status: 'published' });
     assert.deepEqual(incs, [{ 'stats.postsCount': 1 }]);
+    assert.equal(updated.authorId.fullName, 'Viewer'); // populated author
+    assert.deepEqual(updated.media, []);
+    assert.equal(updated.myReaction, null);
+    assert.equal(updated.isBookmarked, false);
   });
 
   // Admin remove of a published post decrements author postsCount.
@@ -431,6 +448,7 @@ test('draft->published update adjusts postsCount; admin moderate counters', asyn
   };
   await withStubs([
     [Comment, 'findById', async () => reply],
+    [Comment, 'find', () => chain([])], // no live replies under it
     [Comment, 'updateOne', async (_f, u) => { commentIncs.push(u.$inc); return {}; }],
     [Post, 'updateOne', async (_f, u) => { commentIncs.push(u.$inc); return {}; }],
     [User, 'updateOne', async (_f, u) => { commentIncs.push(u.$inc); return {}; }],

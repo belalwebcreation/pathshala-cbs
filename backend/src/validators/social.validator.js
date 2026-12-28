@@ -41,6 +41,12 @@ export const updateUserSettingsSchema = z.object({
   readReceipts: z.boolean().optional(),
 });
 
+export const bookMetaSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  bookAuthor: z.string().trim().min(1).max(120),
+  rating: z.coerce.number().int().min(1).max(5),
+});
+
 export const createPostSchema = z.object({
   content: z.string().trim().min(1).max(5000),
   postType: z.enum(POST_TYPES).default('general'),
@@ -63,21 +69,16 @@ export const createPostSchema = z.object({
           .regex(/^pathshala-cbs\/posts\/[A-Za-z0-9_\/-]+$/, 'Invalid media publicId'),
         mimeType: z.string().trim().max(60).optional().default('image/jpeg'),
         sizeBytes: z.coerce.number().int().min(1).max(10 * 1024 * 1024).optional().default(1),
-        width: z.coerce.number().int().positive().optional(),
-        height: z.coerce.number().int().positive().optional(),
+        // Clients may send explicit null for unknown dimensions.
+        width: z.coerce.number().int().positive().nullish(),
+        height: z.coerce.number().int().positive().nullish(),
         alt: z.string().trim().max(200).optional().default(''),
       })
     )
     .max(4)
     .optional()
     .default([]),
-  bookMeta: z
-    .object({
-      title: z.string().trim().min(1).max(160),
-      bookAuthor: z.string().trim().min(1).max(120),
-      rating: z.coerce.number().int().min(1).max(5),
-    })
-    .optional(),
+  bookMeta: bookMetaSchema.optional(),
 });
 
 export const updatePostSchema = z.object({
@@ -85,6 +86,8 @@ export const updatePostSchema = z.object({
   category: z.string().trim().toLowerCase().min(1).max(60).optional(),
   visibility: z.enum(POST_VISIBILITIES).optional(),
   status: z.enum(POST_STATUSES).optional(),
+  // Partial edit merged over the stored bookMeta; null clears it.
+  bookMeta: bookMetaSchema.partial().nullable().optional(),
 });
 
 export const reactionSchema = z.object({

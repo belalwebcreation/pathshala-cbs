@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
 import { ArrowUp, Bookmark, PenSquare } from 'lucide-react';
@@ -78,6 +78,7 @@ export function FeedPage() {
   const loadFeed = useFeedStore((s) => s.loadFeed);
   const loadMoreFeed = useFeedStore((s) => s.loadMoreFeed);
   const loadSaved = useFeedStore((s) => s.loadSaved);
+  const loadedQueryKey = useFeedStore((s) => s.feedSlices.main.loadedQueryKey);
 
   const [activeTab, setActiveTab] = useState('all');
   const [newPostsAvailable, setNewPostsAvailable] = useState(false);
@@ -102,7 +103,7 @@ export function FeedPage() {
     if (!node || typeof IntersectionObserver === 'undefined') return undefined;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        if (entries.some((entry) => entry.isIntersecting) && !loadMoreError) {
           loadMoreFeed().catch(() => {});
         }
       },
@@ -110,7 +111,7 @@ export function FeedPage() {
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [loadMoreFeed, feedHasMore, posts.length, isLoading, isLoadingMore]);
+  }, [loadMoreFeed, feedHasMore, posts.length, isLoading, isLoadingMore, loadMoreError]);
 
   // "New posts available" pill — defensive: listen for either event name
   // the backend may emit; ignore our own posts (already prepended).
@@ -131,13 +132,29 @@ export function FeedPage() {
     };
   }, [currentUser?.id]);
 
-  const activeAuthors = useMemo(() => {
+  // Active-author strip is a snapshot of the first loaded page: it
+  // must not reshuffle/disappear on every tab switch or load-more.
+  const [activeAuthorsSnapshot, setActiveAuthorsSnapshot] = useState({ userId: null, authors: [] });
+  const activeAuthors =
+    activeAuthorsSnapshot.userId === (currentUser?.id || null) ? activeAuthorsSnapshot.authors : [];
+  useEffect(() => {
+    if (activeAuthors.length > 0 || isLoading || posts.length === 0) return;
     const seen = new Map();
     posts.forEach((post) => { if (post.author?.id && !seen.has(post.author.id)) seen.set(post.author.id, post.author); });
-    return [...seen.values()].slice(0, 10);
-  }, [posts]);
+    if (seen.size > 0) {
+      setActiveAuthorsSnapshot({ userId: currentUser?.id || null, authors: [...seen.values()].slice(0, 10) });
+    }
+  }, [activeAuthors.length, currentUser?.id, isLoading, posts]);
 
-  const showSkeletons = isLoading && posts.length === 0;
+  // Tab switch: the slice still holds the previous tab's posts until
+  // the new query lands (loadedQueryKey tracks whose posts these
+  // are). Show skeletons for the new tab instead of dimming the old
+  // tab's posts; a same-tab reload keeps its posts visible.
+  const currentQueryKey = JSON.stringify(paramsForTab(activeTab, currentUser?.id));
+  const isTabSwitchLoading = isLoading && loadedQueryKey !== currentQueryKey;
+  const showSkeletons = isTabSwitchLoading || (isLoading && posts.length === 0);
+  const showError = Boolean(error) && (posts.length === 0 || loadedQueryKey !== currentQueryKey);
+  const showEmpty = !isLoading && posts.length === 0 && loadedQueryKey === currentQueryKey;
 
   return (
     <>
@@ -216,9 +233,9 @@ export function FeedPage() {
             <PostCardSkeleton />
             <PostCardSkeleton />
           </div>
-        ) : error && posts.length === 0 ? (
+        ) : showError ? (
           <ErrorState error={error} onRetry={reloadTop} />
-        ) : posts.length === 0 && !isLoading ? (
+        ) : showEmpty ? (
           <EmptyState
             icon={PenSquare}
             title={isBangla ? 'এই বিভাগে এখনো কোনো পোস্ট নেই' : 'No posts in this view yet'}
@@ -236,7 +253,7 @@ export function FeedPage() {
             }
           />
         ) : (
-          <div className={cn('space-y-4', isLoading && 'opacity-60 pointer-events-none')} aria-busy={isLoading}>
+          <div className="space-y-4" aria-busy={isLoading}>
             {posts.map((post) => (
               <PostCard key={post.id} post={post} />
             ))}

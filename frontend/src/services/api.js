@@ -657,6 +657,31 @@ export const usersApi = {
 };
 
 /* ---------------- Posts & comments ---------------- */
+
+/**
+ * Media payload for POST/PATCH /posts. Normalized posts carry
+ * width/height: null when Cloudinary did not report dimensions, and
+ * the backend validator (positive int, optional) rejects null — so
+ * nullish/non-positive dimensions (and UI-only fields like id) are
+ * omitted entirely instead of sent.
+ */
+function sanitizeMediaPayload(media) {
+  if (!Array.isArray(media)) return media;
+  return media
+    .filter((m) => m && m.url && m.publicId)
+    .map((m) => {
+      const out = { url: m.url, publicId: m.publicId, alt: m.alt || '' };
+      if (m.mimeType) out.mimeType = m.mimeType;
+      const sizeBytes = Number(m.sizeBytes);
+      if (Number.isFinite(sizeBytes) && sizeBytes > 0) out.sizeBytes = Math.round(sizeBytes);
+      const width = Number(m.width);
+      if (Number.isFinite(width) && width > 0) out.width = Math.round(width);
+      const height = Number(m.height);
+      if (Number.isFinite(height) && height > 0) out.height = Math.round(height);
+      return out;
+    });
+}
+
 export const postsApi = {
   /**
    * Cursor feed: params { cursor, limit, feed, postType, category,
@@ -677,7 +702,11 @@ export const postsApi = {
     return normalizePost(data.post);
   },
   async create(payload) {
-    const data = await post('/posts', payload);
+    const { media, ...rest } = payload || {};
+    const data = await post('/posts', {
+      ...rest,
+      ...(media?.length ? { media: sanitizeMediaPayload(media) } : {}),
+    });
     return normalizePost(data.post);
   },
   /** Feed post photos -> Cloudinary via backend. Returns [{url, publicId, ...}]. */
@@ -693,7 +722,14 @@ export const postsApi = {
     return data.media || [];
   },
   async update(id, updates) {
-    const data = await patch(`/posts/${id}`, updates);
+    const { media, ...rest } = updates || {};
+    const body = Object.fromEntries(
+      Object.entries(rest).filter(([, v]) => v !== undefined)
+    );
+    // media: [] is meaningful (clear attachments) if/when the backend
+    // accepts it; undefined means "leave media alone".
+    if (media !== undefined) body.media = sanitizeMediaPayload(media || []);
+    const data = await patch(`/posts/${id}`, body);
     return normalizePost(data.post);
   },
   async remove(id) {

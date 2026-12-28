@@ -364,9 +364,32 @@ export function emitToPost(postId, event, payload) {
   io.to(`post:${postId}`).emit(event, payload);
 }
 
+/**
+ * Broadcast to every connected socket. NOT for visibility-scoped content
+ * (feed posts): use emitToUsers with an audience computed from the post's
+ * visibility/block rules instead.
+ */
 export function emitToFeed(event, payload) {
   if (!io) return;
   io.emit(event, payload);
+}
+
+/** Emit to specific users only (all of each user's live sockets). */
+export function emitToUsers(userIds, event, payload) {
+  if (!io) return;
+  for (const userId of userIds || []) {
+    io.to(`user:${userId}`).emit(event, payload);
+  }
+}
+
+/** Currently connected users, one entry per user: [{ id, role }]. */
+export function getOnlineUsers() {
+  const users = [];
+  for (const [userId, sockets] of liveSockets) {
+    const socket = sockets.values().next().value;
+    users.push({ id: String(userId), role: socket?.userRole || null });
+  }
+  return users;
 }
 
 export function emitToUser(userId, event, payload) {

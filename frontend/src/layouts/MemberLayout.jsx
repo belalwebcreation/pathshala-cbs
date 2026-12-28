@@ -44,7 +44,17 @@ export function MemberLayout() {
   };
   const user = useAuthStore((s) => s.user);
   const unreadNotifications = useMemberStore((s) => s.unreadNotificationCount);
-  const announcements = useFeedStore((s) => s.posts).filter((post) => post.postType === 'announcement').slice(0, 3);
+  // Announcements have their own slice: the sidebar used to filter
+  // whatever list (feed tab/profile/discussions) happened to be in
+  // the shared posts array, and loading them would clobber it.
+  const announcements = useFeedStore((s) => s.feedSlices.announcements.posts).slice(0, 3);
+  const announcementsLoaded = useFeedStore((s) => s.feedSlices.announcements.hasLoaded);
+  const loadFeed = useFeedStore((s) => s.loadFeed);
+  useEffect(() => {
+    if (!announcementsLoaded) {
+      loadFeed({ postType: 'announcement' }, { slice: 'announcements' }).catch(() => {});
+    }
+  }, [announcementsLoaded, loadFeed]);
   const isAdmin = ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'].includes(
     user?.role
   );

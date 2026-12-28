@@ -10,18 +10,22 @@ import { toast } from 'sonner';
 import { Card } from '@/components/common/Card';
 import { Button } from '@/components/common/Button';
 import { Avatar } from '@/components/common/Avatar';
-import { useFeedStore } from '@/store/useFeedStore';
+import { POST_CONTENT_MAX, useFeedStore } from '@/store/useFeedStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { DISCUSSION_CATEGORIES } from '@/constants';
 import { POST_TYPE_LABELS } from '@/utils/reactions';
 import { useCategoriesQuery } from '@/hooks/useApiQueries';
 import { postsApi } from '@/services/api';
 
-export function PostComposer({ onPublished, initialDraft = null, compact = false }) {
+export function PostComposer({ onPublished, onDraftSaved, initialDraft = null, compact = false }) {
   const { isBangla } = useTranslation();
   const currentUser = useFeedStore((s) => s.currentUser);
   const createPost = useFeedStore((s) => s.createPost);
   const saveDraft = useFeedStore((s) => s.saveDraft);
+  const publishDraft = useFeedStore((s) => s.publishDraft);
+  // Editing an existing draft PATCHes that post (publish or save);
+  // it never POSTs a duplicate.
+  const editingDraftId = initialDraft?.id || null;
 
   const [content, setContent] = useState(initialDraft?.content || '');
   const [postType, setPostType] = useState(initialDraft?.postType || 'general');
@@ -42,7 +46,8 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
     }))
   );
   const blobUrlsRef = useRef(new Set());
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState(null); // 'publish' | 'draft'
+  const isSubmitting = submittingAction !== null;
   const [uploadProgress, setUploadProgress] = useState(null);
   const { data: apiCategories } = useCategoriesQuery();
   const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
@@ -158,18 +163,27 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
 
     const bookMeta = buildBookMeta();
 
-    setIsSubmitting(true);
+    setSubmittingAction('publish');
     try {
       // Feed photos go to Cloudinary first; messaging files stay on Google Drive.
       const media = await ensureUploadedMedia();
-      const created = await createPost({
-        content: trimmed,
-        postType,
-        category,
-        visibility,
-        bookMeta,
-        media,
-      });
+      const created = editingDraftId
+        ? await publishDraft(editingDraftId, {
+            content: trimmed,
+            postType,
+            category,
+            visibility,
+            bookMeta,
+            media: media || [],
+          })
+        : await createPost({
+            content: trimmed,
+            postType,
+            category,
+            visibility,
+            bookMeta,
+            media,
+          });
       toast.success(isBangla ? 'পোস্টটি ফিডে প্রকাশিত হয়েছে।' : 'Post published to feed.');
       resetForm();
       if (onPublished) onPublished(created);
@@ -182,7 +196,7 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
           : error?.message || (isBangla ? 'পোস্ট প্রকাশ করা যায়নি।' : 'Could not publish the post.')
       );
     } finally {
-      setIsSubmitting(false);
+      setSubmittingAction(null);
       setUploadProgress(null);
     }
   };
@@ -193,16 +207,33 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
       toast.error(isBangla ? 'ড্রাফট সেভ করতে কিছু লিখুন।' : 'Write something before saving a draft.');
       return;
     }
-    setIsSubmitting(true);
+    setSubmittingAction('draft');
     try {
       const media = await ensureUploadedMedia();
-      await saveDraft({ content: trimmed, postType, category, visibility, bookMeta: buildBookMeta(), media });
-      toast.success(isBangla ? 'পোস্টটি ড্রাফট হিসেবে সংরক্ষিত হয়েছে।' : 'Saved to drafts.');
+      await saveDraft({
+        draftId: editingDraftId,
+        content: trimmed,
+        postType,
+        category,
+        visibility,
+        bookMeta: buildBookMeta(),
+        media: editingDraftId ? media || [] : media,
+      });
+      toast.success(
+        editingDraftId
+          ? isBangla
+            ? 'ড্রাফট আপডেট হয়েছে।'
+            : 'Draft updated.'
+          : isBangla
+            ? 'পোস্টটি ড্রাফট হিসেবে সংরক্ষিত হয়েছে।'
+            : 'Saved to drafts.'
+      );
       resetForm();
+      if (onDraftSaved) onDraftSaved();
     } catch (error) {
       toast.error(error?.message || (isBangla ? 'ড্রাফট সংরক্ষণ করা যায়নি।' : 'Could not save the draft.'));
     } finally {
-      setIsSubmitting(false);
+      setSubmittingAction(null);
       setUploadProgress(null);
     }
   };
@@ -212,9 +243,11 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
       <form onSubmit={handlePublish} className="space-y-4">
         <div className="flex items-start gap-3">
           <Avatar name={currentUser?.fullName || 'সদস্য'} src={currentUser?.avatarUrl} size="md" />
+          <div className="flex-1 space-y-1">
           <textarea
             rows={compact ? 2 : 4}
             value={content}
+            maxLength={POST_CONTENT_MAX}
             onChange={(e) => setContent(e.target.value)}
             placeholder={
               isBangla
@@ -222,8 +255,15 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
                 : 'Share a book review, literary thought, question, or quote...'
             }
             aria-label={isBangla ? 'নতুন পোস্ট লিখুন' : 'Create a new post'}
-            className="flex-1 rounded-xl border border-line bg-bg p-3 text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/30 resize-y"
+            className="w-full rounded-xl border border-line bg-bg p-3 text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/30 resize-y"
           />
+          <p
+            className={`text-right text-[11px] tabular-nums ${content.length >= POST_CONTENT_MAX ? 'text-danger font-semibold' : 'text-ink-muted'}`}
+            aria-live="polite"
+          >
+            {content.length}/{POST_CONTENT_MAX}
+          </p>
+          </div>
         </div>
 
         {/* Extra metadata for Book Review */}
@@ -285,7 +325,7 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
               <span>{isBangla ? 'ছবি' : 'Photos'}</span>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/jpeg,image/png,image/webp,image/gif"
                 multiple
                 className="sr-only"
                 onChange={handleFilesSelected}
@@ -337,12 +377,25 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
           )}
           <div className="flex items-center gap-2 ml-auto">
             {!compact && (
-              <Button type="button" variant="outline" size="sm" onClick={handleSaveDraft}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                isLoading={submittingAction === 'draft'}
+                disabled={isSubmitting}
+                onClick={handleSaveDraft}
+              >
                 <FileText className="h-3.5 w-3.5" />
                 <span>{isBangla ? 'ড্রাফট' : 'Save Draft'}</span>
               </Button>
             )}
-            <Button type="submit" variant="primary" size="sm" isLoading={isSubmitting}>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              isLoading={submittingAction === 'publish'}
+              disabled={isSubmitting}
+            >
               {postType === 'review' ? (
                 <BookOpen className="h-3.5 w-3.5" />
               ) : (

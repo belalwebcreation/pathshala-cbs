@@ -19,21 +19,28 @@ import { cn } from '@/utils/cn';
 export function DiscussionsPage() {
   const { isBangla } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const posts = useFeedStore((s) => s.posts);
-  const isLoading = useFeedStore((s) => s.isLoading);
-  const error = useFeedStore((s) => s.error);
+  // Own slice: browsing discussions must not clobber the main feed.
+  const posts = useFeedStore((s) => s.feedSlices.discussions.posts);
+  const isLoading = useFeedStore((s) => s.feedSlices.discussions.isLoading);
+  const error = useFeedStore((s) => s.feedSlices.discussions.error);
+  const loadMoreError = useFeedStore((s) => s.feedSlices.discussions.loadMoreError);
+  const loadedQueryKey = useFeedStore((s) => s.feedSlices.discussions.loadedQueryKey);
   const loadFeed = useFeedStore((s) => s.loadFeed);
   const loadMoreFeed = useFeedStore((s) => s.loadMoreFeed);
-  const feedHasMore = useFeedStore((s) => s.feedHasMore);
-  const isLoadingMore = useFeedStore((s) => s.isLoadingMore);
+  const feedHasMore = useFeedStore((s) => s.feedSlices.discussions.hasMore);
+  const isLoadingMore = useFeedStore((s) => s.feedSlices.discussions.isLoadingMore);
   const sentinelRef = useRef(null);
   const { data: apiCategories } = useCategoriesQuery();
   const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
 
   const selectedSlug = searchParams.get('category') || 'all';
+  const params = selectedSlug === 'all' ? { feed: 'all' } : { category: selectedSlug };
+  const currentQueryKey = JSON.stringify(params);
 
   useEffect(() => {
-    loadFeed(selectedSlug === 'all' ? { feed: 'all' } : { category: selectedSlug }).catch(() => {});
+    loadFeed(params, { slice: 'discussions' }).catch(() => {});
+    // params identity changes every render; the slug is the query.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSlug, loadFeed]);
 
   // Same cursor infinite scroll as the feed.
@@ -42,13 +49,15 @@ export function DiscussionsPage() {
     if (!node || typeof IntersectionObserver === 'undefined') return undefined;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) loadMoreFeed().catch(() => {});
+        if (entries.some((entry) => entry.isIntersecting) && !loadMoreError) {
+          loadMoreFeed('discussions').catch(() => {});
+        }
       },
       { rootMargin: '600px 0px' }
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [loadMoreFeed, feedHasMore, posts.length, isLoading, isLoadingMore]);
+  }, [loadMoreFeed, feedHasMore, posts.length, isLoading, isLoadingMore, loadMoreError]);
 
   const filteredPosts =
     selectedSlug === 'all'
@@ -126,19 +135,17 @@ export function DiscussionsPage() {
           })}
         </Card>
 
-        {isLoading && posts.length === 0 ? (
+        {isLoading && (posts.length === 0 || loadedQueryKey !== currentQueryKey) ? (
           <div className="space-y-4" aria-busy="true">
             <PostCardSkeleton />
             <PostCardSkeleton />
           </div>
-        ) : error && posts.length === 0 ? (
+        ) : error && (posts.length === 0 || loadedQueryKey !== currentQueryKey) ? (
           <ErrorState
             error={error}
-            onRetry={() =>
-              loadFeed(selectedSlug === 'all' ? { feed: 'all' } : { category: selectedSlug }).catch(() => {})
-            }
+            onRetry={() => loadFeed(params, { slice: 'discussions' }).catch(() => {})}
           />
-        ) : filteredPosts.length === 0 ? (
+        ) : filteredPosts.length === 0 && !isLoading ? (
           <EmptyState
             icon={MessagesSquare}
             title={
@@ -166,6 +173,13 @@ export function DiscussionsPage() {
             ))}
             <div ref={sentinelRef} aria-hidden="true" className="h-1" />
             {isLoadingMore && <PostCardSkeleton />}
+            {loadMoreError && !isLoadingMore && (
+              <div className="flex justify-center pt-1">
+                <Button variant="outline" size="sm" onClick={() => loadMoreFeed('discussions').catch(() => {})}>
+                  {isBangla ? 'আরও আলোচনা লোড করা যায়নি — আবার চেষ্টা করুন' : 'Could not load more — retry'}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>

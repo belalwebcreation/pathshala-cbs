@@ -1,10 +1,13 @@
 import mongoose from 'mongoose';
+import { MEMBER_STATUS } from '../constants/index.js';
 import { Bookmark } from '../models/Bookmark.js';
+import { Follow } from '../models/Follow.js';
 import { Post } from '../models/Post.js';
 import { PostMedia } from '../models/PostMedia.js';
 import { cloudinaryProvider } from '../integrations/storage/CloudinaryStorageProvider.js';
 import { Reaction } from '../models/Reaction.js';
 import { User } from '../models/User.js';
+import { UserBlock } from '../models/UserBlock.js';
 import { ApiError } from '../utils/ApiError.js';
 import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
 import {
@@ -20,7 +23,8 @@ import {
   visibilityCondition,
 } from './feedAccess.service.js';
 import { createNotification } from './notification.service.js';
-import { emitToPost, emitToFeed } from '../sockets/index.js';
+import { emitToPost, emitToUsers, getOnlineUsers } from '../sockets/index.js';
+import { logger } from '../utils/logger.js';
 
 async function withViewerState(posts, viewerId) {
   const list = Array.isArray(posts) ? posts : [posts];
@@ -53,17 +57,27 @@ function mediaShape(doc) {
 // even when many posts share a createdAt millisecond.
 const FEED_SORTS = {
   popular: ['totalReactions', 'createdAt', '_id'],
+  // Latest is pure recency: pinned posts get no boost here.
+  latest: ['createdAt', '_id'],
   default: ['isPinned', 'createdAt', '_id'],
 };
 
 function cursorKeyOf(post, feed) {
   const createdAt = new Date(post.createdAt).toISOString();
-  return feed === 'popular'
-    ? [post.totalReactions || 0, createdAt, String(post._id)]
-    : [Boolean(post.isPinned), createdAt, String(post._id)];
+  if (feed === 'popular') return [post.totalReactions || 0, createdAt, String(post._id)];
+  if (feed === 'latest') return [createdAt, String(post._id)];
+  return [Boolean(post.isPinned), createdAt, String(post._id)];
 }
 
 function decodeFeedCursor(cursor, feed) {
+  if (feed === 'latest') {
+    const [createdAt, id] = decodeCursor(cursor, 2);
+    const date = new Date(createdAt);
+    if (Number.isNaN(date.getTime()) || !mongoose.isValidObjectId(id)) {
+      throw ApiError.badRequest('Invalid pagination cursor', null, 'INVALID_CURSOR');
+    }
+    return [date, new mongoose.Types.ObjectId(id)];
+  }
   const [first, createdAt, id] = decodeCursor(cursor, 3);
   const date = new Date(createdAt);
   const firstOk = feed === 'popular'
@@ -73,6 +87,86 @@ function decodeFeedCursor(cursor, feed) {
     throw ApiError.badRequest('Invalid pagination cursor', null, 'INVALID_CURSOR');
   }
   return [first, date, new mongoose.Types.ObjectId(id)];
+}
+
+/**
+ * Online users allowed to hear about a post in the feed, respecting the
+ * same rules as the feed query / assertCanViewPost:
+ * - public / members: every connected (authenticated) member
+ * - followers: only the author's followers
+ * - always: the author and moderators
+ * - never: users in a block relationship with the author (either
+ *   direction), banned/suspended recipients, and — for a banned/suspended
+ *   author — anyone but the author/moderators.
+ * Only online users are considered, so no query runs when nobody is
+ * connected. `onlineUsers` is injectable for tests.
+ */
+export async function feedAudienceIds({ authorId, visibility = 'public' }, onlineUsers = getOnlineUsers()) {
+  const author = String(authorId);
+  const onlineIds = [...new Set((onlineUsers || []).map((u) => String(u.id || u)))];
+  if (!onlineIds.length) return [];
+
+  const [users, blocks, followerRows] = await Promise.all([
+    // Include the author even if offline: their status gates the audience.
+    User.find({ _id: { $in: [...new Set([...onlineIds, author])] } })
+      .select('status role')
+      .lean(),
+    UserBlock.find({
+      $or: [
+        { blockerId: author, blockedId: { $in: onlineIds } },
+        { blockedId: author, blockerId: { $in: onlineIds } },
+      ],
+    })
+      .select('blockerId blockedId')
+      .lean(),
+    visibility === 'followers'
+      ? Follow.find({ followingId: author, followerId: { $in: onlineIds } })
+          .select('followerId')
+          .lean()
+      : Promise.resolve([]),
+  ]);
+
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  const authorRow = byId.get(author);
+  const authorHidden =
+    authorRow?.status === MEMBER_STATUS.BANNED ||
+    authorRow?.status === MEMBER_STATUS.SUSPENDED;
+  const blockedIds = new Set(
+    blocks.map((b) => String(String(b.blockerId) === author ? b.blockedId : b.blockerId))
+  );
+  const followerIds = new Set(followerRows.map((f) => String(f.followerId)));
+
+  return onlineIds.filter((id) => {
+    if (id === author) return true;
+    const row = byId.get(id);
+    if (!row) return false;
+    if (row.status === MEMBER_STATUS.BANNED || row.status === MEMBER_STATUS.SUSPENDED) {
+      return false;
+    }
+    if (MODERATOR_ROLES.has(row.role)) return true;
+    if (authorHidden || blockedIds.has(id)) return false;
+    if (visibility === 'followers' && !followerIds.has(id)) return false;
+    return true;
+  });
+}
+
+/**
+ * Emit a feed event to the post's audience only — never broadcast.
+ * Minimal payload (ids + visibility); clients refetch through the
+ * visibility-checked API. A failed audience lookup skips the emit
+ * rather than falling back to broadcasting, and never fails the
+ * create/delete that triggered it.
+ */
+async function emitToFeedAudience(post, event, payload) {
+  try {
+    const audience = await feedAudienceIds({
+      authorId: post.authorId,
+      visibility: post.visibility,
+    });
+    emitToUsers(audience, event, payload);
+  } catch (err) {
+    logger.warn(`Feed emit ${event} skipped:`, err.message);
+  }
 }
 
 const AUTH_FEEDS = new Set(['mine', 'following', 'saved', 'drafts']);
@@ -180,7 +274,7 @@ export const postService = {
     if (categoryCond) conditions.push(categoryCond);
     if (postType) conditions.push({ postType });
 
-    const sortFields = feed === 'popular' ? FEED_SORTS.popular : FEED_SORTS.default;
+    const sortFields = FEED_SORTS[feed] || FEED_SORTS.default;
     const sortSpec = Object.fromEntries(sortFields.map((f) => [f, -1]));
     const baseFilter = { $and: conditions };
 
@@ -198,7 +292,12 @@ export const postService = {
       ? query.limit(safeLimit + 1)
       : query.skip((safePage - 1) * safeLimit).limit(safeLimit);
 
-    const [fetched, total] = await Promise.all([query.lean(), Post.countDocuments(baseFilter)]);
+    // Cursor mode knows hasMore from the extra row; skip the count query
+    // entirely and report total: null. Offset mode still counts.
+    const [fetched, total] = await Promise.all([
+      query.lean(),
+      cursor ? Promise.resolve(null) : Post.countDocuments(baseFilter),
+    ]);
     const items = cursor ? fetched.slice(0, safeLimit) : fetched;
     const hasMore = cursor
       ? fetched.length > safeLimit
@@ -238,7 +337,7 @@ export const postService = {
 
     const [fetched, total] = await Promise.all([
       bookmarkQuery.select('postId createdAt').lean(),
-      Bookmark.countDocuments({ userId: v.id }),
+      cursor ? Promise.resolve(null) : Bookmark.countDocuments({ userId: v.id }),
     ]);
     const bookmarks = cursor ? fetched.slice(0, limit) : fetched;
     const hasMore = cursor ? fetched.length > limit : (page - 1) * limit + bookmarks.length < total;
@@ -348,9 +447,11 @@ export const postService = {
 
     if (data.status === 'published') {
       await User.updateOne({ _id: authorId }, { $inc: { 'stats.postsCount': 1 } });
-      if (data.visibility !== 'followers') {
-        emitToFeed('feed:new-post', { postId: String(post._id), authorId: String(authorId) });
-      }
+      await emitToFeedAudience(post, 'feed:new-post', {
+        postId: String(post._id),
+        authorId: String(authorId),
+        visibility: data.visibility,
+      });
     }
 
     return { ...post.toObject(), media: mediaDocs.map(mediaShape) };
@@ -389,6 +490,18 @@ export const postService = {
     for (const key of allowed) {
       if (updates[key] !== undefined) post[key] = updates[key];
     }
+    if (updates.bookMeta !== undefined) {
+      // null clears it; an object merges over the stored values so a
+      // partial edit (e.g. rating only) keeps title/bookAuthor.
+      if (updates.bookMeta === null) {
+        post.bookMeta = undefined;
+      } else {
+        const existing = post.bookMeta?.toObject
+          ? post.bookMeta.toObject()
+          : { ...(post.bookMeta || {}) };
+        post.bookMeta = { ...existing, ...updates.bookMeta };
+      }
+    }
 
     await post.save();
 
@@ -397,7 +510,17 @@ export const postService = {
       const delta = post.status === 'published' ? 1 : -1;
       await User.updateOne({ _id: post.authorId }, { $inc: { 'stats.postsCount': delta } });
     }
-    return post;
+
+    // Same shape as getPostById/feed items: populated author + media
+    // (withMedia) and the editor's myReaction/isBookmarked.
+    if (typeof post.populate === 'function') {
+      await post.populate([
+        { path: 'authorId', select: 'fullName username avatarUrl role' },
+        { path: 'mediaIds', select: 'url providerFileId alt width height' },
+      ]);
+    }
+    const obj = typeof post.toObject === 'function' ? post.toObject() : { ...post };
+    return (await withViewerState(obj, user?.id || null))[0];
   },
 
   async deletePost(postId, user) {
@@ -417,6 +540,11 @@ export const postService = {
     await PostMedia.deleteMany({ postId: post._id });
     if (post.status === 'published') {
       await User.updateOne({ _id: post.authorId }, { $inc: { 'stats.postsCount': -1 } });
+    }
+    const payload = { postId: String(post._id), authorId: String(post.authorId) };
+    emitToPost(post._id, 'post:deleted', payload);
+    if (post.status === 'published') {
+      await emitToFeedAudience(post, 'post:deleted', payload);
     }
     return { deleted: true };
   },
@@ -512,6 +640,8 @@ export const postService = {
         body: `${v.username ? `@${v.username}` : 'Someone'} reacted ${type} to your post`,
         link: `/posts/${postId}`,
         prefKey: 'inAppReactions',
+        // Toggle off/on (or re-react) within a day must not re-notify.
+        dedupeWindowMs: 24 * 60 * 60 * 1000,
       });
     }
     return result;

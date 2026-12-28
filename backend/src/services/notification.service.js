@@ -21,9 +21,23 @@ export async function createNotification({
   body = '',
   link = '',
   prefKey = null,
+  dedupeWindowMs = null,
 }) {
   try {
     if (!recipientId || String(recipientId) === String(actorId)) return null;
+    // Dedupe (e.g. reaction toggle off/on spam): an identical
+    // recipient+actor+type+link notification inside the window already
+    // told the recipient; don't create another one.
+    if (dedupeWindowMs && link) {
+      const existing = await Notification.exists({
+        recipientId,
+        actorId,
+        type,
+        link,
+        createdAt: { $gte: new Date(Date.now() - dedupeWindowMs) },
+      });
+      if (existing) return null;
+    }
     if (prefKey) {
       const prefs = await NotificationPreference.findOne({ userId: recipientId })
         .select(prefKey)

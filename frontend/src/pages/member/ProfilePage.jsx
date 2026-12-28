@@ -19,6 +19,7 @@ import { Avatar } from '@/components/common/Avatar';
 import { Button } from '@/components/common/Button';
 import { FollowButton } from '@/components/common/FollowButton';
 import { EmptyState } from '@/components/common/EmptyState';
+import { PostCardSkeleton } from '@/components/common/Skeleton';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useMessagingStore } from '@/store/useMessagingStore';
 import { reportsApi } from '@/services/api';
@@ -68,7 +69,9 @@ export function ProfilePage() {
   const startDirectConversation = useMessagingStore((s) => s.startDirectConversation);
   const navigate = useNavigate();
 
-  const posts = useFeedStore((s) => s.posts);
+  // Own slice: a profile's posts must not clobber the main feed.
+  const posts = useFeedStore((s) => s.feedSlices.profile.posts);
+  const isLoadingPosts = useFeedStore((s) => s.feedSlices.profile.isLoading);
   const loadFeed = useFeedStore((s) => s.loadFeed);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -88,14 +91,14 @@ export function ProfilePage() {
     if (!username || username === currentUsername) {
       loadReadingLists().catch(() => {});
     }
-  }, [targetUsername, username, currentUsername, loadProfile, loadFeed, loadReviews, loadReadingLists]);
+  }, [targetUsername, username, currentUsername, loadProfile, loadReviews, loadReadingLists]);
   const isOwn = targetUsername === currentUsername;
   const isFollowing = followingUsernames.includes(targetUsername);
   const isBlocked = blockedUsernames.includes(targetUsername);
 
   const memberId = member?.id;
   useEffect(() => {
-    if (memberId) loadFeed({ authorId: memberId }).catch(() => {});
+    if (memberId) loadFeed({ authorId: memberId }, { slice: 'profile' }).catch(() => {});
   }, [memberId, loadFeed]);
 
   const memberPosts = useMemo(
@@ -443,7 +446,12 @@ export function ProfilePage() {
         {/* Tab Panels */}
         {activeTab === 'posts' && (
           <div className="space-y-4">
-            {memberPosts.length === 0 ? (
+            {isLoadingPosts && memberPosts.length === 0 ? (
+              <>
+                <PostCardSkeleton />
+                <PostCardSkeleton />
+              </>
+            ) : memberPosts.length === 0 ? (
               <EmptyState
                 title={isBangla ? 'এখনো কোনো পোস্ট নেই' : 'No posts yet'}
                 description={

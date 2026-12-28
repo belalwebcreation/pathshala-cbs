@@ -23,7 +23,8 @@ import { ReactionPicker } from '@/components/reactions/ReactionPicker';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { cloudinarySrcSet, cloudinaryUrl } from '@/utils/media';
 import { CommentSection } from '@/components/comments/CommentSection';
-import { useFeedStore } from '@/store/useFeedStore';
+import { POST_CONTENT_MAX, useFeedStore } from '@/store/useFeedStore';
+import { usePostRealtime } from '@/hooks/usePostRealtime';
 import { useTranslation } from '@/hooks/useTranslation';
 import { DISCUSSION_CATEGORIES, REACTIONS } from '@/constants';
 import {
@@ -33,7 +34,7 @@ import {
 } from '@/utils/reactions';
 import { cn, formatRelativeDate } from '@/utils/cn';
 
-export function PostCard({ post, defaultCommentsOpen = false }) {
+export function PostCard({ post, defaultCommentsOpen = false, realtime = false }) {
   const { isBangla, lang } = useTranslation();
   const currentUser = useFeedStore((s) => s.currentUser);
   const userReaction = useFeedStore((s) => s.userReactions[post.id] || null);
@@ -58,6 +59,11 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
   const [lightboxUrl, setLightboxUrl] = useState('');
   const [confirmDeletePost, setConfirmDeletePost] = useState(false);
   const [isDeletingPost, setIsDeletingPost] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  // Live post room: always on PostDetail (realtime prop), otherwise
+  // while this card's comments are open.
+  usePostRealtime(post.id, realtime || commentsOpen);
   const menuRef = useRef(null);
 
   // Dropdown: close on outside click / Escape (mouse-leave alone left it
@@ -109,32 +115,35 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
     try {
       await navigator.clipboard.writeText(url);
       toast.success(isBangla ? 'পোস্টের লিংক কপি হয়েছে!' : 'Post link copied!');
+      return true;
     } catch {
       toast.info(url);
+      return false;
     }
   };
 
   const handleShare = async () => {
-    // Record the share server-side, then hand over the link. A failed
-    // count call must not block sharing itself.
-    let counted = true;
-    try {
-      await sharePost(post.id);
-    } catch (error) {
-      counted = false;
-      toast.error(error?.message || (isBangla ? 'শেয়ার গণনা করা যায়নি।' : 'Could not record the share.'));
-    }
     const url = `${window.location.origin}/posts/${post.id}`;
+    // Share/copy first, record the count after: counting first used
+    // to delay (or, logged out, 401-toast over) the actual share.
+    let shared = false;
     if (navigator.share) {
       try {
         await navigator.share({ url, title: 'Pathshala CBS' });
-        return;
-      } catch {
-        // User dismissed the sheet or share is unavailable; fall through.
-        if (counted) return;
+        shared = true;
+      } catch (error) {
+        // User dismissed the share sheet: not a share, no copy
+        // fallback, no count. Other failures fall through to copy.
+        if (error?.name === 'AbortError') return;
       }
     }
-    handleCopyLink();
+    if (!shared) shared = await handleCopyLink();
+    if (!shared) return;
+    // Logged-out viewers can copy/share the link; the count endpoint
+    // needs auth, so skip it instead of surfacing a 401 toast. A
+    // failed count for a signed-in user is silent — the share itself
+    // already succeeded.
+    if (currentUser) sharePost(post.id).catch(() => {});
   };
 
   const toggleReactors = () => {
@@ -146,13 +155,16 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
 
   const handleSaveEdit = async () => {
     const trimmed = editDraft.trim();
-    if (!trimmed) return;
+    if (!trimmed || trimmed.length > POST_CONTENT_MAX || isSavingEdit) return;
+    setIsSavingEdit(true);
     try {
       await updatePost(post.id, { content: trimmed });
       setEditing(false);
       toast.success(isBangla ? 'পোস্ট আপডেট হয়েছে।' : 'Post updated.');
     } catch (error) {
       toast.error(error?.message || (isBangla ? 'পোস্ট আপডেট করা যায়নি।' : 'Could not update the post.'));
+    } finally {
+      setIsSavingEdit(false);
     }
   };
 
@@ -351,16 +363,36 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
             <textarea
               rows={4}
               value={editDraft}
+              maxLength={POST_CONTENT_MAX}
+              disabled={isSavingEdit}
               onChange={(e) => setEditDraft(e.target.value)}
-              className="w-full rounded-xl border border-line bg-bg p-3 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-secondary/30"
+              aria-label={isBangla ? 'পোস্ট সম্পাদনা করুন' : 'Edit post'}
+              className="w-full rounded-xl border border-line bg-bg p-3 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-secondary/30 disabled:opacity-60"
             />
-            <div className="flex justify-end gap-2">
-              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-                {isBangla ? 'বাতিল' : 'Cancel'}
-              </Button>
-              <Button size="sm" variant="primary" onClick={handleSaveEdit}>
-                {isBangla ? 'আপডেট করুন' : 'Save Changes'}
-              </Button>
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={cn(
+                  'text-[11px] tabular-nums',
+                  editDraft.length >= POST_CONTENT_MAX ? 'text-danger font-semibold' : 'text-ink-muted'
+                )}
+                aria-live="polite"
+              >
+                {editDraft.length}/{POST_CONTENT_MAX}
+              </span>
+              <div className="flex justify-end gap-2">
+                <Button size="sm" variant="ghost" disabled={isSavingEdit} onClick={() => setEditing(false)}>
+                  {isBangla ? 'বাতিল' : 'Cancel'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  isLoading={isSavingEdit}
+                  disabled={!editDraft.trim() || editDraft.trim().length > POST_CONTENT_MAX}
+                  onClick={handleSaveEdit}
+                >
+                  {isBangla ? 'আপডেট করুন' : 'Save Changes'}
+                </Button>
+              </div>
             </div>
           </div>
         ) : (
