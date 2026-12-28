@@ -1,58 +1,93 @@
-import { BookOpenCheck, ShieldCheck, Users } from 'lucide-react';
+import { BookOpenCheck, MessageSquareHeart, ShieldCheck, Sparkles } from 'lucide-react';
 import { motion as Motion } from 'framer-motion';
-import { Card } from '@/components/common/Card';
-import { Badge } from '@/components/common/Badge';
 import { useTranslation } from '@/hooks/useTranslation';
 
+/**
+ * Premium split auth shell: a deep literary brand panel (desktop) beside a
+ * clean glass form card. On mobile it collapses to a single centered card
+ * with a compact brand header — no wasted space, no horizontal scroll.
+ */
 export function AuthShell({ title, subtitle, children, footer }) {
   const { isBangla } = useTranslation();
 
   const highlights = [
     {
       icon: BookOpenCheck,
-      textBn: 'বই পর্যালোচনা, পাঠতালিকা ও সাহিত্য আলোচনা',
-      textEn: 'Book reviews, reading lists, and deep literary threads',
+      bn: 'বই পর্যালোচনা, পাঠতালিকা ও সাহিত্য আলোচনা',
+      en: 'Book reviews, reading lists & literary threads',
     },
     {
-      icon: Users,
-      textBn: 'একই মানসিকতার পাঠক ও লেখকদের সাথে যুক্ত হোন',
-      textEn: 'Connect with thoughtful readers and writers',
+      icon: MessageSquareHeart,
+      bn: 'বন্ধুদের সঙ্গে নিরাপদ ব্যক্তিগত মেসেজিং',
+      en: 'Private messaging with your reading circle',
     },
     {
       icon: ShieldCheck,
-      textBn: 'Google ও Facebook লগইন নিরাপত্তা ও সম্পূর্ণ বিনামূল্যে সদস্যপদ',
-      textEn: 'Google & Facebook sign-in security & completely free membership',
+      bn: 'Google ও Facebook লগইন — পাসওয়ার্ড আমরা রাখি না',
+      en: 'Google & Facebook sign-in — we never store your password',
     },
   ];
 
   return (
-    <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-        {/* Left community panel */}
-        <div className="hidden lg:flex lg:col-span-5 flex-col gap-6 pr-4">
-          <Badge tone="accent" className="w-fit">
-            {isBangla ? 'পাঠশালা CBS • মুক্ত কমিউনিটি' : 'Pathshala CBS • Open Community'}
-          </Badge>
-          <h2 className="text-3xl font-bold leading-snug text-primary dark:text-white">
-            {isBangla
-              ? 'পাঠক ও চিন্তাবিদদের স্বাধীন ডিজিটাল আড্ডায় স্বাগতম'
-              : 'Welcome to our independent home for readers and thinkers'}
-          </h2>
-          <p className="text-sm text-ink-muted leading-relaxed">
-            {isBangla
-              ? 'আমরা কখনোই আপনার Google বা Facebook পাসওয়ার্ড সংগ্রহ বা সংরক্ষণ করি না। আপনার অ্যাকাউন্ট সবসময় নিরাপদ ও নিয়ন্ত্রণে থাকবে।'
-              : 'We never collect or store your Google or Facebook password. Your account identity stays protected and under your control.'}
-          </p>
-          <ul className="space-y-3.5 pt-2">
+    <section className="relative flex-1 flex items-center justify-center overflow-hidden px-4 py-8 sm:px-6 sm:py-12">
+      {/* Ambient background */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+        <div className="absolute -top-32 -left-32 h-96 w-96 rounded-full bg-secondary/20 blur-3xl dark:bg-secondary/25" />
+        <div className="absolute -bottom-40 -right-24 h-[28rem] w-[28rem] rounded-full bg-accent/20 blur-3xl dark:bg-accent/15" />
+        <div className="absolute top-1/3 left-1/2 h-72 w-72 -translate-x-1/2 rounded-full bg-primary/10 blur-3xl dark:bg-primary/30" />
+      </div>
+
+      <Motion.div
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: 'easeOut' }}
+        className="relative w-full max-w-5xl overflow-hidden rounded-[2rem] border border-line/80 bg-surface/90 shadow-2xl shadow-primary/10 backdrop-blur-xl dark:shadow-black/40 grid lg:grid-cols-[1.05fr_1fr]"
+      >
+        {/* Brand panel — desktop */}
+        <div className="relative hidden lg:flex flex-col justify-between overflow-hidden bg-gradient-to-br from-[#16294d] via-primary to-[#1d3a6e] p-10 text-white">
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+            <div className="absolute -top-20 -right-20 h-64 w-64 rounded-full bg-accent/25 blur-3xl" />
+            <div className="absolute bottom-0 left-0 h-56 w-56 rounded-full bg-secondary/40 blur-3xl" />
+            <span className="absolute -bottom-10 right-4 select-none text-[11rem] font-black leading-none text-white/5">
+              পা
+            </span>
+          </div>
+
+          <div className="relative">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3 py-1 text-xs font-semibold tracking-wide">
+              <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              {isBangla ? 'পাঠশালা CBS • মুক্ত কমিউনিটি' : 'Pathshala CBS • Open Community'}
+            </span>
+            <h2 className="mt-6 text-4xl font-extrabold leading-[1.15]">
+              {isBangla ? (
+                <>
+                  পাঠকদের নিজের
+                  <span className="block text-accent">ডিজিটাল আড্ডা</span>
+                </>
+              ) : (
+                <>
+                  A digital home
+                  <span className="block text-accent">for readers</span>
+                </>
+              )}
+            </h2>
+            <p className="mt-4 max-w-sm text-sm leading-relaxed text-blue-100/90">
+              {isBangla
+                ? 'বই, ভাবনা আর বন্ধুত্ব — একই ছাদের নিচে। লগইন করলেই আপনার ফিড, আলোচনা আর মেসেজ তৈরি।'
+                : 'Books, ideas and friendship under one roof. Sign in and your feed, discussions and messages are ready.'}
+            </p>
+          </div>
+
+          <ul className="relative mt-10 space-y-4">
             {highlights.map((item) => {
               const Icon = item.icon;
               return (
-                <li key={item.textEn} className="flex items-start gap-3">
-                  <span className="h-9 w-9 shrink-0 rounded-xl bg-primary/10 dark:bg-secondary/20 text-primary dark:text-accent flex items-center justify-center">
-                    <Icon className="h-4 w-4" aria-hidden="true" />
+                <li key={item.en} className="flex items-center gap-3.5">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/20 bg-white/10">
+                    <Icon className="h-5 w-5 text-accent" aria-hidden="true" />
                   </span>
-                  <span className="text-sm text-ink pt-1.5 leading-snug">
-                    {isBangla ? item.textBn : item.textEn}
+                  <span className="text-sm font-medium leading-snug text-blue-50">
+                    {isBangla ? item.bn : item.en}
                   </span>
                 </li>
               );
@@ -60,29 +95,37 @@ export function AuthShell({ title, subtitle, children, footer }) {
           </ul>
         </div>
 
-        {/* Right form card */}
-        <Motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
-          className="lg:col-span-7 w-full max-w-xl mx-auto"
-        >
-          <Card className="p-6 sm:p-8 space-y-6">
-            <div className="space-y-1.5 text-center sm:text-left">
-              <h1 className="text-2xl font-bold text-ink">{title}</h1>
-              {subtitle && <p className="text-sm text-ink-muted">{subtitle}</p>}
+        {/* Form side */}
+        <div className="p-6 sm:p-10">
+          {/* Compact brand header — mobile/tablet */}
+          <div className="mb-6 flex flex-col items-center text-center lg:hidden">
+            <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-primary to-secondary text-2xl font-black text-white shadow-lg shadow-primary/25">
+              পা
+            </span>
+            <p className="mt-3 text-sm font-bold tracking-wide text-ink">
+              {isBangla ? 'পাঠশালা CBS' : 'Pathshala CBS'}
+            </p>
+            <p className="text-xs text-ink-muted">
+              {isBangla ? 'পাঠকদের ডিজিটাল আড্ডা' : 'A digital home for readers'}
+            </p>
+          </div>
+
+          <div className="space-y-1.5 text-center lg:text-left">
+            <h1 className="text-2xl sm:text-[1.7rem] font-extrabold tracking-tight text-ink">
+              {title}
+            </h1>
+            {subtitle && <p className="text-sm leading-relaxed text-ink-muted">{subtitle}</p>}
+          </div>
+
+          <div className="mt-7">{children}</div>
+
+          {footer && (
+            <div className="mt-7 border-t border-line/80 pt-5 text-center text-sm text-ink-muted">
+              {footer}
             </div>
-
-            {children}
-
-            {footer && (
-              <div className="pt-4 border-t border-line text-center text-sm text-ink-muted">
-                {footer}
-              </div>
-            )}
-          </Card>
-        </Motion.div>
-      </div>
+          )}
+        </div>
+      </Motion.div>
     </section>
   );
 }

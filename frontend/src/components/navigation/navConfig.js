@@ -23,6 +23,7 @@ import {
   Users,
   Flag,
   MessageCircle,
+  BookOpenCheck,
 } from 'lucide-react';
 import { ROUTES } from '@/constants/routes';
 
@@ -90,6 +91,7 @@ export function getAdminNavGroups(t) {
         { to: ROUTES.ADMIN_MESSAGING, label: t.adminNav.messaging, icon: MessageSquare },
         { to: ROUTES.ADMIN_STORAGE, label: t.adminNav.storage, icon: HardDrive },
         { to: ROUTES.ADMIN_SETTINGS, label: t.adminNav.settings, icon: ShieldCheck },
+        { to: ROUTES.ADMIN_CONTENT, label: t.adminNav.content || 'Site Content', icon: BookOpenCheck },
       ],
     },
   ];

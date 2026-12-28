@@ -4,7 +4,6 @@ import { PublicLayout } from '@/layouts/PublicLayout';
 import { MemberLayout } from '@/layouts/MemberLayout';
 import { AdminLayout } from '@/layouts/AdminLayout';
 import { PageLoader } from '@/components/common/Skeleton';
-import { HomePage } from '@/pages/public/HomePage';
 import { NotFoundPage } from '@/pages/common/NotFoundPage';
 import { ROUTES } from '@/constants/routes';
 import { ADMIN_ROLES } from '@/constants';
@@ -45,9 +44,15 @@ function GuestOnly() {
   return <Outlet />;
 }
 
-const AboutPage = lazy(() =>
-  import('@/pages/public/AboutPage').then((m) => ({ default: m.AboutPage }))
-);
+/** Site entry: straight to login for guests, feed for members. */
+function EntryRedirect() {
+  const user = useAuthStore((s) => s.user);
+  const isCheckingAuth = useAuthStore((s) => s.isCheckingAuth);
+  if (isCheckingAuth) return <PageLoader />;
+  if (user) return <Navigate to={user.onboardingCompleted ? ROUTES.FEED : ROUTES.ONBOARDING} replace />;
+  return <Navigate to={ROUTES.LOGIN} replace />;
+}
+
 const GuidelinesPage = lazy(() =>
   import('@/pages/public/GuidelinesPage').then((m) => ({ default: m.GuidelinesPage }))
 );
@@ -162,6 +167,9 @@ const AdminRolesPage = lazy(() =>
 const AdminAuditLogsPage = lazy(() =>
   import('@/pages/admin/AdminAuditLogsPage').then((m) => ({ default: m.AdminAuditLogsPage }))
 );
+const AdminContentPage = lazy(() =>
+  import('@/pages/admin/AdminContentPage').then((m) => ({ default: m.AdminContentPage }))
+);
 const AdminSettingsPage = lazy(() =>
   import('@/pages/admin/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage }))
 );
@@ -173,8 +181,8 @@ export function AppRouter() {
         <Routes>
         {/* 1. Public & Auth Routes */}
         <Route element={<PublicLayout />}>
-          <Route path={ROUTES.HOME} element={<HomePage />} />
-          <Route path={ROUTES.ABOUT} element={<AboutPage />} />
+          <Route path={ROUTES.HOME} element={<EntryRedirect />} />
+          <Route path={ROUTES.ABOUT} element={<EntryRedirect />} />
           <Route path={ROUTES.GUIDELINES} element={<GuidelinesPage />} />
           <Route path={ROUTES.PRIVACY} element={<PrivacyPolicyPage />} />
           <Route path={ROUTES.TERMS} element={<TermsPage />} />
@@ -231,6 +239,7 @@ export function AppRouter() {
           <Route path={ROUTES.ADMIN_ROLES} element={<AdminRolesPage />} />
           <Route path={ROUTES.ADMIN_AUDIT_LOGS} element={<AdminAuditLogsPage />} />
           <Route path={ROUTES.ADMIN_SETTINGS} element={<AdminSettingsPage />} />
+          <Route path={ROUTES.ADMIN_CONTENT} element={<AdminContentPage />} />
         </Route>
         </Route>
 

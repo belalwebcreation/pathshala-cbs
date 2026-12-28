@@ -43,6 +43,7 @@ const MESSAGES = {
       auditLogs: 'অডিট লগ',
       analytics: 'অ্যানালিটিক্স',
       settings: 'কমিউনিটি সেটিংস',
+      content: 'সাইট কনটেন্ট',
     },
     actions: {
       searchPlaceholder: 'পোস্ট, বই বা সদস্য খুঁজুন...',
@@ -103,6 +104,7 @@ const MESSAGES = {
       auditLogs: 'Audit Logs',
       analytics: 'Analytics',
       settings: 'Community Settings',
+      content: 'Site Content',
     },
     actions: {
       searchPlaceholder: 'Search posts, books, or members...',
