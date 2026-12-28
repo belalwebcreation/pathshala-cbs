@@ -135,7 +135,10 @@ export const authService = {
     let isNewUser = false;
 
     if (!user) {
-      const existingByEmail = await userRepository.findByEmailForLogin(fbProfile.email);
+      // No email permission: skip email linking, create with placeholder below.
+      const existingByEmail = fbProfile.email
+        ? await userRepository.findByEmailForLogin(fbProfile.email)
+        : null;
       if (existingByEmail) {
         if (existingByEmail.facebookId && existingByEmail.facebookId !== fbProfile.facebookId) {
           throw ApiError.conflict('This email is already linked to another Facebook account');
@@ -146,12 +149,15 @@ export const authService = {
         }
         user = existingByEmail;
       } else {
-        const username = await generateUniqueUsername(fbProfile.email.split('@')[0]);
+        const email = fbProfile.email || `fb_${fbProfile.facebookId}@facebook.pathshala.local`;
+        const username = await generateUniqueUsername(
+          fbProfile.email ? fbProfile.email.split('@')[0] : fbProfile.fullName
+        );
         const created = await userRepository.createUser({
           fullName: fbProfile.fullName,
           username,
-          email: fbProfile.email,
-          emailVerified: fbProfile.emailVerified,
+          email,
+          emailVerified: fbProfile.email ? fbProfile.emailVerified : false,
           authProvider: 'facebook',
           facebookId: fbProfile.facebookId,
           avatarUrl: fbProfile.avatarUrl,

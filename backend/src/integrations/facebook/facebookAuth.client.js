@@ -55,19 +55,16 @@ export async function verifyFacebookAccessToken(accessToken, { fetchImpl = fetch
   if (String(me.id) !== String(data.user_id)) {
     throw ApiError.unauthorized('Facebook token does not match profile', 'INVALID_FACEBOOK_TOKEN');
   }
-  if (!me.email) {
-    throw ApiError.badRequest(
-      'Facebook account has no email permission. Allow email access, or sign in with Google/email instead.',
-      null,
-      'FACEBOOK_EMAIL_REQUIRED'
-    );
-  }
+  // Email permission is optional: many Facebook accounts have no email or
+  // the user declines the email scope. Login still works via facebookId;
+  // auth.service creates a placeholder email for brand-new accounts.
+  const email = me.email ? String(me.email).toLowerCase() : null;
   return {
     facebookId: String(me.id),
-    email: String(me.email).toLowerCase(),
+    email,
     // Graph API only returns a confirmed email for the account.
-    emailVerified: true,
-    fullName: (me.name || me.email.split('@')[0]).trim().slice(0, 80),
+    emailVerified: Boolean(email),
+    fullName: (me.name || email?.split('@')[0] || 'Pathshala Member').trim().slice(0, 80),
     avatarUrl: me.picture?.data?.url || '',
   };
 }

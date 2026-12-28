@@ -66,12 +66,16 @@ test('expired/invalid token rejected', async () => {
   );
 });
 
-test('missing email permission is honest 400', async () => {
+test('missing email permission still returns profile (email null, unverified)', async () => {
   const me = { id: '999', name: 'No Email' };
-  await assert.rejects(
-    verifyFacebookAccessToken('tok', { config, fetchImpl: mockFetch({ debug: goodDebug, me }) }),
-    (e) => e.statusCode === 400 && e.code === 'FACEBOOK_EMAIL_REQUIRED'
-  );
+  const p = await verifyFacebookAccessToken('tok', {
+    config,
+    fetchImpl: mockFetch({ debug: goodDebug, me }),
+  });
+  assert.equal(p.facebookId, '999');
+  assert.equal(p.email, null);
+  assert.equal(p.emailVerified, false);
+  assert.equal(p.fullName, 'No Email');
 });
 
 test('POST /auth/facebook without config returns 503', async () => {
