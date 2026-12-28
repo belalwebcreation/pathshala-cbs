@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { env } from '@/config/env';
 
 function applyThemeClass(theme) {
   if (typeof document === 'undefined') return;
@@ -20,8 +19,8 @@ function applyLanguageAttr(lang) {
 export const useUiStore = create(
   persist(
     (set, get) => ({
-      theme: 'light',
-      lang: env.defaultLang === 'en' ? 'en' : 'bn',
+      theme: 'light', // Light by default for new users; saved choice wins
+      lang: 'en',
       sidebarOpen: false,
 
       initUi: () => {
@@ -58,6 +57,12 @@ export const useUiStore = create(
     {
       name: 'pathshala-cbs-ui',
       partialize: (state) => ({ theme: state.theme, lang: state.lang }),
+      onRehydrateStorage: () => (state) => {
+        if (state) {
+          applyThemeClass(state.theme);
+          applyLanguageAttr(state.lang);
+        }
+      },
     }
   )
 );

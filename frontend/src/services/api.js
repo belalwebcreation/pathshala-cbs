@@ -317,7 +317,7 @@ export function normalizeMessage(message, currentUserId = '') {
 export function normalizeConversation(conversation, { currentUserId = '', participants = null } = {}) {
   if (!conversation) return null;
   const membership = conversation.membership || {};
-  const members = (participants || []).map((p) => {
+  const members = (participants || conversation.participants || []).map((p) => {
     const user = authorOf(p.userId);
     return {
       id: user.id,

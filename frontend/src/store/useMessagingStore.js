@@ -16,10 +16,16 @@ import { useAuthStore } from '@/store/useAuthStore';
  * Conversation list payloads carry no participant details, so private
  * conversation names are resolved from the conversation detail endpoint.
  */
+let loadConversationsInFlight = null;
 const FLAG_FIELDS = { isPinned: 'isPinned', isMuted: 'isMuted', isArchived: 'isArchived' };
 
 function mergeConversation(existing, incoming) {
   if (!existing) return incoming;
+  // Live presence wins over a stale list payload.
+  const onlineIds = useMessagingStore.getState?.().onlineUserIds || [];
+  if (incoming.participant && onlineIds.includes(String(incoming.participant.id))) {
+    incoming = { ...incoming, participant: { ...incoming.participant, online: true } };
+  }
   return {
     ...existing,
     ...incoming,
@@ -50,6 +56,8 @@ export const useMessagingStore = create((set, get) => ({
   setSocketConnected: (socketConnected) => set({ socketConnected }),
 
   loadConversations: async () => {
+    if (loadConversationsInFlight) return loadConversationsInFlight;
+    loadConversationsInFlight = (async () => {
     set({ isLoading: true, error: null });
     try {
       const { items } = await conversationsApi.list(
@@ -72,7 +80,11 @@ export const useMessagingStore = create((set, get) => ({
     } catch (error) {
       set({ isLoading: false, error });
       throw error;
+    } finally {
+      loadConversationsInFlight = null;
     }
+    })();
+    return loadConversationsInFlight;
   },
 
   loadConversationDetail: async (conversationId) => {
@@ -90,7 +102,7 @@ export const useMessagingStore = create((set, get) => ({
   loadMessages: async (conversationId) => {
     const { items } = await conversationsApi.listMessages(
       conversationId,
-      { page: 1, limit: 50 },
+      { page: 1, limit: 30 },
       get().currentUserId
     );
     set((state) => ({
@@ -353,6 +365,20 @@ export const useMessagingStore = create((set, get) => ({
   },
 
   /* ---- Socket event appliers (wired in AppProviders) ---- */
+  applyPresenceSnapshot: (onlineUserIds = []) => {
+    const ids = onlineUserIds.map(String);
+    set((state) => ({
+      onlineUserIds: ids,
+      conversations: state.conversations.map((c) => ({
+        ...c,
+        participant: c.participant
+          ? { ...c.participant, online: ids.includes(String(c.participant.id)) }
+          : c.participant,
+        members: (c.members || []).map((m) => ({ ...m, online: ids.includes(String(m.id)) })),
+      })),
+    }));
+  },
+
   applyPresence: ({ userId, online, lastSeen }) => {
     set((state) => ({
       onlineUserIds: online

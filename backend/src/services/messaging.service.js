@@ -7,7 +7,7 @@ import { MessageReaction } from '../models/MessageReaction.js';
 import { MessageReceipt } from '../models/MessageReceipt.js';
 import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
-import { emitToConversation, emitToUser } from '../sockets/index.js';
+import { emitToConversation, emitToUser, isUserOnline } from '../sockets/index.js';
 import { ApiError } from '../utils/ApiError.js';
 
 function buildDirectKey(userA, userB) {
@@ -190,6 +190,7 @@ export const messagingService = {
         fullName: u.fullName,
         username: u.username,
         avatarUrl: u.avatarUrl || '',
+        online: isUserOnline(u._id),
         lastSeenAt: u.lastSeenAt || null,
       })),
     };
@@ -243,7 +244,29 @@ export const messagingService = {
       return !otherId || mutualIds.has(otherId);
     });
 
-    return { items: visible.slice(skip, skip + limit), page, limit };
+    const pageItems = visible.slice(skip, skip + limit);
+    // Attach participants in ONE query (names + live presence) so the
+    // client never fires a detail request per private chat (N+1 = slow inbox).
+    const pageIds = pageItems.map((c) => c._id);
+    const participantRows = pageIds.length
+      ? await ConversationParticipant.find({ conversationId: { $in: pageIds }, leftAt: null })
+          .populate('userId', 'fullName username avatarUrl lastSeenAt')
+          .lean()
+      : [];
+    const byConv = new Map();
+    for (const row of participantRows) {
+      const key = String(row.conversationId);
+      if (!byConv.has(key)) byConv.set(key, []);
+      byConv.get(key).push({
+        ...row,
+        online: isUserOnline(row.userId?._id || row.userId),
+      });
+    }
+    return {
+      items: pageItems.map((c) => ({ ...c, participants: byConv.get(String(c._id)) || [] })),
+      page,
+      limit,
+    };
   },
 
   async getOrCreateDirect(userId, recipientId) {
@@ -282,7 +305,13 @@ export const messagingService = {
         .lean(),
     ]);
     if (!conversation) throw ApiError.notFound('Conversation not found');
-    return { conversation, participants };
+    return {
+      conversation,
+      participants: participants.map((row) => ({
+        ...row,
+        online: isUserOnline(row.userId?._id || row.userId),
+      })),
+    };
   },
 
   async listMessages(conversationId, userId, { page = 1, limit = 30 }) {

@@ -17,8 +17,10 @@ export function getSocket() {
       withCredentials: true,
       auth: (cb) => cb({ token: getAccessToken() || undefined }),
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 5,
-      reconnectionDelay: 2000,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      timeout: 10000,
     });
   }
   return socketInstance;

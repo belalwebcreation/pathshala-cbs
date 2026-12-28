@@ -16,7 +16,7 @@ export function ThemeToggle({ className }) {
       aria-label={isDark ? t.actions.lightMode : t.actions.darkMode}
       title={isDark ? t.actions.lightMode : t.actions.darkMode}
       className={cn(
-        'inline-flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer',
+        'inline-flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted active:scale-95 transition cursor-pointer',
         className
       )}
     >

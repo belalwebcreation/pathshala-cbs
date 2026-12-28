@@ -53,6 +53,16 @@ export function initSocketServer(httpServer) {
       io.emit('presence:update', { userId, online: true });
     }
     onlineUsers.get(userId).add(socket.id);
+    // Snapshot: a user who connected earlier never re-broadcasts, so a
+    // fresh client would otherwise see them offline with an old lastSeen.
+    socket.emit('presence:snapshot', { onlineUserIds: [...onlineUsers.keys()] });
+    socket.on('presence:ping', () => {
+      if (!onlineUsers.has(userId)) {
+        onlineUsers.set(userId, new Set());
+        io.emit('presence:update', { userId, online: true });
+      }
+      onlineUsers.get(userId).add(socket.id);
+    });
 
     // Verify conversation membership server-side before joining any room
     socket.on('conversation:join', async (conversationId, ack) => {
@@ -127,4 +137,8 @@ export function emitToUser(userId, event, payload) {
 
 export function isUserOnline(userId) {
   return onlineUsers.has(String(userId));
+}
+
+export function getOnlineUserIds() {
+  return [...onlineUsers.keys()];
 }

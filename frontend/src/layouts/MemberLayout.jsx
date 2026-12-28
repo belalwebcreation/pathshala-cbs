@@ -58,7 +58,7 @@ export function MemberLayout() {
             >
               <Menu className="h-4 w-4" />
             </button>
-            <BrandLogo to={ROUTES.FEED} compact={false} className="shrink-0" />
+            <BrandLogo to={ROUTES.FEED} compact={false} className="shrink-0 [&>span:last-child]:hidden min-[480px]:[&>span:last-child]:flex" />
           </div>
 
           <div className="hidden md:flex flex-1 max-w-md mx-4">
@@ -103,7 +103,7 @@ export function MemberLayout() {
               onClick={() => logout().catch(() => {})}
               aria-label={isBangla ? 'লগআউট' : 'Sign Out'}
               title={isBangla ? 'লগআউট' : 'Sign Out'}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer"
+              className="hidden min-[480px]:inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
             </button>

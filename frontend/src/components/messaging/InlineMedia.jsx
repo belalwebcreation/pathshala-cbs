@@ -99,20 +99,36 @@ export function InlineVoicePlayer({ attachment, isMine, isBangla, compact = fals
   );
 }
 
+function useNearViewport() {
+  const ref = useRef(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (!ref.current || near) return undefined;
+    const ob = new IntersectionObserver(
+      (entries) => entries.some((e) => e.isIntersecting) && setNear(true),
+      { rootMargin: '300px' }
+    );
+    ob.observe(ref.current);
+    return () => ob.disconnect();
+  }, [near]);
+  return [ref, near];
+}
+
 export function InlineImage({ attachment, isBangla }) {
   const [src, setSrc] = useState(attachment?.previewUrl || '');
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState(false);
+  const [wrapRef, near] = useNearViewport();
   useEffect(() => {
-    if (src || !attachment?.storageFileId) return;
+    if (src || !near || !attachment?.storageFileId) return;
     let alive = true;
     fetchDriveBlobUrl(attachment.storageFileId)
       .then((url) => alive && setSrc(url))
       .catch(() => alive && setFailed(true));
     return () => { alive = false; };
-  }, [attachment?.storageFileId, src]);
+  }, [attachment?.storageFileId, src, near]);
   if (failed) return <p className="text-xs opacity-80">{isBangla ? 'ছবিটি লোড হয়নি।' : 'Image failed to load.'}</p>;
-  if (!src) return <div className="flex h-32 w-48 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin opacity-60" /></div>;
+  if (!src) return <div ref={wrapRef} className="flex h-32 w-48 items-center justify-center"><Loader2 className="h-5 w-5 animate-spin opacity-60" /></div>;
   return (
     <>
       <button type="button" onClick={() => setZoom(true)} className="cursor-zoom-in">
@@ -132,10 +148,11 @@ export function InlineVideo({ attachment, isBangla }) {
   const [poster, setPoster] = useState('');
   const [duration, setDuration] = useState(attachment?.durationSeconds || 0);
   const [loading, setLoading] = useState(false);
+  const [wrapRef, near] = useNearViewport();
   // Poster comes from Google Drive's own thumbnail (browser -> Google
   // directly); only the tiny access JSON passes our server.
   useEffect(() => {
-    if (!attachment?.storageFileId) return undefined;
+    if (!near || !attachment?.storageFileId) return undefined;
     let alive = true;
     let retry;
     const loadPoster = (attempt) => {
@@ -150,7 +167,7 @@ export function InlineVideo({ attachment, isBangla }) {
     };
     loadPoster(0);
     return () => { alive = false; clearTimeout(retry); };
-  }, [attachment?.storageFileId]);
+  }, [attachment?.storageFileId, near]);
   const load = async () => {
     try { setLoading(true); setSrc(await fetchDriveBlobUrl(attachment.storageFileId)); }
     catch (e) { toast.error(e?.message || (isBangla ? 'ভিডিওটি চালানো যায়নি।' : 'Could not play video.')); }
@@ -158,7 +175,7 @@ export function InlineVideo({ attachment, isBangla }) {
   };
   if (src) return <video src={src} poster={poster || undefined} controls autoPlay playsInline className="max-h-72 w-full rounded-2xl bg-black" />;
   return (
-    <button type="button" onClick={load} disabled={loading} aria-label={isBangla ? 'ভিডিও চালান' : 'Play video'}
+    <button ref={wrapRef} type="button" onClick={load} disabled={loading} aria-label={isBangla ? 'ভিডিও চালান' : 'Play video'}
       className="relative block h-40 w-60 max-w-full overflow-hidden rounded-2xl bg-gradient-to-br from-slate-700 to-slate-900 text-white cursor-pointer">
       {poster && <img src={poster} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />}
       <span className="absolute inset-0 flex items-center justify-center bg-black/25">

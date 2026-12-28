@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Check,
   CheckCheck,
@@ -30,7 +30,7 @@ function StatusIcon({ status }) {
   return null;
 }
 
-export function MessageBubble({
+export const MessageBubble = memo(function MessageBubble({
   message,
   isMine,
   showSenderName,
@@ -228,4 +228,4 @@ export function MessageBubble({
      </div>
     </div>
   );
-}
+});

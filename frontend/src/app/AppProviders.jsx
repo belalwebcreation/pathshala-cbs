@@ -54,16 +54,20 @@ function SessionBootstrap() {
     const onDisconnect = () => messaging().setSocketConnected(false);
     const onConnectError = () => messaging().setSocketConnected(false);
     const onPresence = (payload) => messaging().applyPresence(payload);
+    const onPresenceSnapshot = (payload) =>
+      messaging().applyPresenceSnapshot(payload?.onlineUserIds || []);
+    const heartbeat = setInterval(() => {
+      if (socket.connected) socket.emit('presence:ping');
+    }, 25000);
     const onTyping = (payload) => messaging().applyTyping(payload);
     const onMessageNew = ({ conversationId, message }) => {
       const normalized = normalizeMessage(
         { ...message, conversationId: message.conversationId || conversationId },
         userId
       );
+      // Store already applied it — invalidating here refetched the whole
+      // inbox + message list on every message (main chat-slowness cause).
       messaging().applyIncomingMessage(normalized);
-      queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
-      queryClient.invalidateQueries({ queryKey: queryKeys.messages(conversationId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
     };
     const onMessageUpdated = ({ message }) =>
       messaging().applyMessageUpdated(normalizeMessage(message, userId));
@@ -96,6 +100,7 @@ function SessionBootstrap() {
     socket.on('disconnect', onDisconnect);
     socket.on('connect_error', onConnectError);
     socket.on('presence:update', onPresence);
+    socket.on('presence:snapshot', onPresenceSnapshot);
     socket.on('typing:update', onTyping);
     socket.on('message:new', onMessageNew);
     socket.on('message:updated', onMessageUpdated);
@@ -125,10 +130,12 @@ function SessionBootstrap() {
 
     return () => {
       clearInterval(poll);
+      clearInterval(heartbeat);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
       socket.off('presence:update', onPresence);
+      socket.off('presence:snapshot', onPresenceSnapshot);
       socket.off('typing:update', onTyping);
       socket.off('message:new', onMessageNew);
       socket.off('message:updated', onMessageUpdated);

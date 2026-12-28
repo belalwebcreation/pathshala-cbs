@@ -14,6 +14,7 @@ import {
   usersApi,
 } from '@/services/api';
 import { useAuthStore } from '@/store/useAuthStore';
+import { isSocketConnected } from '@/services/socketClient';
 
 /**
  * TanStack Query hooks over src/services/api.js.
@@ -115,7 +116,7 @@ export function useConversationsQuery(options = {}) {
     queryKey: queryKeys.conversations,
     queryFn: () => conversationsApi.list({ page: 1, limit: 50 }, userId),
     // Polling fallback when the socket is offline.
-    refetchInterval: options.refetchInterval ?? 30000,
+    refetchInterval: options.refetchInterval ?? (() => (isSocketConnected() ? false : 30000)),
     ...options,
   });
 }
@@ -125,9 +126,9 @@ export function useMessagesQuery(conversationId, options = {}) {
   return useQuery({
     queryKey: queryKeys.messages(conversationId),
     queryFn: () =>
-      conversationsApi.listMessages(conversationId, { page: 1, limit: 50 }, userId),
+      conversationsApi.listMessages(conversationId, { page: 1, limit: 30 }, userId),
     enabled: Boolean(conversationId),
-    refetchInterval: options.refetchInterval ?? 30000,
+    refetchInterval: options.refetchInterval ?? (() => (isSocketConnected() ? false : 30000)),
     ...options,
   });
 }
