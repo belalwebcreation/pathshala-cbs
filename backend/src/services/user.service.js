@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { Follow } from '../models/Follow.js';
 import { User } from '../models/User.js';
 import { refreshPresenceForUser } from '../sockets/index.js';
-import { createNotification } from './notification.service.js';
+import { createNotification, deleteFollowNotificationsBetween } from './notification.service.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -59,6 +59,7 @@ async function followFlagsFor(viewerId, memberIds) {
  */
 async function celebrateMutualFollow(actorId, targetId) {
   try {
+    await deleteFollowNotificationsBetween(actorId,targetId,{types:['follow']});
     const conversation = await messagingService.ensureDirectConversation(actorId, targetId);
     const conversationId = String(conversation._id);
     await messagingService.postSystemMessage(
@@ -212,6 +213,7 @@ export const userService = {
       import('./storage.service.js')
         .then((m) => m.storageService?.revokeLinkAccessBetweenUsers?.(followerId, targetId))
         .catch(() => {});
+      await deleteFollowNotificationsBetween(followerId,targetId,{types:['follow','follow_back']});
       return { following: false, mutual: false };
     }
 
@@ -245,7 +247,7 @@ export const userService = {
         title: 'নতুন ফলোয়ার / New follower',
         body: 'আপনাকে ফলো করেছেন — follow back করলেই Messenger-এ চ্যাট করতে পারবেন। / started following you — follow back to chat on Messenger.',
         link: actor?.username ? `/members/${actor.username}` : '',
-        groupKey: 'follow',
+        groupKey: `follow:${followerId}`,
       });
     } catch (err) {
       logger.error('Follow notification failed', err);

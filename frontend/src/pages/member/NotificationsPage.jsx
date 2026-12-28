@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   Bell,
   BellOff,
@@ -20,6 +20,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { NotificationItem } from '@/components/notifications/NotificationItem';
 import { NotificationPreferences } from '@/components/notifications/NotificationPreferences';
+import { FollowNotificationAction } from '@/components/notifications/FollowNotificationAction';
 import { useMemberStore } from '@/store/useMemberStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { cn } from '@/utils/cn';
@@ -47,14 +48,11 @@ export function NotificationsPage() {
   const markAllRead = useMemberStore((s) => s.markAllNotificationsRead);
   const deleteNotification = useMemberStore((s) => s.deleteNotification);
   const clearReadNotifications = useMemberStore((s) => s.clearReadNotifications);
-  const toggleFollowById = useMemberStore((s) => s.toggleFollowById);
-  const navigate = useNavigate();
 
   const [filter, setFilter] = useState(() => meta.filter || 'all');
   const [showPrefs, setShowPrefs] = useState(false);
   const [prefsLoading, setPrefsLoading] = useState(true);
   const [prefsError, setPrefsError] = useState(null);
-  const [followedBackIds, setFollowedBackIds] = useState(() => new Set());
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -170,60 +168,7 @@ export function NotificationsPage() {
     tabRefs.current.get(next.key)?.focus();
   };
 
-  const followActions = (group) => {
-    const item = group.latest;
-    if (item.type === 'follow_back' && item.link) {
-      return (
-        <div className="mt-3 pl-[54px]">
-          <Link to={item.link} onClick={() => handleOpen(group)} className="inline-flex">
-            <Button size="sm" variant="primary">
-              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isBangla ? 'চ্যাট করুন' : 'Chat'}</span>
-            </Button>
-          </Link>
-        </div>
-      );
-    }
-    if (item.type === 'follow' && item.actorId && !followedBackIds.has(item.id)) {
-      return (
-        <div className="mt-3 pl-[54px]">
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={async () => {
-              try {
-                const result = await toggleFollowById(item.actorId, item.actorUsername);
-                setFollowedBackIds((prev) => new Set(prev).add(item.id));
-                handleOpen(group);
-                if (result?.mutual) {
-                  toast.success(
-                    isBangla
-                      ? `🎉 ${item.actorName} এখন আপনার বন্ধু! Messenger-এ চ্যাট খুলে গেছে।`
-                      : `🎉 You and ${item.actorName} are now friends! Messenger chat is open.`,
-                    result.conversationId
-                      ? {
-                          action: {
-                            label: isBangla ? 'চ্যাট করুন' : 'Chat',
-                            onClick: () =>
-                              navigate(`${ROUTES.MESSAGES}?conversation=${result.conversationId}`),
-                          },
-                        }
-                      : undefined
-                  );
-                }
-              } catch (err) {
-                errorToast(err);
-              }
-            }}
-          >
-            <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isBangla ? 'ফলো ব্যাক করুন' : 'Follow Back'}</span>
-          </Button>
-        </div>
-      );
-    }
-    return null;
-  };
+  const followActions = (group) => <FollowNotificationAction item={group.latest} isBangla={isBangla} onOpen={() => handleOpen(group)} />;
 
   const isInitialLoading = meta.isLoading && notifications.length === 0;
   const showError = meta.error && notifications.length === 0 && !meta.isLoading;

@@ -362,6 +362,7 @@ export function normalizeNotification(notification) {
     updatedAt: notification.updatedAt || null,
     readAt: notification.readAt || null,
     isRead: Boolean(notification.isRead ?? notification.read),
+    followState: notification.followState || null,
   };
 }
 

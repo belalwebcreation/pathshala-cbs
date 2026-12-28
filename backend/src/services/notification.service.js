@@ -4,6 +4,7 @@ import { Notification, NOTIFICATION_TYPES } from '../models/Notification.js';
 import { NotificationPreference } from '../models/NotificationPreference.js';
 import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
+import { Follow } from '../models/Follow.js';
 import { emitToUser } from '../sockets/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
@@ -224,6 +225,14 @@ export async function createNotification({
     if (dedupeKey) {
       const existing = await Notification.exists({ dedupeKey });
       if (existing) return null;
+      const windowMs = dedupeWindowMs ?? DEFAULT_DEDUPE_WINDOWS[type] ?? null;
+      if (windowMs && safeLink && !idempotencyKey) {
+        const recent = await Notification.exists({
+          recipientId, actorId, type, link: safeLink,
+          lastEventAt: { $gte: new Date(nowDate.getTime() - windowMs) },
+        });
+        if (recent) return null;
+      }
     } else if (dedupeWindowMs && safeLink) {
       const existing = await Notification.exists({
         recipientId, actorId, type, link: safeLink,
@@ -548,6 +557,24 @@ export async function notifyAnnouncement({ announcement, actorId }) {
   }
 }
 
+export async function deleteFollowNotificationsBetween(a,b,{types=['follow']}={}){
+  try{
+    const rows=await Notification.find({type:{$in:types},$or:[{recipientId:a,actorId:b},{recipientId:b,actorId:a}]}).select('_id recipientId isRead').lean();
+    if(!rows.length)return 0;
+    await Notification.deleteMany({_id:{$in:rows.map(r=>r._id)}});
+    for(const r of rows) emitToUser(r.recipientId,'notification:deleted',{notificationId:String(r._id),id:String(r._id)});
+    return rows.length;
+  }catch{return 0}
+}
+async function enrichFollowState(userId,items){
+  const actorIds=[...new Set(items.filter(n=>['follow','follow_back'].includes(n.type)).map(n=>String(n.actorId?._id||n.actorId)).filter(Boolean))];
+  if(!actorIds.length)return items;
+  const rows=await Follow.find({$or:[{followerId:userId,followingId:{$in:actorIds}},{followerId:{$in:actorIds},followingId:userId}]}).select('followerId followingId').lean();
+  const map=new Map(actorIds.map(id=>[id,{isFollowing:false,followsMe:false,isMutual:false}]));
+  for(const r of rows){const f=map.get(String(r.followerId)===String(userId)?String(r.followingId):String(r.followerId));if(f){if(String(r.followerId)===String(userId))f.isFollowing=true;else f.followsMe=true;}}
+  for(const f of map.values())f.isMutual=f.isFollowing&&f.followsMe;
+  return items.map(n=>['follow','follow_back'].includes(n.type)?{...n,followState:map.get(String(n.actorId?._id||n.actorId))||{isFollowing:false,followsMe:false,isMutual:false}}:n);
+}
 // --- Read-side operations (routes delegate here; socket sync included) ---
 
 export async function listNotifications(userId, { cursor = null, page = null, limit = 20, unreadOnly = false, type = null } = {}) {
@@ -584,7 +611,17 @@ export async function listNotifications(userId, { cursor = null, page = null, li
     Notification.countDocuments(filter),
     Notification.countDocuments({ recipientId: userId, isRead: false }),
   ]);
-  const items = fetched.slice(0, safeLimit);
+  // Collapse legacy duplicate follow/follow_back rows (same actor+type)
+  // and delete the extras so counts heal themselves.
+  const seenFollow = new Set(); const dupeIds = [];
+  const deduped = fetched.filter((n) => {
+    if (!['follow','follow_back'].includes(n.type)) return true;
+    const k = `${n.type}:${String(n.actorId?._id||n.actorId)}`;
+    if (seenFollow.has(k)) { dupeIds.push(n._id); return false; }
+    seenFollow.add(k); return true;
+  });
+  if (dupeIds.length) Notification.deleteMany({ _id: { $in: dupeIds }, recipientId: userId }).catch(() => {});
+  const items = await enrichFollowState(userId, deduped.slice(0, safeLimit));
   const hasMore = fetched.length > safeLimit;
   const last = items[items.length - 1];
   return {

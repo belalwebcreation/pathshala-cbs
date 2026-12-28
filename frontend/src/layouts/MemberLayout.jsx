@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell,
   Menu,
   Search,
   ShieldCheck,
@@ -10,6 +9,7 @@ import {
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { UserMenu } from '@/components/navigation/UserMenu';
 import { MessengerPanel } from '@/components/messaging/MessengerPanel';
+import { NotificationPanel } from '@/components/notifications/NotificationPanel';
 import { Badge } from '@/components/common/Badge';
 import {
   getMemberNavItems,
@@ -17,7 +17,6 @@ import {
 } from '@/components/navigation/navConfig';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAuthStore } from '@/store/useAuthStore';
-import { useMemberStore } from '@/store/useMemberStore';
 import { DISCUSSION_CATEGORIES } from '@/constants';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
@@ -43,7 +42,6 @@ export function MemberLayout() {
     navigate(q ? `${ROUTES.EXPLORE}?q=${encodeURIComponent(q)}` : ROUTES.EXPLORE);
   };
   const user = useAuthStore((s) => s.user);
-  const unreadNotifications = useMemberStore((s) => s.unreadNotificationCount);
   // Announcements have their own slice: the sidebar used to filter
   // whatever list (feed tab/profile/discussions) happened to be in
   // the shared posts array, and loading them would clobber it.
@@ -108,25 +106,7 @@ export function MemberLayout() {
             >
               <Search className="h-4 w-4" />
             </Link>
-            <Link
-              to={ROUTES.NOTIFICATIONS}
-              aria-label={
-                unreadNotifications > 0
-                  ? `${t.nav.notifications} (${unreadNotifications} ${isBangla ? 'অপঠিত' : 'unread'})`
-                  : t.nav.notifications
-              }
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
-            >
-              <Bell className="h-4 w-4" aria-hidden="true" />
-              {unreadNotifications > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-bold inline-flex items-center justify-center leading-none"
-                >
-                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
-                </span>
-              )}
-            </Link>
+            <NotificationPanel />
             <MessengerPanel />
             <UserMenu />
           </div>
