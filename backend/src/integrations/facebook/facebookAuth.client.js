@@ -71,3 +71,61 @@ export async function verifyFacebookAccessToken(accessToken, { fetchImpl = fetch
     avatarUrl: me.picture?.data?.url || '',
   };
 }
+
+/**
+ * OAuth dialog (redirect) flow: exchange the authorization `code` Facebook
+ * sent to /auth/facebook/callback for a user access token, server-side with
+ * the app secret (the secret never reaches the browser), then run the same
+ * debug_token + /me verification as the token endpoint.
+ * redirectUri must be exactly the one used in the dialog URL, on one of the
+ * configured client origins, ending in /auth/facebook/callback — anything
+ * else is rejected before calling Facebook.
+ */
+export function assertFacebookRedirectUri(redirectUri, config = env) {
+  let url;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    throw ApiError.badRequest('Invalid Facebook redirect URI', null, 'INVALID_FACEBOOK_REDIRECT');
+  }
+  const origins =
+    config.clientOrigins ||
+    String(config.CLIENT_URLS || '')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean);
+  if (
+    url.pathname !== '/auth/facebook/callback' ||
+    url.search ||
+    url.hash ||
+    (origins.length > 0 && !origins.includes(url.origin))
+  ) {
+    throw ApiError.badRequest('Invalid Facebook redirect URI', null, 'INVALID_FACEBOOK_REDIRECT');
+  }
+  return url.toString();
+}
+
+export async function exchangeFacebookCode(code, redirectUri, { fetchImpl = fetch, config = env } = {}) {
+  if (!isFacebookAuthConfigured(config)) {
+    throw ApiError.serviceUnavailable(
+      'Facebook login is not configured on the server (missing FACEBOOK_APP_ID/FACEBOOK_APP_SECRET)',
+      'FACEBOOK_AUTH_NOT_CONFIGURED'
+    );
+  }
+  const safeRedirectUri = assertFacebookRedirectUri(redirectUri, config);
+  const params = new URLSearchParams({
+    client_id: String(config.FACEBOOK_APP_ID),
+    redirect_uri: safeRedirectUri,
+    client_secret: String(config.FACEBOOK_APP_SECRET),
+    code: String(code),
+  });
+  let body;
+  try {
+    const res = await fetchImpl(`${GRAPH_BASE}/oauth/access_token?${params.toString()}`);
+    body = await res.json().catch(() => null);
+    if (!res.ok || !body?.access_token) throw new Error('code exchange failed');
+  } catch {
+    throw ApiError.unauthorized('Invalid or expired Facebook login code', 'INVALID_FACEBOOK_CODE');
+  }
+  return verifyFacebookAccessToken(body.access_token, { fetchImpl, config });
+}

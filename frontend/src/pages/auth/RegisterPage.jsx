@@ -20,7 +20,6 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const registerAccount = useAuthStore((s) => s.register);
   const googleLogin = useAuthStore((s) => s.googleLogin);
-  const facebookLogin = useAuthStore((s) => s.facebookLogin);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -55,18 +54,6 @@ export function RegisterPage() {
     }
   };
 
-  const handleFacebookToken = async (accessToken) => {
-    setIsSubmitting(true);
-    try {
-      const { user, isNewUser } = await facebookLogin(accessToken);
-      toast.success(isBangla ? 'স্বাগতম!' : 'Welcome!');
-      navigate(isNewUser || !user.onboardingCompleted ? ROUTES.ONBOARDING : ROUTES.FEED, { replace: true });
-    } catch (error) {
-      toast.error(error?.message || (isBangla ? 'Facebook লগইন ব্যর্থ হয়েছে।' : 'Facebook sign-in failed.'));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   const onSubmit = async (values) => {
     setIsSubmitting(true);
@@ -122,7 +109,6 @@ export function RegisterPage() {
           />
           <FacebookSignInButton
             label={isBangla ? 'Facebook দিয়ে নিবন্ধন করুন' : 'Continue with Facebook'}
-            onAccessToken={handleFacebookToken}
             onError={(e) => toast.error(e?.message || (isBangla ? 'Facebook লগইন ব্যর্থ হয়েছে।' : 'Facebook sign-in failed.'))}
             isLoading={isSubmitting}
           />

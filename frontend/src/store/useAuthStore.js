@@ -101,6 +101,12 @@ export const useAuthStore = create((set, get) => ({
     return { user, isNewUser };
   },
 
+  facebookCodeLogin: async (code, redirectUri) => {
+    const { isNewUser } = await authApi.facebookCode(code, redirectUri);
+    const user = await get().verifyAndSetUser();
+    return { user, isNewUser };
+  },
+
   /** Single-flight refresh used by the axios 401 interceptor. */
   refreshSession: async () => {
     if (!refreshPromise) {

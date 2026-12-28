@@ -29,6 +29,16 @@ export const authController = {
     res.status(isNewUser ? 201 : 200).json({ user, isNewUser, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
   }),
 
+  facebookCodeLogin: asyncHandler(async (req, res) => {
+    const { user, isNewUser, tokens } = await authService.loginWithFacebookCode({
+      code: req.body.code,
+      redirectUri: req.body.redirectUri,
+      ...getSessionMeta(req),
+    });
+    setAuthCookies(res, tokens);
+    res.status(isNewUser ? 201 : 200).json({ user, isNewUser, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
+  }),
+
   register: asyncHandler(async (req, res) => {
     const { user, tokens } = await authService.registerWithPassword({
       fullName: req.body.fullName,

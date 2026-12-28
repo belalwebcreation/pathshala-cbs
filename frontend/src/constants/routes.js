@@ -10,6 +10,7 @@ export const ROUTES = {
   LOGIN: '/login',
   REGISTER: '/register',
   ONBOARDING: '/onboarding',
+  FACEBOOK_CALLBACK: '/auth/facebook/callback',
 
   // Member
   FEED: '/feed',

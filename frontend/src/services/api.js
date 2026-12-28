@@ -562,6 +562,12 @@ export const authApi = {
     setAuthTokens(data);
     return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
   },
+  // OAuth dialog redirect flow: backend exchanges the code with the app secret.
+  async facebookCode(code, redirectUri) {
+    const data = await post('/auth/facebook/code', { code, redirectUri });
+    setAuthTokens(data);
+    return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
+  },
   async refresh() {
     const data = await post('/auth/refresh', { refreshToken: getRefreshToken() || undefined });
     setAuthTokens(data);

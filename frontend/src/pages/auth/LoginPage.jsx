@@ -21,7 +21,6 @@ export function LoginPage() {
   const location = useLocation();
   const login = useAuthStore((s) => s.login);
   const googleLogin = useAuthStore((s) => s.googleLogin);
-  const facebookLogin = useAuthStore((s) => s.facebookLogin);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [mode, setMode] = useState('login'); // 'login' | 'forgot'
@@ -57,18 +56,6 @@ export function LoginPage() {
     }
   };
 
-  const handleFacebookToken = async (accessToken) => {
-    setIsSubmitting(true);
-    try {
-      const { user, isNewUser } = await facebookLogin(accessToken);
-      toast.success(isBangla ? 'স্বাগতম!' : 'Welcome!');
-      goAfterAuth(user, isNewUser);
-    } catch (error) {
-      toast.error(error?.message || (isBangla ? 'Facebook লগইন ব্যর্থ হয়েছে।' : 'Facebook sign-in failed.'));
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   const onLoginSubmit = async (values) => {
     setIsSubmitting(true);
@@ -153,7 +140,7 @@ export function LoginPage() {
             />
             <FacebookSignInButton
               label={isBangla ? 'Facebook দিয়ে এগিয়ে যান' : 'Continue with Facebook'}
-              onAccessToken={handleFacebookToken}
+              returnTo={location.state?.from || ''}
               onError={(e) => toast.error(e?.message || (isBangla ? 'Facebook লগইন ব্যর্থ হয়েছে।' : 'Facebook sign-in failed.'))}
               isLoading={isSubmitting}
             />

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { MEMBER_STATUS, ROLES } from '../constants/index.js';
-import { verifyFacebookAccessToken } from '../integrations/facebook/facebookAuth.client.js';
+import { exchangeFacebookCode, verifyFacebookAccessToken } from '../integrations/facebook/facebookAuth.client.js';
 import { verifyGoogleIdToken } from '../integrations/google/googleAuth.client.js';
 import { sessionRepository } from '../repositories/session.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
@@ -120,6 +120,16 @@ export const authService = {
 
   async loginWithFacebook({ accessToken, userAgent, ipAddress }) {
     const fbProfile = await verifyFacebookAccessToken(accessToken);
+    return this.loginWithFacebookProfile(fbProfile, { userAgent, ipAddress });
+  },
+
+  /** OAuth dialog redirect flow: code -> token (app secret, server-side) -> profile. */
+  async loginWithFacebookCode({ code, redirectUri, userAgent, ipAddress }) {
+    const fbProfile = await exchangeFacebookCode(code, redirectUri);
+    return this.loginWithFacebookProfile(fbProfile, { userAgent, ipAddress });
+  },
+
+  async loginWithFacebookProfile(fbProfile, { userAgent, ipAddress }) {
 
     let user = await userRepository.findByFacebookId(fbProfile.facebookId);
     let isNewUser = false;

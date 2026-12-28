@@ -3,39 +3,16 @@ import { Loader2 } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { env } from '@/config/env';
 import { useTranslation } from '@/hooks/useTranslation';
-
-let fbSdkPromise = null;
-
-function loadFbSdk(appId) {
-  if (window.FB) return Promise.resolve();
-  if (!fbSdkPromise) {
-    fbSdkPromise = new Promise((resolve, reject) => {
-      window.fbAsyncInit = () => {
-        window.FB.init({ appId, cookie: false, xfbml: false, version: 'v21.0' });
-        resolve();
-      };
-      const script = document.createElement('script');
-      script.src = 'https://connect.facebook.net/en_US/sdk.js';
-      script.async = true;
-      script.defer = true;
-      script.crossOrigin = 'anonymous';
-      script.onerror = () => {
-        fbSdkPromise = null;
-        reject(new Error('Facebook SDK failed to load'));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return fbSdkPromise;
-}
+import { startFacebookLogin } from './facebookOAuth';
 
 /**
- * Facebook Login via the official JS SDK. FB.login returns a user access
- * token which onAccessToken POSTs to /api/v1/auth/facebook; the backend
- * verifies it with Graph API debug_token + /me before issuing a session.
+ * Facebook Login via the OAuth dialog redirect flow: clicking sends the
+ * page to facebook.com/v21.0/dialog/oauth, which redirects back to
+ * /auth/facebook/callback with a code the backend exchanges server-side.
+ * (The old JS SDK popup could drop users on facebook.com/home.php.)
  * Without VITE_FACEBOOK_APP_ID the button is disabled with an honest note.
  */
-export function FacebookSignInButton({ label, onAccessToken, onError, isLoading = false, disabled = false, className }) {
+export function FacebookSignInButton({ label, returnTo = '', onError, isLoading = false, disabled = false, className }) {
   const { isBangla } = useTranslation();
   const [busy, setBusy] = useState(false);
   const appId = env.facebookAppId;
@@ -61,29 +38,13 @@ export function FacebookSignInButton({ label, onAccessToken, onError, isLoading 
     );
   }
 
-  const handleClick = async () => {
+  const handleClick = () => {
     setBusy(true);
     try {
-      await loadFbSdk(appId);
-      const response = await new Promise((resolve) => {
-        window.FB.login(resolve, { scope: 'public_profile,email' });
-      });
-      const token = response?.authResponse?.accessToken;
-      if (!token) {
-        onError?.(
-          new Error(
-            isBangla
-              ? 'Facebook লগইন বাতিল হয়েছে বা অনুমতি পাওয়া যায়নি।'
-              : 'Facebook sign-in was cancelled or not authorized.'
-          )
-        );
-        return;
-      }
-      await onAccessToken?.(token);
+      startFacebookLogin({ returnTo });
     } catch (error) {
-      onError?.(error);
-    } finally {
       setBusy(false);
+      onError?.(error);
     }
   };
 
