@@ -98,6 +98,166 @@ async function getValidDriveAccessToken(userId) {
 }
 
 
+/**
+ * Revoke the anyone-with-link reader grant on ONE StorageFile, using the
+ * owner's Drive token server-side only (the owner token is never returned
+ * to any client, and media bytes never proxy through this server).
+ * No-op when the file was never link-shared. Legacy files granted before
+ * linkPermissionId was persisted (linkAccessGrantedAt set, id missing)
+ * are revoked by discovering the anyone permission on Drive.
+ * Clears linkPermissionId/linkAccessGrantedAt and persists that clearing,
+ * so a later authorized access can re-grant cleanly. Throws on Drive/DB
+ * failure; bulk/delete callers below treat it as best-effort per file.
+ */
+export async function revokeLinkAccess(file, { accessToken = null } = {}) {
+  if (!file || (!file.linkPermissionId && !file.linkAccessGrantedAt)) {
+    return { revoked: false, reason: 'no_link_access' };
+  }
+  const token = accessToken || (await getValidDriveAccessToken(file.ownerId)).accessToken;
+  const drive = getStorageProvider(file.provider || 'google_drive');
+  const permissionId = file.linkPermissionId || null;
+  const result = typeof drive.revokeLinkAccess === 'function'
+    ? await drive.revokeLinkAccess({ accessToken: token, providerFileId: file.providerFileId, permissionId })
+    : await drive.revokeFileAccess({ accessToken: token, providerFileId: file.providerFileId, permissionId });
+  file.linkPermissionId = null;
+  file.linkAccessGrantedAt = null;
+  if (typeof file.save === 'function') {
+    await file.save();
+  } else if (file._id) {
+    await StorageFile.updateOne(
+      { _id: file._id },
+      { $set: { linkPermissionId: null, linkAccessGrantedAt: null } }
+    );
+  }
+  return {
+    revoked: result?.revoked !== false,
+    permissionIds: result?.permissionIds || (permissionId ? [permissionId] : []),
+  };
+}
+
+/** Active Drive files whose anyone-link fallback is (or may be) live. */
+function linkGrantedFilter(extra = {}) {
+  return {
+    provider: 'google_drive',
+    status: 'active',
+    $or: [
+      { linkPermissionId: { $type: 'string', $ne: '' } },
+      { linkAccessGrantedAt: { $type: 'date' } },
+    ],
+    ...extra,
+  };
+}
+
+/**
+ * Best-effort bulk revocation: one owner's broken Drive connection or one
+ * failed Drive call must not stop the rest, and must never fail the
+ * caller's own action (block/unfollow/kick). Failures are counted, and a
+ * file whose revocation failed keeps its saved permissionId for retry.
+ */
+async function revokeLinkAccessForFiles(files) {
+  const tokenByOwner = new Map();
+  let revokedCount = 0;
+  let failedCount = 0;
+  for (const file of files) {
+    try {
+      const ownerKey = String(file.ownerId);
+      if (!tokenByOwner.has(ownerKey)) {
+        tokenByOwner.set(
+          ownerKey,
+          getValidDriveAccessToken(file.ownerId).then(({ accessToken }) => accessToken)
+        );
+      }
+      const { revoked } = await revokeLinkAccess(file, {
+        accessToken: await tokenByOwner.get(ownerKey),
+      });
+      if (revoked) revokedCount += 1;
+    } catch {
+      failedCount += 1;
+    }
+  }
+  return { fileCount: files.length, revokedCount, failedCount };
+}
+
+/**
+ * Revoke anyone-link access on every link-shared file in a conversation
+ * (all owners: a departing/blocked user may hold any file's link, not
+ * just their own). Remaining authorized members re-grant on next access
+ * only if they still need the link fallback; own-token access is
+ * unaffected. Never throws for per-file failures.
+ */
+export async function revokeLinkAccessForConversation(conversationId) {
+  if (!conversationId) return { fileCount: 0, revokedCount: 0, failedCount: 0 };
+  const files = await StorageFile.find(linkGrantedFilter({ conversationId }));
+  return revokeLinkAccessForFiles(files);
+}
+
+/**
+ * For block / unfollow / kick / leave callers (messaging/user services):
+ * `userId` is the user losing access to `conversationId`; revocation is
+ * conversation-wide for the reason above. Accepts either
+ * (conversationId, userId) or ({ conversationId, userId }).
+ */
+export async function revokeLinkAccessForConversationUser(conversationId, userId) {
+  if (conversationId && typeof conversationId === 'object') {
+    ({ conversationId, userId } = conversationId);
+  }
+  const result = await revokeLinkAccessForConversation(conversationId);
+  return {
+    ...result,
+    conversationId: conversationId ? String(conversationId) : null,
+    userId: userId ? String(userId) : null,
+  };
+}
+
+/**
+ * For block/unfollow callers that have the two user ids but no
+ * conversation id: finds their private conversation (if any) and revokes
+ * anyone-link access on its link-shared files, both directions.
+ */
+export async function revokeLinkAccessBetweenUsers(userAId, userBId) {
+  const empty = { fileCount: 0, revokedCount: 0, failedCount: 0 };
+  if (!userAId || !userBId || String(userAId) === String(userBId)) return empty;
+  const directKey = [String(userAId), String(userBId)].sort().join(':');
+  const conversation = await Conversation.findOne({ directKey }).select('_id').lean();
+  if (!conversation) return empty;
+  return revokeLinkAccessForConversation(conversation._id);
+}
+
+/**
+ * Delete-for-everyone hook (called by messaging.service
+ * cleanupDeletedMessageMedia): revoke the anyone-link for this one
+ * reference only. If other live attachments/messages still reference the
+ * same Drive file (e.g. forwards), the link stays and only the reference
+ * count drops. Never deletes the owner's Drive file, and never throws —
+ * a broken owner Drive connection must not fail message deletion; the
+ * caller still marks the attachment fileDeletedAt either way.
+ */
+export async function revokeLinkAccessForFile({
+  storageFileId, attachmentId = null, conversationId = null, requesterId = null,
+} = {}) {
+  void conversationId; void requesterId; // accepted for caller context/logging
+  if (!storageFileId) return { revoked: false, reason: 'no_file' };
+  try {
+    const file = await StorageFile.findById(storageFileId);
+    if (!file || file.status === 'deleted') return { revoked: false, reason: 'not_found' };
+    const otherReferences = await MessageAttachment.countDocuments({
+      storageFileId: file._id,
+      ...(attachmentId ? { _id: { $ne: attachmentId } } : {}),
+      fileDeletedAt: null,
+    }).catch(() => 0);
+    if (otherReferences > 0 || file.referenceCount > 1) {
+      if (file.referenceCount > 1) {
+        file.referenceCount -= 1;
+        await file.save().catch(() => {});
+      }
+      return { revoked: false, reason: 'still_referenced', referenceCount: file.referenceCount };
+    }
+    return await revokeLinkAccess(file);
+  } catch {
+    return { revoked: false, reason: 'revoke_failed' };
+  }
+}
+
 export const MAX_DIRECT_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 
 /** Participant + mutual-follow gate shared by every media path. */
@@ -446,9 +606,23 @@ export const storageService = {
     //    anyone-with-the-link reader permission on this single file.
     //    Trade-off (reported): anyone who obtains the unguessable file
     //    link can view that one file; no Drive account access is exposed.
-    if (!file.linkAccessGrantedAt) {
-      await drive.shareAnyoneWithLink({ accessToken: ownerToken, providerFileId: file.providerFileId });
-      await StorageFile.updateOne({ _id: file._id }, { $set: { linkAccessGrantedAt: new Date() } }).catch(() => {});
+    if (!file.linkPermissionId) {
+      // Also backfills the permission id for legacy files granted before
+      // it was persisted. Persist BEFORE returning the link: if the id
+      // cannot be saved, fail closed rather than hand out a link that
+      // could never be revoked. The id itself is never sent to clients.
+      const perm = await drive.shareAnyoneWithLink({
+        accessToken: ownerToken, providerFileId: file.providerFileId,
+      });
+      await StorageFile.updateOne(
+        { _id: file._id },
+        {
+          $set: {
+            linkAccessGrantedAt: new Date(),
+            linkPermissionId: perm?.permissionId || perm?.id || null,
+          },
+        }
+      );
     }
     const access = await drive.getAuthorizedFileAccess({
       accessToken: ownerToken, providerFileId: file.providerFileId, linkAccess: true,
@@ -457,6 +631,31 @@ export const storageService = {
     return access;
   },
 
+
+  // Anyone-link revocation (see exported helpers above). Block/unfollow/
+  // kick/leave callers in messaging/user services should call
+  // revokeLinkAccessForConversationUser / revokeLinkAccessBetweenUsers
+  // after their own state change; both are best-effort and never throw
+  // for per-file Drive failures.
+  revokeLinkAccess(file, options) {
+    return revokeLinkAccess(file, options);
+  },
+
+  revokeLinkAccessForConversation(conversationId) {
+    return revokeLinkAccessForConversation(conversationId);
+  },
+
+  revokeLinkAccessForConversationUser(conversationId, userId) {
+    return revokeLinkAccessForConversationUser(conversationId, userId);
+  },
+
+  revokeLinkAccessBetweenUsers(userAId, userBId) {
+    return revokeLinkAccessBetweenUsers(userAId, userBId);
+  },
+
+  revokeLinkAccessForFile(args) {
+    return revokeLinkAccessForFile(args);
+  },
 
   /** Own Messenger files summary + auto-clean setting. */
   async getAutoClean(userId) {
@@ -505,8 +704,14 @@ export const storageService = {
     let deletedCount = 0; let freedBytes = 0; let failedCount = 0;
     for (const file of files) {
       try {
+        // Revoke the anyone-link first (best-effort): deleting the file
+        // is stronger, but if the delete then fails the public link
+        // must not stay live. revokeLinkAccess persists the clearing,
+        // so a surviving file can cleanly re-grant on next access.
+        await revokeLinkAccess(file, { accessToken }).catch(() => {});
         await drive.deleteFile({ accessToken, providerFileId: file.providerFileId });
         file.status = 'deleted'; file.referenceCount = 0; file.deletedAt = new Date();
+        file.linkPermissionId = null; file.linkAccessGrantedAt = null;
         await file.save();
         await MessageAttachment.updateMany(
           { storageFileId: file._id, ownerId: userId },
@@ -559,11 +764,18 @@ export const storageService = {
 
     const { accessToken } = await getValidDriveAccessToken(file.ownerId);
     const drive = getStorageProvider(file.provider);
+    // Revoke the anyone-link first (best-effort, as in auto-clean):
+    // if the delete fails, the public link must not stay live. The
+    // referenceCount > 1 path above deliberately keeps the link,
+    // because other messages still reference this file.
+    await revokeLinkAccess(file, { accessToken }).catch(() => {});
     await drive.deleteFile({ accessToken, providerFileId: file.providerFileId });
 
     file.status = 'deleted';
     file.referenceCount = 0;
     file.deletedAt = new Date();
+    file.linkPermissionId = null;
+    file.linkAccessGrantedAt = null;
     await file.save();
 
     await logOp({ userId: requesterId, provider: file.provider, operation: 'delete', outcome: 'success' });

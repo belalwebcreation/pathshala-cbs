@@ -95,6 +95,9 @@ router.post(
         { followerId: targetId, followingId: req.user.id },
       ],
     });
+    import('../services/storage.service.js')
+      .then((m) => m.storageService?.revokeLinkAccessBetweenUsers?.(req.user.id, targetId))
+      .catch(() => {});
     return res.status(201).json({ blocked: true });
   })
 );

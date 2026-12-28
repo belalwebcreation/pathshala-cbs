@@ -24,6 +24,9 @@ const conversationParticipantSchema = new mongoose.Schema(
     isArchived: { type: Boolean, default: false },
     unreadCount: { type: Number, default: 0, min: 0 },
     lastReadAt: { type: Date, default: null },
+    // createdAt of the newest message read (monotonic watermark used to
+    // filter newly-unread messages in markRead; null on legacy rows).
+    lastReadMessageAt: { type: Date, default: null },
     leftAt: { type: Date, default: null, index: true },
   },
   { timestamps: true }

@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
-import { reactionRateLimiter } from '../middlewares/rateLimit.middleware.js';
+import { messageRateLimiter, reactionRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { messagingService } from '../services/messaging.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
   editMessageSchema,
+  forwardMessageSchema,
   messageReactionSchema,
 } from '../validators/messaging.validator.js';
 
@@ -56,6 +57,21 @@ router.patch(
   asyncHandler(async (req, res) => {
     const result = await messagingService.markRead(req.params.id, req.user.id);
     res.json(result);
+  })
+);
+
+// Forward: POST /messages/:id/forward { conversationId }
+router.post(
+  '/:id/forward',
+  messageRateLimiter,
+  validate(forwardMessageSchema),
+  asyncHandler(async (req, res) => {
+    const message = await messagingService.forwardMessage(
+      req.params.id,
+      req.user.id,
+      req.body.conversationId
+    );
+    res.status(201).json({ message });
   })
 );
 

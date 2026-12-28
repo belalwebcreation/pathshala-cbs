@@ -3,7 +3,10 @@ import { Helmet } from 'react-helmet-async';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Forward,
   Phone,
+  RotateCcw,
+  Search,
   Smile,
   HardDrive,
   Info,
@@ -100,6 +103,17 @@ export function MessagingPage() {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(true);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState('');
+  const [chatSearchResults, setChatSearchResults] = useState([]);
+  const [chatSearchSource, setChatSearchSource] = useState('loaded');
+  const [chatSearching, setChatSearching] = useState(false);
+  const [highlightedMessageId, setHighlightedMessageId] = useState(null);
+  const [forwardingMessage, setForwardingMessage] = useState(null);
+  const [forwardQuery, setForwardQuery] = useState('');
+  const [forwardBusyId, setForwardBusyId] = useState(null);
+  const searchMessages = useMessagingStore((s) => s.searchMessages);
+  const forwardMessage = useMessagingStore((s) => s.forwardMessage);
 
   const endRef = useRef(null);
 
@@ -129,6 +143,53 @@ export function MessagingPage() {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeConversation?.id, activeConversation?.messages?.length, activeConversation?.typing]);
 
+  // In-chat search: loaded messages instantly via the store, upgraded
+  // with the server search route when it is available.
+  const activeConversationIdForSearch = activeConversation?.id;
+  useEffect(() => {
+    const q = chatSearchQuery.trim();
+    if (!chatSearchOpen || !activeConversationIdForSearch || !q) {
+      setChatSearchResults([]);
+      setChatSearching(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setChatSearching(true);
+    const timer = setTimeout(() => {
+      searchMessages(activeConversationIdForSearch, q)
+        .then(({ items, source }) => {
+          if (cancelled) return;
+          setChatSearchResults(items);
+          setChatSearchSource(source);
+        })
+        .catch(() => {
+          if (!cancelled) setChatSearchResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setChatSearching(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [chatSearchOpen, chatSearchQuery, activeConversationIdForSearch, searchMessages]);
+
+  const jumpToMessage = (messageId) => {
+    const el = document.getElementById(`msg-${messageId}`);
+    if (!el) {
+      toast.info(
+        isBangla
+          ? 'বার্তাটি এখনো লোড হয়নি — উপরে স্ক্রল করে আগের বার্তা লোড করুন।'
+          : 'That message is not loaded yet — scroll up to load older messages.'
+      );
+      return;
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMessageId(messageId);
+    setTimeout(() => setHighlightedMessageId(null), 2500);
+  };
+
   const drafts = useMessagingStore((s) => s.drafts);
   const setDraft = useMessagingStore((s) => s.setDraft);
   const loadOlderMessages = useMessagingStore((s) => s.loadOlderMessages);
@@ -140,6 +201,9 @@ export function MessagingPage() {
     setActiveConversation(id);
     setReplyTo(null);
     setEditingMessage(null);
+    setChatSearchOpen(false);
+    setChatSearchQuery('');
+    setForwardingMessage(null);
     setMobileChatOpen(true);
   };
 
@@ -167,14 +231,20 @@ export function MessagingPage() {
         toast.success(isBangla ? 'বার্তা সম্পাদিত হয়েছে।' : 'Message updated.');
         return;
       }
-      await sendMessage(activeConversation.id, {
-        content: trimmed,
-        type: 'text',
-        replyTo: replyTo?.id || null,
-      });
+      // Clear the composer up front: the optimistic bubble is already
+      // in the list, and on failure it stays as a failed bubble with
+      // Retry. Leaving the text in the input too made users send a
+      // duplicate copy next to the failed one.
+      const replyTarget = replyTo;
       setMessageText('');
       setDraft(activeConversation.id, '');
       setReplyTo(null);
+      await sendMessage(activeConversation.id, {
+        content: trimmed,
+        type: 'text',
+        replyTo: replyTarget?.id || null,
+        replyToMessage: replyTarget,
+      });
       const socket = getSocket();
       if (socket.connected) {
         socket.emit('typing:stop', { conversationId: activeConversation.id });
@@ -314,14 +384,15 @@ export function MessagingPage() {
                       {activeTitle}
                     </h2>
                     <p className="text-xs text-ink-muted truncate">
-                      {activeConversation.type === 'group'
-                        ? `${activeConversation.members.length} ${isBangla ? 'জন সদস্য' : 'members'}`
-                        : activeConversation.typing
-                          ? activeConversation.type === 'group' && activeConversation.typingUserName
-                            ? `${activeConversation.typingUserName} ${isBangla ? 'লিখছেন…' : 'is typing…'}`
-                            : isBangla
-                              ? 'লিখছেন…'
-                              : 'typing…'
+                      {activeConversation.typing
+                        ? activeConversation.type === 'group' &&
+                          activeConversation.typingUserName
+                          ? `${activeConversation.typingUserName} ${isBangla ? 'লিখছেন…' : 'is typing…'}`
+                          : isBangla
+                            ? 'লিখছেন…'
+                            : 'typing…'
+                        : activeConversation.type === 'group'
+                          ? `${activeConversation.members.length} ${isBangla ? 'জন সদস্য' : 'members'}`
                           : socketConnected
                             ? presenceLabel(activeConversation.participant, isBangla)
                             : isBangla
@@ -353,6 +424,18 @@ export function MessagingPage() {
                           : 'Connect Drive'}
                     </span>
                   </Link>
+                  <button
+                    type="button"
+                    onClick={() => setChatSearchOpen((v) => !v)}
+                    aria-label={isBangla ? 'চ্যাটে খুঁজুন' : 'Search in conversation'}
+                    aria-expanded={chatSearchOpen}
+                    className={cn(
+                      'h-9 w-9 rounded-full inline-flex items-center justify-center transition-colors cursor-pointer',
+                      chatSearchOpen ? 'bg-[#E7F3FF] text-[#0084FF] dark:bg-[#263951]' : 'hover:bg-surface-muted text-[#0084FF]'
+                    )}
+                  >
+                    <Search className="h-5 w-5" />
+                  </button>
                   <button type="button" disabled title={isBangla ? 'কল এখনো চালু হয়নি' : 'Calls are not available yet'} aria-label="Voice call (not available yet)" className="h-9 w-9 rounded-full inline-flex items-center justify-center text-[#0084FF] opacity-50 cursor-not-allowed"><Phone className="h-5 w-5" /></button>
                   <button type="button" disabled title={isBangla ? 'ভিডিও কল এখনো চালু হয়নি' : 'Video calls are not available yet'} aria-label="Video call (not available yet)" className="h-9 w-9 rounded-full inline-flex items-center justify-center text-[#0084FF] opacity-50 cursor-not-allowed"><Video className="h-5 w-5" /></button>
                   <button
@@ -376,6 +459,79 @@ export function MessagingPage() {
                     {isBangla ? 'ঘোষণা: ' : 'Announcement: '}
                   </strong>
                   {activeConversation.announcement}
+                </div>
+              )}
+
+              {/* In-chat search */}
+              {chatSearchOpen && (
+                <div className="border-b border-line bg-surface px-3 py-2 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <label className="relative flex-1">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-muted pointer-events-none" />
+                      <input
+                        value={chatSearchQuery}
+                        onChange={(e) => setChatSearchQuery(e.target.value)}
+                        autoFocus
+                        placeholder={isBangla ? 'এই চ্যাটে বার্তা খুঁজুন' : 'Search messages in this chat'}
+                        aria-label={isBangla ? 'এই চ্যাটে বার্তা খুঁজুন' : 'Search messages in this chat'}
+                        className="w-full h-9 pl-9 pr-3 rounded-full bg-[#F0F2F5] dark:bg-[#3A3B3C] text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-[#0084FF]/40"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => { setChatSearchOpen(false); setChatSearchQuery(''); }}
+                      aria-label={isBangla ? 'খোঁজা বন্ধ করুন' : 'Close search'}
+                      className="h-8 w-8 rounded-full hover:bg-surface-muted inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  {chatSearchQuery.trim() && (
+                    <div className="mt-2 max-h-56 overflow-y-auto">
+                      {chatSearching ? (
+                        <p className="py-3 text-center text-xs text-ink-muted">
+                          {isBangla ? 'খোঁজা হচ্ছে…' : 'Searching…'}
+                        </p>
+                      ) : chatSearchResults.length === 0 ? (
+                        <p className="py-3 text-center text-xs text-ink-muted">
+                          {isBangla ? 'কোনো বার্তা পাওয়া যায়নি।' : 'No messages found.'}
+                        </p>
+                      ) : (
+                        <>
+                          <p className="px-1 pb-1 text-[11px] text-ink-muted">
+                            {chatSearchResults.length}{' '}
+                            {isBangla ? 'টি ফলাফল' : 'results'}
+                            {chatSearchSource === 'loaded'
+                              ? isBangla ? ' (লোড হওয়া বার্তা থেকে)' : ' (from loaded messages)'
+                              : ''}
+                          </p>
+                          {chatSearchResults.map((result) => (
+                            <button
+                              key={result.id}
+                              type="button"
+                              onClick={() => jumpToMessage(result.id)}
+                              className="w-full rounded-xl px-2.5 py-2 text-left hover:bg-surface-muted cursor-pointer"
+                            >
+                              <span className="flex items-baseline justify-between gap-2">
+                                <span className="text-xs font-semibold text-ink truncate">
+                                  {result.senderName || (isBangla ? 'সদস্য' : 'Member')}
+                                </span>
+                                <span className="text-[11px] text-ink-muted shrink-0">
+                                  {new Date(result.createdAt).toLocaleDateString(
+                                    isBangla ? 'bn-BD' : 'en-US',
+                                    { day: 'numeric', month: 'short' }
+                                  )}
+                                </span>
+                              </span>
+                              <span className="block truncate text-xs text-ink-muted">
+                                {result.content}
+                              </span>
+                            </button>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -403,10 +559,34 @@ export function MessagingPage() {
                   const groupPosition = samePrev && sameNext ? 'middle' : samePrev ? 'last' : sameNext ? 'first' : 'single';
                   const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(msg.createdAt).toDateString();
                   const isLastOwn = msg.senderId === currentUserId && !arr.slice(idx + 1).some((m) => m.senderId === currentUserId);
-                  const unreadStart = activeConversation.unreadCount > 0
-                    ? arr.length - activeConversation.unreadCount : -1;
+                  // Divider uses the count captured when the chat was
+                  // opened (unreadCount itself is already zeroed), and
+                  // sticks to that message as new ones arrive.
+                  const initialUnread =
+                    activeConversation.initialUnreadCount ??
+                    activeConversation.unreadCount ??
+                    0;
+                  const anchorIndex = activeConversation.initialUnreadAnchorId
+                    ? arr.findIndex(
+                        (m) => m.id === activeConversation.initialUnreadAnchorId
+                      )
+                    : -1;
+                  const unreadStart =
+                    anchorIndex >= 0
+                      ? anchorIndex
+                      : initialUnread > 0
+                        ? Math.max(0, arr.length - initialUnread)
+                        : -1;
                   return (
-                    <div key={msg.id} className={samePrev && !newDay ? 'mt-0.5' : 'mt-3'}>
+                    <div
+                      key={msg.id}
+                      id={`msg-${msg.id}`}
+                      className={cn(
+                        samePrev && !newDay ? 'mt-0.5' : 'mt-3',
+                        highlightedMessageId === msg.id &&
+                          'rounded-2xl bg-[#0084FF]/10 ring-1 ring-[#0084FF]/40 transition-colors'
+                      )}
+                    >
                       {idx === unreadStart && (
                         <div className="flex items-center gap-2 my-3" aria-label={isBangla ? 'নতুন বার্তা' : 'New messages'}>
                           <span className="flex-1 h-px bg-red-400/60" />
@@ -438,9 +618,29 @@ export function MessagingPage() {
                             toast.success(isBangla ? 'বার্তা মুছে ফেলা হয়েছে।' : 'Message deleted.');
                           } catch (err) { toast.error(err?.message || 'Delete failed.'); }
                         }}
-                        onForward={() => toast.info(isBangla ? 'মেসেজ ফরওয়ার্ড এখনো চালু হয়নি।' : 'Message forwarding is not available yet.')}
+                        onForward={(target) => { setForwardQuery(''); setForwardingMessage(target); }}
                         onRetry={(target) => retryMessage(activeConversation.id, target).catch((err) => toast.error(err?.message || 'Retry failed.'))}
                       />
+                      {msg.forwarded && (
+                        <p className={cn('mt-0.5 flex items-center gap-1 text-[11px] italic text-ink-muted', msg.senderId === currentUserId ? 'justify-end pr-1' : 'pl-9')}>
+                          <Forward className="h-3 w-3" aria-hidden="true" />
+                          {isBangla ? 'ফরওয়ার্ড করা' : 'Forwarded'}
+                        </p>
+                      )}
+                      {/* Retry is always visible on a failed send, not
+                          hover-only or hidden by bubble grouping. */}
+                      {msg.status === 'failed' && (
+                        <div className="flex justify-end mt-1 pr-1">
+                          <button
+                            type="button"
+                            onClick={() => retryMessage(activeConversation.id, msg).catch((err) => toast.error(err?.message || 'Retry failed.'))}
+                            className="inline-flex items-center gap-1 rounded-full bg-danger/10 px-2.5 py-1 text-[11px] font-semibold text-danger hover:bg-danger/20 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                            {isBangla ? 'পাঠানো যায়নি — আবার পাঠান' : 'Failed — retry'}
+                          </button>
+                        </div>
+                      )}
                       {isLastOwn && msg.status === 'read' && activeConversation.type === 'private' && (
                         <div className="flex justify-end mt-1 pr-1" title={isBangla ? 'দেখা হয়েছে' : 'Seen'}>
                           <Avatar name={activeTitle} src={activeConversation.participant?.avatarUrl} size="sm" className="[&>span]:h-3.5 [&>span]:w-3.5 [&>span]:text-[7px]" />
@@ -451,7 +651,22 @@ export function MessagingPage() {
                 })}
                 {activeConversation.typing && (
                   <div className="flex items-end gap-1.5 mt-3 msg-pop" aria-label={isBangla ? 'লিখছেন' : 'Typing'}>
-                    <Avatar name={activeTitle} size="sm" className="[&>span]:h-7 [&>span]:w-7 [&>span]:text-[10px]" />
+                    <Avatar
+                      name={
+                        activeConversation.type === 'group' &&
+                        activeConversation.typingUserName
+                          ? activeConversation.typingUserName
+                          : activeTitle
+                      }
+                      size="sm"
+                      className="[&>span]:h-7 [&>span]:w-7 [&>span]:text-[10px]"
+                    />
+                    {activeConversation.type === 'group' &&
+                      activeConversation.typingUserName && (
+                        <span className="text-[11px] font-medium text-ink-muted pb-1">
+                          {activeConversation.typingUserName}
+                        </span>
+                      )}
                     <div className="flex items-center gap-1 rounded-[18px] bg-[#E4E6EB] dark:bg-[#3E4042] px-3 py-2.5">
                       <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
                       <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
@@ -557,6 +772,129 @@ export function MessagingPage() {
           </div>
         )}
       </div>
+
+      {/* Forward picker: existing mutual chats and groups only —
+          the backend re-checks membership/mutual rules per target. */}
+      {forwardingMessage && activeConversation && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={isBangla ? 'বার্তা ফরওয়ার্ড করুন' : 'Forward message'}
+          onClick={() => setForwardingMessage(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-surface shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 px-4 pt-4 pb-2">
+              <h3 className="flex-1 text-base font-bold text-ink">
+                {isBangla ? 'ফরওয়ার্ড করুন' : 'Forward to'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setForwardingMessage(null)}
+                aria-label="Close"
+                className="h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:bg-surface-muted cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="px-4 pb-2 truncate text-xs text-ink-muted">
+              {forwardingMessage.content ||
+                `[${forwardingMessage.type || 'message'}]`}
+            </p>
+            <div className="px-3 pb-2">
+              <label className="relative block">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-muted pointer-events-none" />
+                <input
+                  value={forwardQuery}
+                  onChange={(e) => setForwardQuery(e.target.value)}
+                  autoFocus
+                  placeholder={isBangla ? 'চ্যাট খুঁজুন' : 'Search chats'}
+                  aria-label={isBangla ? 'চ্যাট খুঁজুন' : 'Search chats'}
+                  className="w-full h-9 pl-9 pr-3 rounded-full bg-[#F0F2F5] dark:bg-[#3A3B3C] text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-[#0084FF]/40"
+                />
+              </label>
+            </div>
+            <div className="max-h-[320px] overflow-y-auto px-1.5 pb-3">
+              {conversations
+                .filter((c) => c.id !== activeConversation.id && !c.isArchived)
+                .filter((c) => {
+                  const title = (
+                    c.type === 'group' ? c.name : c.participant?.fullName || ''
+                  ).toLowerCase();
+                  return !forwardQuery.trim() || title.includes(forwardQuery.trim().toLowerCase());
+                })
+                .map((target) => {
+                  const title =
+                    target.type === 'group'
+                      ? target.name
+                      : target.participant?.fullName || (isBangla ? 'সদস্য' : 'Member');
+                  return (
+                    <button
+                      key={target.id}
+                      type="button"
+                      disabled={forwardBusyId === target.id}
+                      onClick={async () => {
+                        setForwardBusyId(target.id);
+                        try {
+                          await forwardMessage(
+                            activeConversation.id,
+                            forwardingMessage,
+                            target.id
+                          );
+                          toast.success(
+                            isBangla ? 'বার্তা ফরওয়ার্ড হয়েছে।' : 'Message forwarded.'
+                          );
+                          setForwardingMessage(null);
+                        } catch (error) {
+                          toast.error(
+                            error?.message ||
+                              (isBangla ? 'ফরওয়ার্ড করা যায়নি।' : 'Could not forward the message.')
+                          );
+                        } finally {
+                          setForwardBusyId(null);
+                        }
+                      }}
+                      className="w-full flex items-center gap-3 px-2.5 py-2 rounded-xl hover:bg-surface-muted text-left cursor-pointer disabled:opacity-60"
+                    >
+                      <Avatar
+                        name={title}
+                        src={
+                          target.type === 'group'
+                            ? target.avatarUrl
+                            : target.participant?.avatarUrl
+                        }
+                        size="md"
+                      />
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-sm font-semibold truncate text-ink">
+                          {title}
+                        </span>
+                        <span className="block text-xs truncate text-ink-muted">
+                          {target.type === 'group'
+                            ? isBangla ? 'গ্রুপ' : 'Group'
+                            : isBangla ? 'ব্যক্তিগত চ্যাট' : 'Private chat'}
+                        </span>
+                      </span>
+                      <Forward className="h-4 w-4 text-[#0084FF] shrink-0" aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              {conversations.filter(
+                (c) => c.id !== activeConversation.id && !c.isArchived
+              ).length === 0 && (
+                <p className="px-3 py-6 text-center text-sm text-ink-muted">
+                  {isBangla
+                    ? 'ফরওয়ার্ড করার মতো অন্য চ্যাট নেই।'
+                    : 'No other chats to forward to yet.'}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

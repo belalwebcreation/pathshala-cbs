@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Minus, Pencil, Reply, Search, Send, Smile, SquarePen, ThumbsUp, Trash2, X } from 'lucide-react';
+import { Forward, Minus, Pencil, Reply, RotateCcw, Search, Send, Smile, SquarePen, ThumbsUp, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { AttachmentControls } from '@/components/messaging/AttachmentControls';
 import { InlineAttachment } from '@/components/messaging/InlineMedia';
@@ -39,6 +39,10 @@ function ChatWindow({ conversation, focused, isBangla }) {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [replyTo, setReplyTo] = useState(null);
   const [editing, setEditing] = useState(null);
+  const [forwardingMessage, setForwardingMessage] = useState(null);
+  const [forwardBusyId, setForwardBusyId] = useState(null);
+  const allConversations = useMessagingStore((s) => s.conversations);
+  const forwardMessage = useMessagingStore((s) => s.forwardMessage);
   const toggleMessageReaction = useMessagingStore((s) => s.toggleMessageReaction);
   const editMessage = useMessagingStore((s) => s.editMessage);
   const deleteMessage = useMessagingStore((s) => s.deleteMessage);
@@ -46,6 +50,18 @@ function ChatWindow({ conversation, focused, isBangla }) {
   const scrollRef = useRef(null);
   const typingTimeoutRef = useRef(null);
   const id = conversation.id;
+  const dockMessages = conversation.messages || [];
+  const initialUnread =
+    conversation.initialUnreadCount ?? conversation.unreadCount ?? 0;
+  const anchorIndex = conversation.initialUnreadAnchorId
+    ? dockMessages.findIndex((m) => m.id === conversation.initialUnreadAnchorId)
+    : -1;
+  const unreadStart =
+    anchorIndex >= 0
+      ? anchorIndex
+      : initialUnread > 0
+        ? Math.max(0, dockMessages.length - initialUnread)
+        : -1;
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -62,7 +78,15 @@ function ChatWindow({ conversation, focused, isBangla }) {
       setEditing(null);
       return;
     }
-    await sendMessage(id, { content, replyTo: replyTo?.id || null }).then(() => setReplyTo(null)).catch((error) => {
+    // Clear the reply bar up front; a failed send keeps its quote on
+    // the failed bubble, which is the retry handle.
+    const replyTarget = replyTo;
+    setReplyTo(null);
+    await sendMessage(id, {
+      content,
+      replyTo: replyTarget?.id || null,
+      replyToMessage: replyTarget,
+    }).catch((error) => {
       toast.error(
         isFollowBackRequired(error)
           ? followBackRequiredText(isBangla)
@@ -76,9 +100,15 @@ function ChatWindow({ conversation, focused, isBangla }) {
   const send = async () => {
     const content = text.trim();
     if (!content) return;
+    const wasEditing = Boolean(editing);
     setText('');
     setEmojiOpen(false);
-    await sendContent(content).catch(() => setText(content));
+    // Do NOT restore the text on a failed send: the failed bubble
+    // already holds it with a Retry button, and restoring the input
+    // invited sending a duplicate. Only an edit keeps its text.
+    await sendContent(content).catch(() => {
+      if (wasEditing) setText(content);
+    });
   };
 
   const onType = (value) => {
@@ -97,7 +127,7 @@ function ChatWindow({ conversation, focused, isBangla }) {
       aria-label={convName(conversation)}
       onMouseDown={focus}
       className={cn(
-        'flex flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-surface shadow-2xl',
+        'relative flex flex-col overflow-hidden rounded-t-2xl border border-b-0 border-line bg-surface shadow-2xl',
         'w-[min(100vw,340px)] h-[min(78dvh,460px)]',
         'max-sm:fixed max-sm:inset-x-0 max-sm:bottom-16 max-sm:w-full max-sm:h-[min(82dvh,560px)] max-sm:z-[85]',
         focused ? 'ring-1 ring-[#0084FF]/40' : ''
@@ -113,10 +143,14 @@ function ChatWindow({ conversation, focused, isBangla }) {
         <span className="flex-1 min-w-0">
           <span className="block text-sm font-semibold leading-tight truncate text-ink">{convName(conversation)}</span>
           <span className="block text-[11px] leading-tight truncate text-ink-muted">
-            {conversation.type === 'group'
-              ? `${conversation.members?.length || 0} ${isBangla ? 'জন সদস্য' : 'members'}`
-              : conversation.typing
-                ? (isBangla ? 'লিখছেন…' : 'typing…')
+            {conversation.typing
+              ? conversation.type === 'group' && conversation.typingUserName
+                ? `${conversation.typingUserName} ${isBangla ? 'লিখছেন…' : 'is typing…'}`
+                : isBangla
+                  ? 'লিখছেন…'
+                  : 'typing…'
+              : conversation.type === 'group'
+                ? `${conversation.members?.length || 0} ${isBangla ? 'জন সদস্য' : 'members'}`
                 : presenceLabel(conversation.participant, isBangla)}
           </span>
         </span>
@@ -133,59 +167,114 @@ function ChatWindow({ conversation, focused, isBangla }) {
       </header>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-1.5 bg-surface">
-        {(conversation.messages || []).map((m) => (
-          <div key={m.id} className={cn('group flex items-end gap-1.5', m.type === 'system' ? 'justify-center' : m.isMine ? 'justify-end' : 'justify-start')}>
-            {m.type !== 'system' && !m.isMine && (
-              <Avatar name={m.senderName || convName(conversation)} src={m.senderAvatarUrl} size="xs" />
-            )}
-            {m.type === 'system' ? (
-              <p className="max-w-[90%] rounded-full bg-success/10 px-3 py-1.5 text-center text-xs font-medium text-ink">{m.content}</p>
-            ) : m.attachment ? (
-              <div className={cn('max-w-[85%] px-3 py-2 rounded-2xl text-sm', m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
-                <InlineAttachment message={m} isMine={m.isMine} isBangla={isBangla} compact />
-                {m.content ? <p className="mt-1 break-words">{m.content}</p> : null}
-              </div>
-            ) : /^(\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u.test((m.content || m.text || '').trim()) ? (
-              <div className="text-4xl leading-none py-0.5" aria-label={m.content || m.text}>{m.content || m.text}</div>
-            ) : (
-              <div className={cn('max-w-[78%] px-3 py-1.5 rounded-2xl text-sm break-words',
-                m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
-                {m.deletedForAll ? (isBangla ? 'বার্তাটি মুছে ফেলা হয়েছে' : 'This message was deleted') : m.content || m.text || ''}
+        {dockMessages.map((m, idx) => (
+          <div key={m.id}>
+            {idx === unreadStart && (
+              <div className="flex items-center gap-2 my-2" aria-label={isBangla ? 'নতুন বার্তা' : 'New messages'}>
+                <span className="flex-1 h-px bg-red-400/60" />
+                <span className="text-[11px] font-semibold text-red-500">{isBangla ? 'নতুন বার্তা' : 'New messages'}</span>
+                <span className="flex-1 h-px bg-red-400/60" />
               </div>
             )}
-            {m.type !== 'system' && !m.deletedForAll && (
-              <span className={cn('opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0', m.isMine && 'order-first')}>
-                <button type="button" aria-label="React" onClick={() => toggleMessageReaction(id, m.id, '❤️').catch(() => {})}
-                  className="h-6 w-6 rounded-full hover:bg-surface-muted text-xs cursor-pointer">❤️</button>
-                <button type="button" aria-label="Reply" onClick={() => { setEditing(null); setReplyTo(m); }}
-                  className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center text-ink-muted cursor-pointer"><Reply className="h-3.5 w-3.5" /></button>
-                {m.isMine && m.type === 'text' && m.status !== 'failed' && (
-                  <button type="button" aria-label="Edit" onClick={() => { setReplyTo(null); setEditing(m); setText(m.content || ''); }}
-                    className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center text-ink-muted cursor-pointer"><Pencil className="h-3.5 w-3.5" /></button>
-                )}
-                {m.isMine && (
-                  <button type="button" aria-label="Delete"
-                    onClick={() => deleteMessage(id, m.id, { forEveryone: true }).catch((e) => toast.error(e?.message || 'Delete failed.'))}
-                    className="h-6 w-6 rounded-full hover:bg-danger/10 inline-flex items-center justify-center text-ink-muted hover:text-danger cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
-                )}
-                {m.status === 'failed' && (
-                  <button type="button" onClick={() => retryMessage(id, m).catch(() => {})}
-                    className="text-[11px] font-semibold text-danger underline cursor-pointer">
-                    {isBangla ? 'আবার পাঠান' : 'Retry'}
-                  </button>
-                )}
-              </span>
-            )}
-            {(m.reactions?.length > 0) && (
-              <span className="text-xs shrink-0">{m.reactions.map((r) => r.emoji).join('')}</span>
-            )}
+            <div className={cn('group flex items-end gap-1.5', m.type === 'system' ? 'justify-center' : m.isMine ? 'justify-end' : 'justify-start')}>
+              {m.type !== 'system' && !m.isMine && (
+                <Avatar name={m.senderName || convName(conversation)} src={m.senderAvatarUrl} size="xs" />
+              )}
+              {m.type === 'system' ? (
+                <p className="max-w-[90%] rounded-full bg-success/10 px-3 py-1.5 text-center text-xs font-medium text-ink">{m.content}</p>
+              ) : (
+                <div className={cn('flex max-w-[85%] flex-col', m.isMine ? 'items-end' : 'items-start')}>
+                  {conversation.type === 'group' && !m.isMine && m.senderName && (
+                    <span className="text-[11px] font-medium text-ink-muted mb-0.5">{m.senderName}</span>
+                  )}
+                  {/* Reply quote */}
+                  {m.replyTo && typeof m.replyTo === 'object' && (
+                    <div className={cn(
+                      'mb-0.5 max-w-full rounded-xl border-l-2 px-2.5 py-1.5 text-xs',
+                      m.isMine ? 'bg-[#0084FF]/15 border-[#0084FF] text-ink-muted' : 'bg-surface-muted border-secondary text-ink-muted'
+                    )}>
+                      {m.replyTo.senderName && (
+                        <p className="font-semibold truncate">{m.replyTo.senderName}</p>
+                      )}
+                      <p className="truncate">
+                        {m.replyTo.deletedForAll
+                          ? isBangla ? 'বার্তাটি মুছে ফেলা হয়েছে' : 'This message was deleted'
+                          : m.replyTo.content || ''}
+                      </p>
+                    </div>
+                  )}
+                  {m.attachment ? (
+                    <div className={cn('px-3 py-2 rounded-2xl text-sm', m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
+                      <InlineAttachment message={m} isMine={m.isMine} isBangla={isBangla} compact />
+                      {m.content ? <p className="mt-1 break-words">{m.content}</p> : null}
+                    </div>
+                  ) : /^(\p{Extended_Pictographic}|\uFE0F|\u200D)+$/u.test((m.content || m.text || '').trim()) && !m.deletedForAll ? (
+                    <div className="text-4xl leading-none py-0.5" aria-label={m.content || m.text}>{m.content || m.text}</div>
+                  ) : (
+                    <div className={cn('px-3 py-1.5 rounded-2xl text-sm break-words',
+                      m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
+                      {m.deletedForAll ? (isBangla ? 'বার্তাটি মুছে ফেলা হয়েছে' : 'This message was deleted') : m.content || m.text || ''}
+                      {m.edited && !m.deletedForAll && (
+                        <span className="ml-1.5 text-[10px] opacity-70">{isBangla ? 'সম্পাদিত' : 'edited'}</span>
+                      )}
+                    </div>
+                  )}
+                  {m.forwarded && (
+                    <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] italic text-ink-muted">
+                      <Forward className="h-3 w-3" aria-hidden="true" />
+                      {isBangla ? 'ফরওয়ার্ড করা' : 'Forwarded'}
+                    </span>
+                  )}
+                  {/* Retry is always visible on a failed send. */}
+                  {m.status === 'failed' && (
+                    <button
+                      type="button"
+                      onClick={() => retryMessage(id, m).catch((e) => toast.error(e?.message || 'Retry failed.'))}
+                      className="mt-1 inline-flex items-center gap-1 rounded-full bg-danger/10 px-2.5 py-1 text-[11px] font-semibold text-danger hover:bg-danger/20 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      {isBangla ? 'পাঠানো যায়নি — আবার পাঠান' : 'Failed — retry'}
+                    </button>
+                  )}
+                </div>
+              )}
+              {m.type !== 'system' && !m.deletedForAll && (
+                <span className={cn('opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0', m.isMine && 'order-first')}>
+                  <button type="button" aria-label="React" onClick={() => toggleMessageReaction(id, m.id, '❤️').catch(() => {})}
+                    className="h-6 w-6 rounded-full hover:bg-surface-muted text-xs cursor-pointer">❤️</button>
+                  <button type="button" aria-label="Reply" onClick={() => { setEditing(null); setReplyTo(m); }}
+                    className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center text-ink-muted cursor-pointer"><Reply className="h-3.5 w-3.5" /></button>
+                  <button type="button" aria-label="Forward" onClick={() => setForwardingMessage(m)}
+                    className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center text-ink-muted cursor-pointer"><Forward className="h-3.5 w-3.5" /></button>
+                  {m.isMine && m.type === 'text' && m.status !== 'failed' && (
+                    <button type="button" aria-label="Edit" onClick={() => { setReplyTo(null); setEditing(m); setText(m.content || ''); }}
+                      className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center text-ink-muted cursor-pointer"><Pencil className="h-3.5 w-3.5" /></button>
+                  )}
+                  {m.isMine && (
+                    <button type="button" aria-label="Delete"
+                      onClick={() => deleteMessage(id, m.id, { forEveryone: true }).catch((e) => toast.error(e?.message || 'Delete failed.'))}
+                      className="h-6 w-6 rounded-full hover:bg-danger/10 inline-flex items-center justify-center text-ink-muted hover:text-danger cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
+                  )}
+                </span>
+              )}
+              {(m.reactions?.length > 0) && (
+                <span className="text-xs shrink-0">{m.reactions.map((r) => r.emoji).join('')}</span>
+              )}
+            </div>
           </div>
         ))}
         {conversation.typing && (
-          <div className="flex items-center gap-1 px-3 py-2 w-fit rounded-2xl bg-surface-muted" aria-label={isBangla ? 'লিখছেন' : 'typing'}>
-            <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
-            <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
-            <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
+          <div className="flex items-center gap-1.5" aria-label={isBangla ? 'লিখছেন' : 'typing'}>
+            <div className="flex items-center gap-1 px-3 py-2 w-fit rounded-2xl bg-surface-muted">
+              <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
+              <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
+              <span className="msg-typing-dot h-2 w-2 rounded-full bg-ink-muted" />
+            </div>
+            {conversation.type === 'group' && conversation.typingUserName && (
+              <span className="text-[11px] font-medium text-ink-muted">
+                {conversation.typingUserName}
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -237,6 +326,71 @@ function ChatWindow({ conversation, focused, isBangla }) {
           </button>
         )}
       </div>
+
+      {/* Forward picker overlay */}
+      {forwardingMessage && (
+        <div className="absolute inset-0 z-20 flex flex-col bg-surface">
+          <div className="flex items-center gap-2 px-3 py-2.5 border-b border-line">
+            <h3 className="flex-1 text-sm font-bold text-ink">
+              {isBangla ? 'ফরওয়ার্ড করুন' : 'Forward to'}
+            </h3>
+            <button type="button" aria-label="Close" onClick={() => setForwardingMessage(null)}
+              className="h-7 w-7 rounded-full inline-flex items-center justify-center text-ink-muted hover:bg-surface-muted cursor-pointer">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <p className="px-3 py-2 truncate text-xs text-ink-muted">
+            {forwardingMessage.content || `[${forwardingMessage.type || 'message'}]`}
+          </p>
+          <div className="flex-1 overflow-y-auto px-1.5 pb-2">
+            {allConversations
+              .filter((c) => c.id !== id && !c.isArchived)
+              .map((target) => (
+                <button
+                  key={target.id}
+                  type="button"
+                  disabled={forwardBusyId === target.id}
+                  onClick={async () => {
+                    setForwardBusyId(target.id);
+                    try {
+                      await forwardMessage(id, forwardingMessage, target.id);
+                      toast.success(isBangla ? 'বার্তা ফরওয়ার্ড হয়েছে।' : 'Message forwarded.');
+                      setForwardingMessage(null);
+                    } catch (error) {
+                      toast.error(
+                        error?.message ||
+                          (isBangla ? 'ফরওয়ার্ড করা যায়নি।' : 'Could not forward the message.')
+                      );
+                    } finally {
+                      setForwardBusyId(null);
+                    }
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-surface-muted text-left cursor-pointer disabled:opacity-60"
+                >
+                  <Avatar
+                    name={convName(target)}
+                    src={target.type === 'group' ? target.avatarUrl : target.participant?.avatarUrl}
+                    size="sm"
+                  />
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-semibold truncate text-ink">{convName(target)}</span>
+                    <span className="block text-[11px] truncate text-ink-muted">
+                      {target.type === 'group'
+                        ? isBangla ? 'গ্রুপ' : 'Group'
+                        : isBangla ? 'ব্যক্তিগত চ্যাট' : 'Private chat'}
+                    </span>
+                  </span>
+                  <Forward className="h-4 w-4 text-[#0084FF] shrink-0" aria-hidden="true" />
+                </button>
+              ))}
+            {allConversations.filter((c) => c.id !== id && !c.isArchived).length === 0 && (
+              <p className="px-3 py-6 text-center text-sm text-ink-muted">
+                {isBangla ? 'ফরওয়ার্ড করার মতো অন্য চ্যাট নেই।' : 'No other chats to forward to yet.'}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { listSupportedProviders } from '../integrations/storage/storageFactory.js';
 import { requireAuth } from '../middlewares/auth.middleware.js';
 import { uploadSingleMedia } from '../middlewares/upload.middleware.js';
-import { uploadRateLimiter } from '../middlewares/rateLimit.middleware.js';
+import { storageAccessRateLimiter, storageCompleteRateLimiter, uploadRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { storageService } from '../services/storage.service.js';
 import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -102,6 +102,7 @@ router.post(
 router.post(
   '/files/direct/complete',
   requireAuth,
+  storageCompleteRateLimiter,
   asyncHandler(async (req, res) => {
     const conversationId = String(req.body.conversationId || '');
     if (!/^[0-9a-fA-F]{24}$/.test(conversationId)) {
@@ -142,6 +143,7 @@ router.post(
 router.get(
   '/files/:id/access',
   requireAuth,
+  storageAccessRateLimiter,
   asyncHandler(async (req, res) => {
     const access = await storageService.getAuthorizedFileAccess({
       fileId: req.params.id,

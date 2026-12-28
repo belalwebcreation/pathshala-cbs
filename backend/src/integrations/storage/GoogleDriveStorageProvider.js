@@ -230,7 +230,9 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
     );
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw mapDriveError(res.status, data);
-    return { permissionId: data.id, role: data.role };
+    // Caller MUST persist permissionId (StorageFile.linkPermissionId) so
+    // this anyone-with-link grant can be revoked later.
+    return { permissionId: data.id || null, id: data.id || null, role: data.role };
   }
 
   async shareFile({ accessToken, providerFileId, recipientEmail }) {
@@ -276,6 +278,35 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
       throw mapDriveError(res.status, data);
     }
     return { revoked: true };
+  }
+
+  /**
+   * Revoke the anyone-with-link reader permission on ONE file, using the
+   * OWNER's token server-side (never sent to a client). With a saved
+   * permissionId this is a single DELETE. Without one (legacy files
+   * granted before the id was persisted) it lists the file's permissions
+   * and deletes every `type: 'anyone'` grant; per-user shares are left
+   * untouched. Already-gone permissions (404) count as revoked.
+   */
+  async revokeLinkAccess({ accessToken, providerFileId, permissionId = null }) {
+    if (permissionId) {
+      await this.revokeFileAccess({ accessToken, providerFileId, permissionId });
+      return { revoked: true, permissionIds: [permissionId] };
+    }
+    const res = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}/permissions?fields=permissions(id,type,role)`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (res.status === 404) return { revoked: false, permissionIds: [] };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw mapDriveError(res.status, data);
+    const anyoneIds = (data.permissions || [])
+      .filter((p) => p.type === 'anyone' && p.id)
+      .map((p) => p.id);
+    for (const id of anyoneIds) {
+      await this.revokeFileAccess({ accessToken, providerFileId, permissionId: id });
+    }
+    return { revoked: anyoneIds.length > 0, permissionIds: anyoneIds };
   }
 
   async deleteFile({ accessToken, providerFileId }) {

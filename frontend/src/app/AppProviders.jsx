@@ -74,10 +74,14 @@ function SessionBootstrap() {
     const onMessageDeleted = (payload) => messaging().applyMessageDeleted(payload);
     const onMessageReaction = (payload) => messaging().applyMessageReaction(payload);
     const onMessageReceipt = (payload) => messaging().applyMessageReceipt(payload);
-    const onGroupEvent = () => {
-      messaging().loadConversations().catch(() => {});
-      queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
-    };
+    // Patch/refetch only the affected group — a full inbox reload on
+    // every group event was the same slowness as conversation:updated.
+    const onGroupAdded = (payload) => messaging().applyGroupEvent('group:added', payload);
+    const onGroupUpdated = (payload) => messaging().applyGroupEvent('group:updated', payload);
+    const onGroupMembersAdded = (payload) =>
+      messaging().applyGroupEvent('group:members_added', payload);
+    const onGroupMemberRemoved = (payload) =>
+      messaging().applyGroupEvent('group:member_removed', payload);
     const onNotification = (payload) => {
       useMemberStore.getState().loadNotifications().catch(() => {});
       queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
@@ -91,10 +95,11 @@ function SessionBootstrap() {
         messaging().loadConversations().catch(() => {});
       }
     };
-    const onConversationUpdated = () => {
-      messaging().loadConversations().catch(() => {});
-      queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
-    };
+    // Patch the single conversation from the payload; the store
+    // refetches only that conversation's detail if it is unknown.
+    // (Previously this reloaded the whole inbox on every message.)
+    const onConversationUpdated = (payload) =>
+      messaging().applyConversationUpdated(payload || {});
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
@@ -107,10 +112,10 @@ function SessionBootstrap() {
     socket.on('message:deleted', onMessageDeleted);
     socket.on('message:reaction', onMessageReaction);
     socket.on('message:receipt', onMessageReceipt);
-    socket.on('group:added', onGroupEvent);
-    socket.on('group:updated', onGroupEvent);
-    socket.on('group:members_added', onGroupEvent);
-    socket.on('group:member_removed', onGroupEvent);
+    socket.on('group:added', onGroupAdded);
+    socket.on('group:updated', onGroupUpdated);
+    socket.on('group:members_added', onGroupMembersAdded);
+    socket.on('group:member_removed', onGroupMemberRemoved);
     socket.on('notification:new', onNotification);
     socket.on('conversation:updated', onConversationUpdated);
     if (socket.connected) onConnect();
@@ -142,10 +147,10 @@ function SessionBootstrap() {
       socket.off('message:deleted', onMessageDeleted);
       socket.off('message:reaction', onMessageReaction);
       socket.off('message:receipt', onMessageReceipt);
-      socket.off('group:added', onGroupEvent);
-      socket.off('group:updated', onGroupEvent);
-      socket.off('group:members_added', onGroupEvent);
-      socket.off('group:member_removed', onGroupEvent);
+      socket.off('group:added', onGroupAdded);
+      socket.off('group:updated', onGroupUpdated);
+      socket.off('group:members_added', onGroupMembersAdded);
+      socket.off('group:member_removed', onGroupMemberRemoved);
       socket.off('notification:new', onNotification);
       socket.off('conversation:updated', onConversationUpdated);
     };

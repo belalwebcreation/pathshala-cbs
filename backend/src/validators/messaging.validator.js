@@ -24,6 +24,21 @@ export const addGroupMembersSchema = z.object({
   memberIds: z.array(objectIdSchema).min(1).max(50),
 });
 
+export const groupMemberRoleSchema = z.object({
+  role: z.enum(['admin', 'member']),
+});
+
+// Canonical field is conversationId; targetConversationId accepted as alias.
+export const forwardMessageSchema = z
+  .object({
+    conversationId: objectIdSchema.optional(),
+    targetConversationId: objectIdSchema.optional(),
+  })
+  .refine((v) => Boolean(v.conversationId || v.targetConversationId), {
+    message: 'conversationId is required',
+  })
+  .transform((v) => ({ conversationId: v.conversationId || v.targetConversationId }));
+
 export const sendMessageSchema = z.object({
   type: z.enum(MESSAGE_TYPES.filter((t) => t !== 'system')).default('text'),
   content: z.string().trim().max(4000).default(''),

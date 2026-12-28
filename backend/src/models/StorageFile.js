@@ -38,8 +38,15 @@ const storageFileSchema = new mongoose.Schema(
       index: true,
     },
     deletedAt: { type: Date, default: null },
-    // Set only when the anyone-with-link fallback was granted for this file
+    // Set only when the anyone-with-link fallback was granted for this file.
+    // linkPermissionId is the Drive permission id of that anyone-reader
+    // grant, saved so the link can later be revoked (block / unfollow /
+    // kick / auto-clean / delete). Server-side only: never return it (or
+    // the owner token) to any client. Legacy files granted before this
+    // field existed have linkAccessGrantedAt set but no id; revocation
+    // then discovers the anyone permission from Drive by listing.
     linkAccessGrantedAt: { type: Date, default: null },
+    linkPermissionId: { type: String, default: null },
   },
   { timestamps: true }
 );

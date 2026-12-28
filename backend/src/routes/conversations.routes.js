@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
-import { messageRateLimiter } from '../middlewares/rateLimit.middleware.js';
+import { messageRateLimiter, searchRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { messagingService } from '../services/messaging.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -76,6 +76,20 @@ router.get(
     const result = await messagingService.listConversationAttachments(req.params.id, req.user.id, {
       kind: String(req.query.kind || 'media'),
       limit: Math.min(100, Math.max(1, Number(req.query.limit) || 60)),
+    });
+    res.json(result);
+  })
+);
+
+// In-chat search: GET /conversations/:id/messages/search?q=&limit=&before=
+router.get(
+  '/:id/messages/search',
+  searchRateLimiter,
+  asyncHandler(async (req, res) => {
+    const result = await messagingService.searchMessages(req.params.id, req.user.id, {
+      q: String(req.query.q || ''),
+      limit: Math.min(50, Math.max(1, Number(req.query.limit) || 30)),
+      before: req.query.before || null,
     });
     res.json(result);
   })

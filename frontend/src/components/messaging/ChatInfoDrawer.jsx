@@ -38,6 +38,8 @@ export function ChatInfoDrawer({
   const currentUserId = useMessagingStore((s) => s.currentUserId);
   const addGroupMembers = useMessagingStore((s) => s.addGroupMembers);
   const removeGroupMember = useMessagingStore((s) => s.removeGroupMember);
+  const setGroupMemberRole = useMessagingStore((s) => s.setGroupMemberRole);
+  const [roleBusyId, setRoleBusyId] = useState(null);
   const updateGroupInfo = useMessagingStore((s) => s.updateGroupInfo);
   const convId = conversation?.id;
 
@@ -325,6 +327,36 @@ export function ChatInfoDrawer({
                 </Link>
                 <span className="flex items-center gap-1.5 shrink-0">
                   {m.role === 'admin' && <Badge tone="accent">Admin</Badge>}
+                  {isGroupAdmin && String(m.id) !== String(currentUserId) && (
+                    <button
+                      type="button"
+                      disabled={roleBusyId === m.id}
+                      aria-label={
+                        m.role === 'admin'
+                          ? isBangla ? 'অ্যাডমিন থেকে সরান' : 'Demote to member'
+                          : isBangla ? 'অ্যাডমিন করুন' : 'Promote to admin'
+                      }
+                      onClick={() => {
+                        const nextRole = m.role === 'admin' ? 'member' : 'admin';
+                        setRoleBusyId(m.id);
+                        setGroupMemberRole(conversation.id, m.id, nextRole)
+                          .then(() =>
+                            toast.success(
+                              nextRole === 'admin'
+                                ? isBangla ? 'অ্যাডমিন করা হয়েছে।' : 'Promoted to admin.'
+                                : isBangla ? 'সাধারণ সদস্য করা হয়েছে।' : 'Demoted to member.'
+                            )
+                          )
+                          .catch((e) => toast.error(e?.message || 'Failed.'))
+                          .finally(() => setRoleBusyId(null));
+                      }}
+                      className="text-[11px] font-semibold text-[#0084FF] hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      {m.role === 'admin'
+                        ? isBangla ? 'অ্যাডমিন সরান' : 'Demote'
+                        : isBangla ? 'অ্যাডমিন করুন' : 'Make admin'}
+                    </button>
+                  )}
                   {isGroupAdmin && String(m.id) !== String(currentUserId) && (
                     <button type="button" aria-label={isBangla ? 'সদস্য সরান' : 'Remove member'}
                       onClick={() => removeGroupMember(conversation.id, m.id)

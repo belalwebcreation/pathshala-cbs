@@ -316,6 +316,9 @@ export function normalizeMessage(message, currentUserId = '') {
       : null,
     createdAt: message.createdAt,
     edited: Boolean(message.editedAt),
+    forwarded: Boolean(
+      message.forwarded || message.forwardedFromMessageId || message.forwardedFrom
+    ),
     status: message.status || 'sent',
     isMine: currentUserId ? String(sender.id || message.senderId) === String(currentUserId) : false,
     reactions: (message.reactions || []).map((r) => ({
@@ -368,7 +371,14 @@ export function normalizeConversation(conversation, { currentUserId = '', partic
     isMuted: Boolean(membership.isMuted),
     isArchived: Boolean(membership.isArchived),
     unreadCount: membership.unreadCount || 0,
+    // Captured when the chat is opened (before unreadCount is zeroed)
+    // so the "New messages" divider can be placed. Seeded from the
+    // list payload for the initially displayed conversation.
+    initialUnreadCount: membership.unreadCount || 0,
+    initialUnreadAnchorId: null,
     typing: false,
+    typingUserName: '',
+    typingUsers: [],
     lastMessagePreview: conversation.lastMessagePreview || '',
     lastMessageAt: conversation.lastMessageAt || conversation.updatedAt || null,
     messages: conversation.messages || [],
@@ -765,6 +775,27 @@ export const conversationsApi = {
   async sendMessage(id, payload, currentUserId = '') {
     const data = await post(`/conversations/${id}/messages`, payload);
     return normalizeMessage(data.message, currentUserId);
+  },
+  /** In-chat search. Backend route may not exist yet — callers fall
+   *  back to searching already-loaded messages on any failure. */
+  async searchMessages(id, q, currentUserId = '') {
+    const data = await get(`/conversations/${id}/messages/search`, { q });
+    const items = data.items || data.messages || data.results || [];
+    return (Array.isArray(items) ? items : []).map((m) =>
+      normalizeMessage(m, currentUserId)
+    );
+  },
+  /** Forward a message into another (mutual) conversation. */
+  async forwardMessage(id, messageId, targetConversationId, currentUserId = '') {
+    const data = await post(
+      `/messages/${messageId}/forward`,
+      { conversationId: targetConversationId }
+    );
+    return data.message ? normalizeMessage(data.message, currentUserId) : null;
+  },
+  /** Promote/demote a group member: role is 'admin' | 'member'. */
+  async updateMemberRole(id, userId, role) {
+    return patch(`/groups/${id}/members/${userId}/role`, { role });
   },
 };
 

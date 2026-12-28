@@ -6,6 +6,7 @@ import { MessageAttachment } from '../models/MessageAttachment.js';
 import { MessageDeletion } from '../models/MessageDeletion.js';
 import { MessageReaction } from '../models/MessageReaction.js';
 import { MessageReceipt } from '../models/MessageReceipt.js';
+import { StorageFile } from '../models/StorageFile.js';
 import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
 import { emitToConversation, emitToUser, evictUserFromConversation, isUserOnline } from '../sockets/index.js';
@@ -31,6 +32,89 @@ export function attachMessageReactions(items, reactionRows) {
     byMessage.get(key).push({ emoji: r.emoji, by: String(r.userId) });
   }
   return items.map((m) => ({ ...m, reactions: byMessage.get(String(m._id)) || [] }));
+}
+
+/** limit+1 pagination: fetch one extra row to know hasMore exactly. */
+export function pageWithHasMore(rows, limit) {
+  const hasMore = rows.length > limit;
+  return { items: hasMore ? rows.slice(0, limit) : rows, hasMore };
+}
+
+export function escapeSearchRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Read watermark = createdAt of the newest message the member has read.
+ * It never moves backwards (marking an older message read must not make
+ * newer, already-read messages unread again).
+ */
+export function nextReadWatermark(previousWatermark, messageCreatedAt) {
+  const prev = previousWatermark ? new Date(previousWatermark).getTime() : null;
+  const next = new Date(messageCreatedAt).getTime();
+  return new Date(prev != null && prev > next ? prev : next);
+}
+
+/**
+ * Classify messages for bulk status promotion after a markRead.
+ * Private: read once the other member read it. Group: read only once every
+ * other current member read it; partially-read group messages are delivered.
+ * `readersByMessageId`: Map<messageId, Set<userId>> of read-receipt holders.
+ */
+export function classifyReadStatuses(messages, participantIds, readersByMessageId) {
+  const fullyReadIds = [];
+  const deliveredIds = [];
+  const everyone = participantIds.map(String);
+  for (const m of messages) {
+    const needed = everyone.filter((id) => id !== String(m.senderId));
+    if (!needed.length) continue;
+    const readers = readersByMessageId.get(String(m._id)) || new Set();
+    if (needed.every((id) => readers.has(id))) fullyReadIds.push(m._id);
+    else if (needed.length > 1) deliveredIds.push(m._id);
+  }
+  return { fullyReadIds, deliveredIds };
+}
+
+/**
+ * Delete-for-everyone media cleanup hook.
+ * Calls `storageService.revokeLinkAccessForFile({ storageFileId,
+ * attachmentId, messageId, conversationId, requesterId })` when present
+ * (guarded dynamic import — storage.service.js imports this module).
+ * The helper revokes link access only when no live reference remains.
+ * Either way the attachment is marked fileDeletedAt so every client
+ * renders the "file deleted" placeholder instead of the media.
+ */
+export async function cleanupDeletedMessageMedia(msg, userId, deps = {}) {
+  if (!msg?.attachmentId) return { mediaCleanup: 'none' };
+  const attachment = deps.attachment
+    ?? (await MessageAttachment.findById(msg.attachmentId).lean().catch(() => null));
+  let storageService = deps.storageService;
+  if (storageService === undefined) {
+    // Dynamic import: storage.service.js imports this module (cycle).
+    storageService = await import('./storage.service.js')
+      .then((m) => m.storageService)
+      .catch(() => null);
+  }
+  const markDeleted = deps.markAttachmentDeleted
+    ?? ((attachmentId) => MessageAttachment.updateOne(
+      { _id: attachmentId },
+      { $set: { fileDeletedAt: new Date() } }
+    ));
+  if (typeof storageService?.revokeLinkAccessForFile === 'function' && attachment?.storageFileId) {
+    const result = await storageService.revokeLinkAccessForFile({
+      storageFileId: attachment.storageFileId,
+      attachmentId: msg.attachmentId,
+      messageId: msg._id,
+      conversationId: msg.conversationId,
+      requesterId: userId,
+    }).catch(() => null);
+    await Promise.resolve(markDeleted(msg.attachmentId)).catch(() => {});
+    return result?.revoked
+      ? { mediaCleanup: 'revoked' }
+      : { mediaCleanup: 'marked', ...(result?.reason ? { revokeReason: result.reason } : {}) };
+  }
+  await Promise.resolve(markDeleted(msg.attachmentId)).catch(() => {});
+  return { mediaCleanup: 'marked' };
 }
 
 export const FOLLOW_BACK_SYSTEM_MESSAGE =
@@ -207,6 +291,11 @@ const MESSAGE_POPULATE = [
     select: 'content type senderId deletedForAllAt createdAt',
     populate: { path: 'senderId', select: 'fullName username avatarUrl' },
   },
+  {
+    path: 'forwardedFromId',
+    select: 'content type senderId deletedForAllAt createdAt',
+    populate: { path: 'senderId', select: 'fullName username avatarUrl' },
+  },
 ];
 
 async function populatedMessage(messageId) {
@@ -222,6 +311,68 @@ async function emitConversationUpdated(conversationId, extra = {}) {
     });
   }
   return participants;
+}
+
+/**
+ * Recipients for a new message, enforcing private-chat gates
+ * (block / allowMessages / mutual follow). Shared by send + forward.
+ */
+async function resolveRecipientIds(conversation, senderId) {
+  if (conversation.type === 'private') {
+    const otherId = await otherPrivateId(conversation, senderId);
+    if (!otherId) return [];
+    await assertPrivateChatAllowed(senderId, otherId);
+    if (!(await isMutualFollow(senderId, otherId))) throw followBackRequiredError();
+    return [otherId];
+  }
+  const rows = await ConversationParticipant.find({
+    conversationId: conversation._id, userId: { $ne: senderId }, leftAt: null,
+  }).select('userId').lean();
+  return rows.map((r) => r.userId);
+}
+
+/** Create + fan out a message (receipts, unread, preview, socket emits). */
+async function publishMessage({ conversationId, senderId, recipientIds, fields }) {
+  const anyRecipientOnline = recipientIds.some((id) => isUserOnline(id));
+  const message = await Message.create({
+    conversationId,
+    senderId,
+    status: anyRecipientOnline ? 'delivered' : 'sent',
+    ...fields,
+  });
+  if (anyRecipientOnline) {
+    await MessageReceipt.bulkWrite(
+      recipientIds.filter((id) => isUserOnline(id)).map((uid) => ({
+        updateOne: {
+          filter: { messageId: message._id, userId: uid },
+          update: { $setOnInsert: { deliveredAt: new Date() } },
+          upsert: true,
+        },
+      }))
+    ).catch(() => {});
+  }
+  const preview = (fields.content || `[${fields.type}]`).slice(0, 140);
+  await Promise.all([
+    Conversation.updateOne(
+      { _id: conversationId },
+      { $set: { lastMessageId: message._id, lastMessagePreview: preview, lastMessageAt: new Date() } }
+    ),
+    ConversationParticipant.updateMany(
+      { conversationId, userId: { $ne: senderId }, leftAt: null },
+      { $inc: { unreadCount: 1 } }
+    ),
+  ]);
+  const populated = await populatedMessage(message._id);
+  emitToConversation(conversationId, 'message:new', {
+    conversationId: String(conversationId),
+    message: populated,
+  });
+  await emitConversationUpdated(conversationId, {
+    lastMessagePreview: preview,
+    lastMessageAt: populated.createdAt,
+    senderId: String(senderId),
+  });
+  return populated;
 }
 
 /** Strip presence a user chose to hide (showOnlineStatus/showLastSeen). */
@@ -393,15 +544,18 @@ export const messagingService = {
         : {}),
     };
 
-    const [items, total] = await Promise.all([
+    // limit+1: one extra row tells us hasMore exactly (a full page no
+    // longer falsely claims another page exists).
+    const [rows, total] = await Promise.all([
       Message.find(filter)
         .populate(MESSAGE_POPULATE)
         .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
-        .limit(limit)
+        .limit(limit + 1)
         .lean(),
       Message.countDocuments({ conversationId }),
     ]);
+    const { items, hasMore } = pageWithHasMore(rows, limit);
 
     const reactionRows = items.length
       ? await MessageReaction.find({ messageId: { $in: items.map((m) => m._id) } })
@@ -411,8 +565,49 @@ export const messagingService = {
     return {
       items: ordered,
       page, limit, total,
-      hasMore: items.length === limit,
+      hasMore,
       nextCursor: ordered.length ? ordered[0].createdAt : null,
+    };
+  },
+
+  /**
+   * In-chat search: substring match (case-insensitive, regex-escaped) over
+   * message content/captions in ONE conversation. Newest first; page
+   * backwards with `before` = nextCursor from the previous response.
+   */
+  async searchMessages(conversationId, userId, { q = '', limit = 30, before = null } = {}) {
+    await assertParticipant(conversationId, userId);
+    const query = String(q || '').trim();
+    if (!query) {
+      throw ApiError.badRequest('Search query is required', null, 'SEARCH_QUERY_REQUIRED');
+    }
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 30));
+    const deletedRows = await MessageDeletion.find({
+      userId,
+      $or: [{ conversationId }, { conversationId: null }],
+    }).select('messageId').lean();
+    const deletedIds = deletedRows.map((d) => d.messageId);
+    const beforeDate = before ? new Date(before) : null;
+    const rows = await Message.find({
+      conversationId,
+      deletedForAllAt: null,
+      content: { $regex: escapeSearchRegex(query), $options: 'i' },
+      ...(deletedIds.length ? { _id: { $nin: deletedIds } } : {}),
+      ...(beforeDate && !Number.isNaN(beforeDate.getTime())
+        ? { createdAt: { $lt: beforeDate } }
+        : {}),
+    })
+      .populate(MESSAGE_POPULATE)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(safeLimit + 1)
+      .lean();
+    const { items, hasMore } = pageWithHasMore(rows, safeLimit);
+    return {
+      items, // newest first
+      query,
+      limit: safeLimit,
+      hasMore,
+      nextCursor: items.length ? items[items.length - 1].createdAt : null,
     };
   },
 
@@ -421,14 +616,16 @@ export const messagingService = {
     await assertParticipant(conversationId, userId);
     const types = kind === 'files' ? ['document']
       : kind === 'voice' ? ['voice', 'audio'] : ['image', 'video'];
-    const items = await Message.find({
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const rows = await Message.find({
       conversationId, type: { $in: types }, attachmentId: { $ne: null }, deletedForAllAt: null,
     })
       .populate(MESSAGE_POPULATE)
       .sort({ createdAt: -1 })
-      .limit(Math.min(100, Math.max(1, limit)))
+      .limit(safeLimit + 1)
       .lean();
-    return { items: items.reverse(), kind };
+    const { items, hasMore } = pageWithHasMore(rows, safeLimit);
+    return { items: items.reverse(), kind, hasMore };
   },
 
   async sendMessage(conversationId, senderId, data) {
@@ -444,20 +641,7 @@ export const messagingService = {
       throw ApiError.badRequest('System messages cannot be sent by members');
     }
 
-    let recipientIds = [];
-    if (conversation.type === 'private') {
-      const otherId = await otherPrivateId(conversation, senderId);
-      if (otherId) {
-        await assertPrivateChatAllowed(senderId, otherId);
-        if (!(await isMutualFollow(senderId, otherId))) throw followBackRequiredError();
-        recipientIds = [otherId];
-      }
-    } else {
-      const rows = await ConversationParticipant.find({
-        conversationId, userId: { $ne: senderId }, leftAt: null,
-      }).select('userId').lean();
-      recipientIds = rows.map((r) => r.userId);
-    }
+    const recipientIds = await resolveRecipientIds(conversation, senderId);
 
     if (data.type === 'text' && !data.content) {
       throw ApiError.badRequest('Message content cannot be empty');
@@ -479,59 +663,89 @@ export const messagingService = {
       if (!target) throw ApiError.badRequest('Reply target is not in this conversation', null, 'REPLY_TARGET_INVALID');
     }
 
-    const anyRecipientOnline = recipientIds.some((id) => isUserOnline(id));
-    const message = await Message.create({
+    return publishMessage({
       conversationId,
       senderId,
-      type: data.type,
-      content: data.content || '',
-      replyToMessageId: data.replyToMessageId || null,
-      attachmentId: data.attachmentId || null,
-      status: anyRecipientOnline ? 'delivered' : 'sent',
+      recipientIds,
+      fields: {
+        type: data.type,
+        content: data.content || '',
+        replyToMessageId: data.replyToMessageId || null,
+        attachmentId: data.attachmentId || null,
+      },
     });
-    if (anyRecipientOnline) {
-      await MessageReceipt.bulkWrite(
-        recipientIds.filter((id) => isUserOnline(id)).map((uid) => ({
-          updateOne: {
-            filter: { messageId: message._id, userId: uid },
-            update: { $setOnInsert: { deliveredAt: new Date() } },
-            upsert: true,
-          },
-        }))
-      ).catch(() => {});
+  },
+
+  /**
+   * Forward a message into another conversation the user belongs to.
+   * Same gates as sending there (group onlyAdminsCanSend, private mutual
+   * follow / block / allowMessages). Media gets a fresh attachment +
+   * StorageFile reference row scoped to the TARGET conversation (same
+   * provider file, original owner), so target members pass the storage
+   * access membership check without gaining access to the source chat.
+   */
+  async forwardMessage(messageId, userId, targetConversationId) {
+    const source = await Message.findById(messageId).lean();
+    if (!source || source.deletedForAllAt) throw ApiError.notFound('Message not found');
+    if (source.type === 'system') {
+      throw ApiError.badRequest('System messages cannot be forwarded', null, 'FORWARD_NOT_ALLOWED');
+    }
+    await assertParticipant(source.conversationId, userId);
+    const member = await assertParticipant(targetConversationId, userId);
+    const target = await Conversation.findById(targetConversationId).lean();
+    if (!target) throw ApiError.notFound('Conversation not found');
+    if (target.type === 'group' && target.onlyAdminsCanSend && member.role !== 'admin') {
+      throw ApiError.forbidden('Only group admins can send messages in this group');
+    }
+    const recipientIds = await resolveRecipientIds(target, userId);
+
+    let attachmentId = null;
+    if (source.attachmentId) {
+      const attachment = await MessageAttachment.findById(source.attachmentId).lean();
+      if (!attachment || attachment.fileDeletedAt) {
+        throw ApiError.badRequest('This media is no longer available to forward', null, 'FORWARD_MEDIA_DELETED');
+      }
+      const file = await StorageFile.findById(attachment.storageFileId).lean();
+      if (!file || file.status !== 'active') {
+        throw ApiError.badRequest('This media is no longer available to forward', null, 'FORWARD_MEDIA_DELETED');
+      }
+      const fileRef = await StorageFile.create({
+        ownerId: file.ownerId,
+        conversationId: targetConversationId,
+        provider: file.provider,
+        providerFileId: file.providerFileId,
+        originalName: file.originalName,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+        isPublic: false,
+        referenceCount: 1,
+        status: 'active',
+      });
+      const copy = await MessageAttachment.create({
+        conversationId: targetConversationId,
+        ownerId: attachment.ownerId,
+        storageFileId: fileRef._id,
+        fileName: attachment.fileName,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+        durationSeconds: attachment.durationSeconds ?? null,
+      });
+      attachmentId = copy._id;
+    } else if (source.type !== 'text') {
+      throw ApiError.badRequest('This message has no media to forward', null, 'FORWARD_NOT_ALLOWED');
     }
 
-    const preview = (data.content || `[${data.type}]`).slice(0, 140);
-    await Promise.all([
-      Conversation.updateOne(
-        { _id: conversationId },
-        {
-          $set: {
-            lastMessageId: message._id,
-            lastMessagePreview: preview,
-            lastMessageAt: new Date(),
-          },
-        }
-      ),
-      ConversationParticipant.updateMany(
-        { conversationId, userId: { $ne: senderId }, leftAt: null },
-        { $inc: { unreadCount: 1 } }
-      ),
-    ]);
-
-    const populated = await populatedMessage(message._id);
-    emitToConversation(conversationId, 'message:new', {
-      conversationId: String(conversationId),
-      message: populated,
+    return publishMessage({
+      conversationId: targetConversationId,
+      senderId: userId,
+      recipientIds,
+      fields: {
+        type: source.type,
+        content: source.content || '',
+        attachmentId,
+        forwardedFromId: source._id,
+      },
     });
-    // Badge/preview for participants who do not have this chat open.
-    await emitConversationUpdated(conversationId, {
-      lastMessagePreview: preview,
-      lastMessageAt: populated.createdAt,
-      senderId: String(senderId),
-    });
-
-    return populated;
   },
 
   async editMessage(messageId, userId, content) {
@@ -575,6 +789,7 @@ export const messagingService = {
       msg.content = '';
       msg.deletedForAllAt = new Date();
       await msg.save();
+      const { mediaCleanup } = await cleanupDeletedMessageMedia(msg, userId);
       const conversation = await Conversation.findById(msg.conversationId).select('lastMessageId').lean();
       if (conversation && String(conversation.lastMessageId) === String(msg._id)) {
         await Conversation.updateOne(
@@ -588,7 +803,7 @@ export const messagingService = {
         messageId: String(msg._id),
         forEveryone: true,
       });
-      return { deleted: true, forEveryone: true };
+      return { deleted: true, forEveryone: true, mediaCleanup };
     }
 
     await MessageDeletion.updateOne(
@@ -636,58 +851,124 @@ export const messagingService = {
   async markRead(messageId, userId) {
     const msg = await Message.findById(messageId).lean();
     if (!msg) throw ApiError.notFound('Message not found');
-    await assertParticipant(msg.conversationId, userId);
+    const participant = await assertParticipant(msg.conversationId, userId);
 
     const now = new Date();
     const me = await User.findById(userId).select('privacy.readReceipts').lean();
     const receiptsVisible = me?.privacy?.readReceipts !== false;
+    // Watermark of the newest message already read; only messages after it
+    // (and up to this one) are newly read. Legacy rows have no watermark:
+    // fall back to a receipt anti-join aggregate, once, then it is set.
+    const prevWatermark = participant.lastReadMessageAt || null;
+    const watermark = nextReadWatermark(prevWatermark, msg.createdAt);
+    const advancing = !prevWatermark || new Date(msg.createdAt) > new Date(prevWatermark);
 
-    // Everything up to this message (from others) becomes read; anything
-    // newer keeps counting as unread instead of being wiped to zero.
-    const unreadUpTo = await Message.find({
-      conversationId: msg.conversationId,
-      senderId: { $ne: userId },
-      createdAt: { $lte: msg.createdAt },
-      deletedForAllAt: null,
-    }).select('_id senderId').lean();
-    if (receiptsVisible && unreadUpTo.length) {
-      await MessageReceipt.bulkWrite(unreadUpTo.map((m) => ({
-        updateOne: {
-          filter: { messageId: m._id, userId },
-          update: { $set: { readAt: now }, $setOnInsert: { deliveredAt: now } },
-          upsert: true,
-        },
-      }))).catch(() => {});
+    let unreadUpTo = [];
+    if (receiptsVisible && advancing) {
+      // ObjectIds (not strings) so the aggregate $match casts correctly.
+      const baseFilter = {
+        conversationId: msg.conversationId,
+        senderId: { $ne: participant.userId },
+        deletedForAllAt: null,
+      };
+      if (prevWatermark) {
+        unreadUpTo = await Message.find({
+          ...baseFilter,
+          createdAt: { $gt: new Date(prevWatermark), $lte: msg.createdAt },
+        }).select('_id senderId').lean();
+      } else {
+        unreadUpTo = await Message.aggregate([
+          { $match: { ...baseFilter, createdAt: { $lte: msg.createdAt } } },
+          {
+            $lookup: {
+              from: MessageReceipt.collection.name,
+              let: { mid: '$_id' },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [
+                        { $eq: ['$messageId', '$$mid'] },
+                        { $eq: ['$userId', participant.userId] },
+                        { $ne: ['$readAt', null] },
+                      ],
+                    },
+                  },
+                },
+                { $limit: 1 },
+              ],
+              as: 'myReceipt',
+            },
+          },
+          { $match: { myReceipt: { $eq: [] } } },
+          { $project: { _id: 1, senderId: 1 } },
+        ]);
+      }
+      if (unreadUpTo.length) {
+        await MessageReceipt.bulkWrite(unreadUpTo.map((m) => ({
+          updateOne: {
+            filter: { messageId: m._id, userId },
+            update: { $set: { readAt: now }, $setOnInsert: { deliveredAt: now } },
+            upsert: true,
+          },
+        }))).catch(() => {});
+      }
     }
+
+    // Anything newer than the watermark keeps counting as unread.
     const remainingUnread = await Message.countDocuments({
       conversationId: msg.conversationId,
       senderId: { $ne: userId },
-      createdAt: { $gt: msg.createdAt },
+      createdAt: { $gt: watermark },
       deletedForAllAt: null,
     });
     await ConversationParticipant.updateOne(
       { conversationId: msg.conversationId, userId },
-      { $set: { unreadCount: remainingUnread, lastReadAt: now } }
+      {
+        $set: {
+          unreadCount: remainingUnread,
+          lastReadMessageAt: watermark,
+          ...(advancing ? { lastReadAt: now } : {}),
+        },
+      }
     );
 
     if (receiptsVisible && unreadUpTo.length) {
-      // Private: read. Group: read only once every other member read it.
-      const others = await ConversationParticipant.find({
-        conversationId: msg.conversationId, leftAt: null,
-      }).select('userId').lean();
-      for (const m of unreadUpTo) {
-        const needed = others.map((o) => String(o.userId)).filter((id) => id !== String(m.senderId));
-        const readCount = await MessageReceipt.countDocuments({
-          messageId: m._id, userId: { $in: needed }, readAt: { $ne: null },
-        });
-        if (needed.length && readCount >= needed.length) {
-          await Message.updateOne({ _id: m._id }, { $set: { status: 'read' } });
-        } else if (needed.length > 1) {
-          await Message.updateOne(
-            { _id: m._id, status: 'sent' }, { $set: { status: 'delivered' } }
-          );
-        }
-      }
+      // Bulk status promotion: ONE receipt aggregate + two updateMany,
+      // instead of a countDocuments + updateOne per message (N+1).
+      const [participants, receiptRows] = await Promise.all([
+        ConversationParticipant.find({
+          conversationId: msg.conversationId, leftAt: null,
+        }).select('userId').lean(),
+        MessageReceipt.aggregate([
+          {
+            $match: {
+              messageId: { $in: unreadUpTo.map((m) => m._id) },
+              readAt: { $ne: null },
+            },
+          },
+          { $group: { _id: '$messageId', readers: { $addToSet: '$userId' } } },
+        ]),
+      ]);
+      const readersByMessageId = new Map(
+        receiptRows.map((r) => [String(r._id), new Set(r.readers.map(String))])
+      );
+      const { fullyReadIds, deliveredIds } = classifyReadStatuses(
+        unreadUpTo,
+        participants.map((p) => p.userId),
+        readersByMessageId
+      );
+      await Promise.all([
+        fullyReadIds.length
+          ? Message.updateMany({ _id: { $in: fullyReadIds } }, { $set: { status: 'read' } })
+          : null,
+        deliveredIds.length
+          ? Message.updateMany(
+              { _id: { $in: deliveredIds }, status: 'sent' },
+              { $set: { status: 'delivered' } }
+            )
+          : null,
+      ]);
       emitToConversation(msg.conversationId, 'message:receipt', {
         conversationId: String(msg.conversationId),
         messageId: String(messageId),
@@ -817,6 +1098,10 @@ export const messagingService = {
       { $set: { leftAt: new Date() } }
     );
     evictUserFromConversation(targetUserId, groupId);
+    // Kill anyone-with-link media access for the removed/left member.
+    import('./storage.service.js')
+      .then((m) => m.storageService?.revokeLinkAccessForConversationUser?.(groupId, targetUserId))
+      .catch(() => {});
     emitToUser(targetUserId, 'group:member_removed', {
       groupId: String(groupId), userId: String(targetUserId),
     });
@@ -825,5 +1110,54 @@ export const messagingService = {
       userId: String(targetUserId),
     });
     return { removed: true };
+  },
+
+  /**
+   * Promote a group member to admin or demote an admin to member.
+   * Actor must be a current group admin; the last admin cannot be
+   * demoted (including self-demotion) — promote someone else first.
+   */
+  async setGroupMemberRole(groupId, actorId, targetUserId, role) {
+    if (!['admin', 'member'].includes(role)) {
+      throw ApiError.badRequest('role must be "admin" or "member"', null, 'INVALID_ROLE');
+    }
+    const group = await Conversation.findOne({ _id: groupId, type: 'group' }).select('_id').lean();
+    if (!group) throw ApiError.notFound('Group not found');
+    const actor = await assertParticipant(groupId, actorId);
+    if (actor.role !== 'admin') {
+      throw ApiError.forbidden('Only group administrators can change member roles', 'GROUP_ADMIN_REQUIRED');
+    }
+    const target = await ConversationParticipant.findOne({
+      conversationId: groupId, userId: targetUserId, leftAt: null,
+    }).lean();
+    if (!target) throw ApiError.notFound('Member not found in this group');
+    if (target.role === role) {
+      return { groupId: String(groupId), userId: String(targetUserId), role, changed: false };
+    }
+    if (role === 'member') {
+      const adminCount = await ConversationParticipant.countDocuments({
+        conversationId: groupId, role: 'admin', leftAt: null,
+      });
+      if (adminCount <= 1) {
+        throw ApiError.badRequest(
+          'The last admin cannot be demoted. Make another member admin first.',
+          null, 'LAST_ADMIN'
+        );
+      }
+    }
+    await ConversationParticipant.updateOne(
+      { conversationId: groupId, userId: targetUserId, leftAt: null },
+      { $set: { role } }
+    );
+    const payload = {
+      groupId: String(groupId),
+      conversationId: String(groupId),
+      userId: String(targetUserId),
+      role,
+      actorId: String(actorId),
+    };
+    emitToConversation(groupId, 'group:member_role', payload);
+    emitToUser(targetUserId, 'group:member_role', payload);
+    return { groupId: String(groupId), userId: String(targetUserId), role, changed: true };
   },
 };

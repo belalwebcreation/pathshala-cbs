@@ -4,27 +4,51 @@ import { toast } from 'sonner';
 import { storageApi } from '@/services/api';
 import { cn } from '@/utils/cn';
 
-// Blob cache: fileId -> object URL. Bytes travel browser <-> Google Drive
-// directly (fetch with short-lived token), never through our server.
-const blobCache = new Map();
+// Media-src cache: fileId -> src for the <img>/<video>/<audio> element
+// (a direct Google URL in link mode, an object URL in own-token mode).
+// Bytes always travel browser <-> Google Drive directly, never through
+// our server (no Render bandwidth).
+const mediaSrcCache = new Map();
 const pending = new Map();
 
-async function fetchDriveBlobUrl(storageFileId) {
-  if (blobCache.has(storageFileId)) return blobCache.get(storageFileId);
+function evictCachedSrc(storageFileId) {
+  const cached = mediaSrcCache.get(storageFileId);
+  if (cached?.startsWith('blob:')) URL.revokeObjectURL(cached);
+  mediaSrcCache.delete(storageFileId);
+}
+
+/**
+ * Resolve the element src for one attachment, by access mode:
+ * - anyone_with_link: return streamUrl AS-IS for direct element src.
+ *   Never fetch() it: drive.usercontent.google.com sends no CORS
+ *   headers, so a fetch/blob read fails even though the same URL loads
+ *   fine as an img/video/audio src. No token is involved at all.
+ * - own_google_account: accessToken is the requester's OWN short-lived
+ *   Drive token (never the sender's/owner's); fetch with Authorization
+ *   and play the resulting blob URL, since elements cannot send headers.
+ * Older access responses without accessMode fall back to token presence.
+ */
+async function resolveInlineMediaSrc(storageFileId) {
+  if (mediaSrcCache.has(storageFileId)) return mediaSrcCache.get(storageFileId);
   if (pending.has(storageFileId)) return pending.get(storageFileId);
   const job = (async () => {
     const access = await storageApi.fileAccess(storageFileId);
     if (!access?.streamUrl) throw new Error('Stream unavailable');
-    // accessToken, when present, is the requester's OWN Drive token;
-    // anyone-with-link fallback needs no token. Never a sender token.
-    const res = await fetch(access.streamUrl, access.accessToken
-      ? { headers: { Authorization: `Bearer ${access.accessToken}` } }
-      : undefined);
-    if (!res.ok) throw new Error(`Drive stream failed (${res.status})`);
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    blobCache.set(storageFileId, url);
-    return url;
+    const linkMode = access.accessMode
+      ? access.accessMode === 'anyone_with_link'
+      : !access.accessToken;
+    let src;
+    if (linkMode) {
+      src = access.streamUrl;
+    } else {
+      const res = await fetch(access.streamUrl, {
+        headers: { Authorization: `Bearer ${access.accessToken}` },
+      });
+      if (!res.ok) throw new Error(`Drive stream failed (${res.status})`);
+      src = URL.createObjectURL(await res.blob());
+    }
+    mediaSrcCache.set(storageFileId, src);
+    return src;
   })();
   pending.set(storageFileId, job);
   try { return await job; } finally { pending.delete(storageFileId); }
@@ -52,7 +76,9 @@ export function InlineVoicePlayer({ attachment, isMine, isBangla, compact = fals
     try {
       if (!audio.src) {
         setLoading(true);
-        audio.src = await fetchDriveBlobUrl(attachment.storageFileId);
+        // Link mode: direct streamUrl as audio src (no fetch/CORS).
+        // Own-token mode: blob URL fetched with the requester's token.
+        audio.src = await resolveInlineMediaSrc(attachment.storageFileId);
       }
       await audio.play();
       setPlaying(true);
@@ -71,6 +97,15 @@ export function InlineVoicePlayer({ attachment, isMine, isBangla, compact = fals
         onTimeUpdate={(e) => setCurrent(e.target.currentTime)}
         onLoadedMetadata={(e) => setDuration(e.target.duration)}
         onEnded={() => { setPlaying(false); setCurrent(0); }}
+        onError={() => {
+          // e.g. link revoked since resolve: drop the cached src so the
+          // next tap re-resolves access instead of replaying a dead URL.
+          if (audioRef.current?.src) {
+            evictCachedSrc(attachment.storageFileId);
+            audioRef.current.removeAttribute('src');
+          }
+          setPlaying(false); setLoading(false);
+        }}
         onPause={() => setPlaying(false)} />
       <button type="button" onClick={toggle} disabled={loading}
         aria-label={playing ? 'Pause voice message' : 'Play voice message'}
@@ -124,7 +159,8 @@ export function InlineImage({ attachment, isBangla }) {
   useEffect(() => {
     if (src || !near || !attachment?.storageFileId) return;
     let alive = true;
-    fetchDriveBlobUrl(attachment.storageFileId)
+    // Link mode src is the direct streamUrl on the <img> (no fetch).
+    resolveInlineMediaSrc(attachment.storageFileId)
       .then((url) => alive && setSrc(url))
       .catch(() => alive && setFailed(true));
     return () => { alive = false; };
@@ -134,7 +170,9 @@ export function InlineImage({ attachment, isBangla }) {
   return (
     <>
       <button type="button" onClick={() => setZoom(true)} className="cursor-zoom-in">
-        <img src={src} alt={attachment.name || ''} loading="lazy" className="rounded-2xl max-h-60 w-full object-cover border border-black/10" />
+        <img src={src} alt={attachment.name || ''} loading="lazy"
+          onError={() => { evictCachedSrc(attachment.storageFileId); setFailed(true); }}
+          className="rounded-2xl max-h-60 w-full object-cover border border-black/10" />
       </button>
       {zoom && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/85 p-4" onClick={() => setZoom(false)} role="dialog" aria-label="Image preview">
@@ -171,11 +209,20 @@ export function InlineVideo({ attachment, isBangla }) {
     return () => { alive = false; clearTimeout(retry); };
   }, [attachment?.storageFileId, near]);
   const load = async () => {
-    try { setLoading(true); setSrc(await fetchDriveBlobUrl(attachment.storageFileId)); }
+    // Link mode src is the direct streamUrl on the <video> (no fetch).
+    try { setLoading(true); setSrc(await resolveInlineMediaSrc(attachment.storageFileId)); }
     catch (e) { toast.error(e?.message || (isBangla ? 'ভিডিওটি চালানো যায়নি।' : 'Could not play video.')); }
     finally { setLoading(false); }
   };
-  if (src) return <video src={src} poster={poster || undefined} controls autoPlay playsInline className="max-h-72 w-full rounded-2xl bg-black" />;
+  if (src) return (
+    <video src={src} poster={poster || undefined} controls autoPlay playsInline
+      onError={() => {
+        evictCachedSrc(attachment.storageFileId);
+        setSrc('');
+        toast.error(isBangla ? 'ভিডিওটি চালানো যায়নি।' : 'Could not play video.');
+      }}
+      className="max-h-72 w-full rounded-2xl bg-black" />
+  );
   return (
     <button ref={wrapRef} type="button" onClick={load} disabled={loading} aria-label={isBangla ? 'ভিডিও চালান' : 'Play video'}
       className="relative block h-40 w-60 max-w-full overflow-hidden rounded-2xl bg-gradient-to-br from-slate-700 to-slate-900 text-white cursor-pointer">

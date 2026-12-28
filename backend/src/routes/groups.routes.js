@@ -6,6 +6,7 @@ import { asyncHandler } from '../utils/asyncHandler.js';
 import {
   addGroupMembersSchema,
   createGroupSchema,
+  groupMemberRoleSchema,
   updateGroupSchema,
 } from '../validators/messaging.validator.js';
 
@@ -51,6 +52,21 @@ router.delete(
       req.params.id,
       req.user.id,
       req.params.userId
+    );
+    res.json(result);
+  })
+);
+
+// Promote/demote: PATCH /groups/:id/members/:userId/role { role: 'admin'|'member' }
+router.patch(
+  '/:id/members/:userId/role',
+  validate(groupMemberRoleSchema),
+  asyncHandler(async (req, res) => {
+    const result = await messagingService.setGroupMemberRole(
+      req.params.id,
+      req.user.id,
+      req.params.userId,
+      req.body.role
     );
     res.json(result);
   })

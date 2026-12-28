@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { Follow } from '../models/Follow.js';
 import { Notification } from '../models/Notification.js';
 import { User } from '../models/User.js';
-import { emitToUser } from '../sockets/index.js';
+import { emitToUser, refreshPresenceForUser } from '../sockets/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -198,6 +198,11 @@ export const userService = {
       .lean();
 
     if (!updated) throw ApiError.notFound('User not found');
+    // Presence privacy takes effect on live sockets immediately, not on
+    // the next reconnect (partners get a corrected presence:update).
+    if ('privacy.showOnlineStatus' in setOps || 'privacy.showLastSeen' in setOps) {
+      refreshPresenceForUser(userId).catch(() => {});
+    }
     return updated.privacy;
   },
 
@@ -217,6 +222,9 @@ export const userService = {
       ]);
       // Any existing direct conversation is kept but hidden/blocked by the
       // mutual-follow gate until they follow each other again.
+      import('./storage.service.js')
+        .then((m) => m.storageService?.revokeLinkAccessBetweenUsers?.(followerId, targetId))
+        .catch(() => {});
       return { following: false, mutual: false };
     }
 
