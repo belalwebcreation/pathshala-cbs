@@ -109,16 +109,27 @@ async function getValidDriveAccessToken(userId) {
  * so a later authorized access can re-grant cleanly. Throws on Drive/DB
  * failure; bulk/delete callers below treat it as best-effort per file.
  */
-export async function revokeLinkAccess(file, { accessToken = null } = {}) {
-  if (!file || (!file.linkPermissionId && !file.linkAccessGrantedAt)) {
-    return { revoked: false, reason: 'no_link_access' };
-  }
-  const token = accessToken || (await getValidDriveAccessToken(file.ownerId)).accessToken;
-  const drive = getStorageProvider(file.provider || 'google_drive');
-  const permissionId = file.linkPermissionId || null;
-  const result = typeof drive.revokeLinkAccess === 'function'
-    ? await drive.revokeLinkAccess({ accessToken: token, providerFileId: file.providerFileId, permissionId })
-    : await drive.revokeFileAccess({ accessToken: token, providerFileId: file.providerFileId, permissionId });
+/**
+ * Forwarding creates a second StorageFile row for the SAME Drive file
+ * (same providerFileId, scoped to the target conversation). The Drive
+ * file and its anyone-link permission are therefore shared between
+ * rows: deleting/revoking through one row must not break another
+ * chat's still-active copy. Count those sibling rows before any
+ * Drive-side delete/revoke. `excludeRowIds` lets a bulk caller that is
+ * removing every row in a batch ignore its own batch-mates.
+ */
+export async function countOtherActiveStorageFileRows(file, { excludeRowIds = [] } = {}) {
+  if (!file?.providerFileId) return 0;
+  const excluded = [...new Map([file._id, ...excludeRowIds].filter(Boolean).map((id) => [String(id), id])).values()];
+  return StorageFile.countDocuments({
+    provider: file.provider || 'google_drive',
+    providerFileId: file.providerFileId,
+    status: 'active',
+    ...(excluded.length ? { _id: { $nin: excluded } } : {}),
+  });
+}
+
+async function clearLinkAccessFields(file) {
   file.linkPermissionId = null;
   file.linkAccessGrantedAt = null;
   if (typeof file.save === 'function') {
@@ -129,6 +140,28 @@ export async function revokeLinkAccess(file, { accessToken = null } = {}) {
       { $set: { linkPermissionId: null, linkAccessGrantedAt: null } }
     );
   }
+}
+
+export async function revokeLinkAccess(file, { accessToken = null, excludeRowIds = [] } = {}) {
+  if (!file || (!file.linkPermissionId && !file.linkAccessGrantedAt)) {
+    return { revoked: false, reason: 'no_link_access' };
+  }
+  // Shared forwarded copy still active elsewhere: the anyone-link
+  // permission belongs to the shared Drive file, so revoking it here
+  // would break that other chat. Only forget this row's link state;
+  // the last remaining row revokes for real.
+  const sharedRows = await countOtherActiveStorageFileRows(file, { excludeRowIds });
+  if (sharedRows > 0) {
+    await clearLinkAccessFields(file);
+    return { revoked: false, reason: 'shared_provider_file', sharedRows };
+  }
+  const token = accessToken || (await getValidDriveAccessToken(file.ownerId)).accessToken;
+  const drive = getStorageProvider(file.provider || 'google_drive');
+  const permissionId = file.linkPermissionId || null;
+  const result = typeof drive.revokeLinkAccess === 'function'
+    ? await drive.revokeLinkAccess({ accessToken: token, providerFileId: file.providerFileId, permissionId })
+    : await drive.revokeFileAccess({ accessToken: token, providerFileId: file.providerFileId, permissionId });
+  await clearLinkAccessFields(file);
   return {
     revoked: result?.revoked !== false,
     permissionIds: result?.permissionIds || (permissionId ? [permissionId] : []),
@@ -169,6 +202,9 @@ async function revokeLinkAccessForFiles(files) {
       }
       const { revoked } = await revokeLinkAccess(file, {
         accessToken: await tokenByOwner.get(ownerKey),
+        // Rows in this same batch are all being revoked together, so
+        // they must not count as "shared elsewhere" for each other.
+        excludeRowIds: files.map((f) => f._id),
       });
       if (revoked) revokedCount += 1;
     } catch {
@@ -245,12 +281,16 @@ export async function revokeLinkAccessForFile({
       ...(attachmentId ? { _id: { $ne: attachmentId } } : {}),
       fileDeletedAt: null,
     }).catch(() => 0);
-    if (otherReferences > 0 || file.referenceCount > 1) {
+    const sharedRows = await countOtherActiveStorageFileRows(file).catch(() => 0);
+    if (otherReferences > 0 || file.referenceCount > 1 || sharedRows > 0) {
       if (file.referenceCount > 1) {
         file.referenceCount -= 1;
         await file.save().catch(() => {});
       }
-      return { revoked: false, reason: 'still_referenced', referenceCount: file.referenceCount };
+      return {
+        revoked: false, reason: 'still_referenced',
+        referenceCount: file.referenceCount, sharedRows,
+      };
     }
     return await revokeLinkAccess(file);
   } catch {
@@ -607,6 +647,27 @@ export const storageService = {
     //    Trade-off (reported): anyone who obtains the unguessable file
     //    link can view that one file; no Drive account access is exposed.
     if (!file.linkPermissionId) {
+      // Forwarded copies share one Drive file + one anyone-link grant:
+      // reuse a sibling row's saved permission id instead of stacking a
+      // duplicate grant on the same Drive file.
+      const sibling = await StorageFile.findOne({
+        provider: file.provider,
+        providerFileId: file.providerFileId,
+        status: 'active',
+        _id: { $ne: file._id },
+        linkPermissionId: { $type: 'string', $ne: '' },
+      }).lean().catch(() => null);
+      if (sibling?.linkPermissionId) {
+        await StorageFile.updateOne(
+          { _id: file._id },
+          {
+            $set: {
+              linkAccessGrantedAt: sibling.linkAccessGrantedAt || new Date(),
+              linkPermissionId: sibling.linkPermissionId,
+            },
+          }
+        );
+      } else {
       // Also backfills the permission id for legacy files granted before
       // it was persisted. Persist BEFORE returning the link: if the id
       // cannot be saved, fail closed rather than hand out a link that
@@ -623,6 +684,7 @@ export const storageService = {
           },
         }
       );
+      }
     }
     const access = await drive.getAuthorizedFileAccess({
       accessToken: ownerToken, providerFileId: file.providerFileId, linkAccess: true,
@@ -702,26 +764,47 @@ export const storageService = {
     const { accessToken } = await getValidDriveAccessToken(userId);
     const drive = getStorageProvider('google_drive');
     let deletedCount = 0; let freedBytes = 0; let failedCount = 0;
+    // Forwarded copies are extra rows for the same Drive file. Group by
+    // providerFileId so the Drive file is deleted at most once, and only
+    // when no active row OUTSIDE this batch still references it (another
+    // chat's copy must keep working). Rows in the batch are all marked
+    // deleted either way; freed bytes count once per Drive file.
+    const groups = new Map();
     for (const file of files) {
+      const key = file.providerFileId;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(file);
+    }
+    for (const group of groups.values()) {
       try {
-        // Revoke the anyone-link first (best-effort): deleting the file
-        // is stronger, but if the delete then fails the public link
-        // must not stay live. revokeLinkAccess persists the clearing,
-        // so a surviving file can cleanly re-grant on next access.
-        await revokeLinkAccess(file, { accessToken }).catch(() => {});
-        await drive.deleteFile({ accessToken, providerFileId: file.providerFileId });
-        file.status = 'deleted'; file.referenceCount = 0; file.deletedAt = new Date();
-        file.linkPermissionId = null; file.linkAccessGrantedAt = null;
-        await file.save();
-        await MessageAttachment.updateMany(
-          { storageFileId: file._id, ownerId: userId },
-          { $set: { fileDeletedAt: new Date() } }
-        );
-        await StoragePermission.updateMany(
-          { storageFileId: file._id }, { $set: { status: 'revoked' } }
-        ).catch(() => {});
-        deletedCount += 1; freedBytes += file.sizeBytes || 0;
-      } catch { failedCount += 1; }
+        const sharedRows = await countOtherActiveStorageFileRows(group[0], {
+          excludeRowIds: group.map((f) => f._id),
+        });
+        if (sharedRows === 0) {
+          // Revoke the anyone-link first (best-effort): deleting the file
+          // is stronger, but if the delete then fails the public link
+          // must not stay live.
+          const linkRow = group.find((f) => f.linkPermissionId || f.linkAccessGrantedAt) || group[0];
+          await revokeLinkAccess(linkRow, {
+            accessToken, excludeRowIds: group.map((f) => f._id),
+          }).catch(() => {});
+          await drive.deleteFile({ accessToken, providerFileId: group[0].providerFileId });
+          freedBytes += group[0].sizeBytes || 0;
+        }
+        for (const file of group) {
+          file.status = 'deleted'; file.referenceCount = 0; file.deletedAt = new Date();
+          file.linkPermissionId = null; file.linkAccessGrantedAt = null;
+          await file.save();
+          await MessageAttachment.updateMany(
+            { storageFileId: file._id, ownerId: userId },
+            { $set: { fileDeletedAt: new Date() } }
+          );
+          await StoragePermission.updateMany(
+            { storageFileId: file._id }, { $set: { status: 'revoked' } }
+          ).catch(() => {});
+          deletedCount += 1;
+        }
+      } catch { failedCount += group.length; }
     }
     await ConnectedStorageAccount.updateOne(
       { userId, provider: 'google_drive' }, { $set: { lastAutoCleanAt: new Date() } }
@@ -760,6 +843,20 @@ export const storageService = {
       file.referenceCount -= 1;
       await file.save();
       return { deleted: false, referenceCount: file.referenceCount };
+    }
+
+    // Forwarded copy elsewhere still active: mark only THIS row deleted
+    // and keep the shared Drive file (and its link) for the other chat.
+    const sharedRows = await countOtherActiveStorageFileRows(file);
+    if (sharedRows > 0) {
+      file.status = 'deleted';
+      file.referenceCount = 0;
+      file.deletedAt = new Date();
+      file.linkPermissionId = null;
+      file.linkAccessGrantedAt = null;
+      await file.save();
+      await logOp({ userId: requesterId, provider: file.provider, operation: 'delete', outcome: 'success' });
+      return { deleted: true, sharedRows, driveFileKept: true };
     }
 
     const { accessToken } = await getValidDriveAccessToken(file.ownerId);

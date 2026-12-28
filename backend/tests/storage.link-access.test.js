@@ -199,6 +199,7 @@ test('revokeLinkAccess(file): revokes with owner token, clears + persists; no-op
   const revokeArgs = [];
   const updates = [];
   mockAccounts(p, m, { [OWNER]: 'owner-secret-token' });
+  p.set(m.StorageFile, 'countDocuments', async () => 0); // no forwarded sibling rows
   p.set(m.StorageFile, 'updateOne', async (filter, update) => {
     updates.push({ filter, update });
     return { modifiedCount: 1 };
@@ -256,6 +257,7 @@ test('revokeLinkAccessForConversationUser: conversation-wide, per-owner tokens, 
   let seenFilter = null;
   let seenDirectKey = null;
   mockAccounts(p, m, { [OWNER]: 'owner-token', [OTHER_OWNER]: 'other-token' });
+  p.set(m.StorageFile, 'countDocuments', async () => 0); // no forwarded sibling rows
   p.set(m.StorageFile, 'find', async (filter) => { seenFilter = filter; return files; });
   p.set(m.drive, 'revokeLinkAccess', async () => ({ revoked: true, permissionIds: [] }));
   p.set(m.Conversation, 'findOne', ({ directKey }) => {
@@ -296,6 +298,7 @@ test('auto-clean revokes anyone-link before deleting the file', async () => {
   };
   mockAccounts(p, m, { [OWNER]: 'owner-token' });
   p.set(m.StorageFile, 'find', async () => [file]);
+  p.set(m.StorageFile, 'countDocuments', async () => 0); // no forwarded sibling rows
   p.set(m.ConnectedStorageAccount, 'updateOne', async () => ({}));
   p.set(m.MessageAttachment, 'updateMany', async () => ({}));
   p.set(m.StoragePermission, 'updateMany', async () => ({}));
@@ -325,6 +328,7 @@ test('safeDelete revokes anyone-link before delete; shared reference keeps the l
   };
   mockAccounts(p, m, { [OWNER]: 'owner-token' });
   p.set(m.StorageFile, 'findById', async () => file);
+  p.set(m.StorageFile, 'countDocuments', async () => 0); // no forwarded sibling rows
   p.set(m.StorageOperationLog, 'create', async () => ({}));
   p.set(m.drive, 'revokeLinkAccess', async () => { order.push('revoke'); return { revoked: true }; });
   p.set(m.drive, 'deleteFile', async () => { order.push('delete'); return { deleted: true }; });
@@ -358,6 +362,7 @@ test('revokeLinkAccessForFile: delete-for-everyone revokes only when no live ref
   let revokeCalls = 0;
   mockAccounts(p, m, { [OWNER]: 'owner-token' });
   p.set(m.StorageFile, 'findById', async () => file);
+  p.set(m.StorageFile, 'countDocuments', async () => 0); // no forwarded sibling rows
   p.set(m.MessageAttachment, 'countDocuments', async () => otherReferences);
   p.set(m.drive, 'revokeLinkAccess', async () => { revokeCalls += 1; return { revoked: true }; });
   p.set(m.drive, 'deleteFile', async () => { throw new Error('must not delete owner file'); });

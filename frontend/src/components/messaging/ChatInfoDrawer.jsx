@@ -34,6 +34,7 @@ export function ChatInfoDrawer({
   const [shared, setShared] = useState({ media: null, files: null, voice: null });
   const [addOpen, setAddOpen] = useState(false);
   const [candidates, setCandidates] = useState([]);
+  const [candidatesLoading, setCandidatesLoading] = useState(false);
   const [groupName, setGroupName] = useState('');
   const currentUserId = useMessagingStore((s) => s.currentUserId);
   const addGroupMembers = useMessagingStore((s) => s.addGroupMembers);
@@ -47,6 +48,8 @@ export function ChatInfoDrawer({
     if (!convId) return undefined;
     let alive = true;
     setShared({ media: null, files: null, voice: null });
+    setCandidates([]);
+    setAddOpen(false);
     ['media', 'files', 'voice'].forEach((kind) => {
       conversationsApi.listAttachments(convId, kind, currentUserId)
         .then((items) => alive && setShared((prev) => ({ ...prev, [kind]: items })))
@@ -374,11 +377,21 @@ export function ChatInfoDrawer({
             <div>
               <button type="button"
                 onClick={async () => {
-                  setAddOpen((v) => !v);
-                  if (!candidates.length) {
-                    const mutual = await conversationsApi.mutualMembers().catch(() => []);
-                    const memberIds = new Set((conversation.members || []).map((m) => String(m.id)));
-                    setCandidates(mutual.filter((u) => !memberIds.has(String(u.id))));
+                  const opening = !addOpen;
+                  setAddOpen(opening);
+                  if (opening) {
+                    // Refetch on EVERY open: mutual friends and group
+                    // membership change while the drawer is closed, so a
+                    // cached list goes stale (new friend missing, removed
+                    // member still offered).
+                    setCandidatesLoading(true);
+                    try {
+                      const mutual = await conversationsApi.mutualMembers().catch(() => []);
+                      const memberIds = new Set((conversation.members || []).map((m) => String(m.id)));
+                      setCandidates(mutual.filter((u) => !memberIds.has(String(u.id))));
+                    } finally {
+                      setCandidatesLoading(false);
+                    }
                   }
                 }}
                 className="text-xs font-semibold text-[#0084FF] hover:underline cursor-pointer">
@@ -394,7 +407,10 @@ export function ChatInfoDrawer({
                   <span className="text-xs font-medium text-ink truncate">{u.fullName}</span>
                 </button>
               ))}
-              {addOpen && candidates.length === 0 && (
+              {addOpen && candidatesLoading && (
+                <p className="text-[11px] text-ink-muted">{isBangla ? 'বন্ধুদের তালিকা লোড হচ্ছে…' : 'Loading friends…'}</p>
+              )}
+              {addOpen && !candidatesLoading && candidates.length === 0 && (
                 <p className="text-[11px] text-ink-muted">{isBangla ? 'যোগ করার মতো বন্ধু নেই।' : 'No friends available to add.'}</p>
               )}
             </div>
