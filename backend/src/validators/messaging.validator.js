@@ -65,5 +65,11 @@ export const notificationPrefsSchema = z.object({
   inAppComments: z.boolean().optional(),
   inAppMessages: z.boolean().optional(),
   inAppAnnouncements: z.boolean().optional(),
+  inAppFollows: z.boolean().optional(),
+  inAppMentions: z.boolean().optional(),
+  inAppReplies: z.boolean().optional(),
+  inAppGroups: z.boolean().optional(),
+  inAppMembership: z.boolean().optional(),
+  inAppModeration: z.boolean().optional(),
   emailDigest: z.boolean().optional(),
 });

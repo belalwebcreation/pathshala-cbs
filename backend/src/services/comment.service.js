@@ -498,7 +498,7 @@ export const commentService = {
       title: 'আপনার পোস্টে মন্তব্য / New comment on your post',
       body: snippet(content),
       link,
-      prefKey: 'inAppComments',
+      idempotencyKey: `comment:${comment._id}`,
     });
     await notifyMentions({
       mentions,
@@ -507,6 +507,7 @@ export const commentService = {
       link,
       excludeIds: [post.authorId],
       snippet: snippet(content),
+      idempotencyKey: `comment:${comment._id}`,
     });
 
     return comment;
@@ -561,7 +562,7 @@ export const commentService = {
       title: 'আপনার মন্তব্যে উত্তর / New reply to your comment',
       body: snippet(content),
       link,
-      prefKey: 'inAppComments',
+      idempotencyKey: `reply:${reply._id}`,
     });
     await notifyMentions({
       mentions,
@@ -570,6 +571,7 @@ export const commentService = {
       link,
       excludeIds: [parent.authorId, post.authorId],
       snippet: snippet(content),
+      idempotencyKey: `reply:${reply._id}`,
     });
 
     return reply;

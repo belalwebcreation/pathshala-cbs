@@ -25,6 +25,9 @@ const { Message, MESSAGE_TYPES } = await import('../src/models/Message.js');
 const { Notification, NOTIFICATION_TYPES } = await import(
   '../src/models/Notification.js'
 );
+const { NotificationPreference } = await import(
+  '../src/models/NotificationPreference.js'
+);
 const { messagingService, isMutualFollow, FOLLOW_BACK_SYSTEM_MESSAGE } =
   await import('../src/services/messaging.service.js');
 const { userService } = await import('../src/services/user.service.js');
@@ -181,6 +184,17 @@ patch(Notification, 'create', async (doc) => {
   store.notifications.push(created);
   return created;
 });
+patch(Notification, 'exists', async (q) =>
+  store.notifications.some((n) => matches(n, q)) ? { _id: nextId() } : null
+);
+patch(Notification, 'findOneAndUpdate', async () => null);
+patch(Notification, 'findById', (id) =>
+  chain(store.notifications.find((n) => String(n._id) === String(id)) || null)
+);
+patch(Notification, 'countDocuments', async (q) =>
+  store.notifications.filter((n) => matches(n, q)).length
+);
+patch(NotificationPreference, 'findOne', () => chain(null));
 
 after(() => {
   for (const [model, method, original] of originals) model[method] = original;

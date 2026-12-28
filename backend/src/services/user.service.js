@@ -1,8 +1,8 @@
 import mongoose from 'mongoose';
 import { Follow } from '../models/Follow.js';
-import { Notification } from '../models/Notification.js';
 import { User } from '../models/User.js';
-import { emitToUser, refreshPresenceForUser } from '../sockets/index.js';
+import { refreshPresenceForUser } from '../sockets/index.js';
+import { createNotification } from './notification.service.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -48,19 +48,6 @@ async function followFlagsFor(viewerId, memberIds) {
   }
   for (const f of flags.values()) f.isMutual = f.isFollowing && f.followsMe;
   return flags;
-}
-
-async function createNotification({ recipientId, actorId, type, title, body, link }) {
-  const notification = await Notification.create({
-    recipientId,
-    actorId,
-    type,
-    title,
-    body,
-    link,
-  });
-  emitToUser(recipientId, 'notification:new', { notification });
-  return notification;
 }
 
 /**
@@ -258,6 +245,7 @@ export const userService = {
         title: 'নতুন ফলোয়ার / New follower',
         body: 'আপনাকে ফলো করেছেন — follow back করলেই Messenger-এ চ্যাট করতে পারবেন। / started following you — follow back to chat on Messenger.',
         link: actor?.username ? `/members/${actor.username}` : '',
+        groupKey: 'follow',
       });
     } catch (err) {
       logger.error('Follow notification failed', err);

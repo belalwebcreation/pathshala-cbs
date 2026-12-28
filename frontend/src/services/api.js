@@ -1,5 +1,9 @@
 import { apiClient, clearAuthTokens, getRefreshToken, setAuthTokens } from '@/services/apiClient';
 import { ROLE_LABELS } from '@/constants/rbac';
+import {
+  normalizeNotificationPrefs,
+  prefAliasesFor,
+} from '@/utils/notifications';
 
 /**
  * Phase 12 — plain async API functions for every backend area
@@ -24,7 +28,12 @@ import { ROLE_LABELS } from '@/constants/rbac';
  *               upload { storageFile, attachmentId, sharingSummary }
  * - Search:     { query, posts, members, reviews, categories }
  * - Categories/challenges/reading-lists-me: { items }
- * - Notifications list also carries { unreadCount }.
+ * - Notifications list also carries { unreadCount }; newer backends
+ *   paginate it by cursor ({ nextCursor, hasMore }) and accept
+ *   ?unreadOnly=true&type=<one>. Mark-unread / delete / clear-read and
+ *   expanded preference keys are called defensively (see
+ *   notificationsApi) so a legacy backend fails those actions
+ *   cleanly instead of breaking the list.
  *
  * Normalizers below map those shapes to the UI shapes the Phase 2–6
  * components already render (id instead of _id, author object instead of
@@ -258,26 +267,101 @@ const NOTIFICATION_TEXT = {
   moderation: { bn: 'মডারেশন সংক্রান্ত আপডেট।', en: 'sent a moderation update.' },
 };
 
+// Bodies that are content snippets (comment text, message preview…)
+// render as a secondary line under the localized predicate instead of
+// replacing it. Bilingual "bn / en" bodies and the reaction body
+// ("@user reacted love to your post") duplicate the predicate, so
+// they are dropped.
+const SNIPPET_TYPES = new Set([
+  'comment',
+  'reply',
+  'mention',
+  'message',
+  'group_update',
+  'announcement',
+  'moderation',
+]);
+
+function notificationActor(populated) {
+  const actor = authorOf(populated);
+  return {
+    id: actor.id,
+    name: actor.fullName,
+    username: actor.username,
+    avatarUrl: actor.avatarUrl || '',
+  };
+}
+
 export function normalizeNotification(notification) {
   if (!notification) return null;
-  const actor = authorOf(notification.actorId);
-  const fallback = NOTIFICATION_TEXT[notification.type] || { bn: '', en: '' };
-  // Follow notifications carry a bilingual title/body for other surfaces;
-  // in-app we render the localized predicate after the actor's name.
-  const localized = ['follow', 'follow_back'].includes(notification.type);
+  // Actor may arrive as populated actorId (list), a bare id (socket
+  // payload before population), actor/latestActor, or actors[] on a
+  // server-aggregated group row.
+  const rawActors = Array.isArray(notification.latestActorIds)
+    ? notification.latestActorIds.filter((a) => a && typeof a === 'object')
+    : Array.isArray(notification.actors)
+      ? notification.actors
+      : Array.isArray(notification.actorIds)
+        ? notification.actorIds.filter((a) => a && typeof a === 'object')
+        : [];
+  const actors = rawActors.map(notificationActor).filter((a) => a.id || a.name);
+  const actor = notificationActor(
+    notification.actorId || notification.actor || notification.latestActor || rawActors[0]
+  );
+  const fallback = NOTIFICATION_TEXT[notification.type] || {
+    bn: 'একটি আপডেট পাঠিয়েছেন।',
+    en: 'sent you an update.',
+  };
+  const body = typeof notification.body === 'string' ? notification.body.trim() : '';
+  // bodyBn/bodyEn, when a backend provides them, are complete
+  // sentences (actor included) — flagged so the UI does not prepend
+  // the actor label a second time.
+  const hasLocalizedBody = Boolean(notification.bodyBn || notification.bodyEn);
+  const snippet =
+    !hasLocalizedBody &&
+    SNIPPET_TYPES.has(notification.type) &&
+    body &&
+    !body.includes(' / ')
+      ? body
+      : '';
+  const groupCount = Math.max(
+    1,
+    Number(
+      notification.actorCount ??
+        notification.groupCount ??
+        notification.count ??
+        notification.totalCount ??
+        actors.length
+    ) || 1
+  );
   return {
     id: idOf(notification),
-    type: notification.type,
+    type: notification.type || 'announcement',
     actorId: actor.id,
-    actorName: actor.fullName || notification.title || 'পাঠশালা CBS টিম',
-    actorUsername: actor.username,
-    actorAvatarUrl: actor.avatarUrl || '',
+    // Empty when the actor was not populated (socket insert); the
+    // store refetch-merges to fill it in. Title is a last resort so
+    // the row never renders blank.
+    actorName: actor.name || actors[0]?.name || '',
+    actorUsername: actor.username || actors[0]?.username || '',
+    actorAvatarUrl: actor.avatarUrl || actors[0]?.avatarUrl || '',
+    actors,
+    groupKey:
+      notification.groupKey ||
+      notification.aggregationKey ||
+      (groupCount > 1 ? notification.groupId || '' : ''),
+    groupCount,
+    eventCount: Math.max(1, Number(notification.eventCount) || 1),
     title: notification.title || '',
-    textBn: localized ? fallback.bn : notification.body || fallback.bn,
-    textEn: localized ? fallback.en : notification.body || fallback.en,
-    link: notification.link || '',
-    createdAt: notification.createdAt,
-    isRead: Boolean(notification.isRead),
+    textBn: notification.bodyBn || fallback.bn,
+    textEn: notification.bodyEn || fallback.en,
+    textIsComplete: hasLocalizedBody,
+    snippet,
+    link: notification.link || notification.url || '',
+    // Grouped rows sort/display by their latest event, not creation.
+    createdAt: notification.lastEventAt || notification.createdAt,
+    updatedAt: notification.updatedAt || null,
+    readAt: notification.readAt || null,
+    isRead: Boolean(notification.isRead ?? notification.read),
   };
 }
 
@@ -567,15 +651,27 @@ function pageOf(data, normalize) {
     ? data
     : data?.items || data?.posts || data?.data || data?.comments || data?.reactions || [];
   const list = Array.isArray(raw) ? raw : [];
-  const nextCursor = (!Array.isArray(data) && data?.nextCursor) || null;
+  const nextCursor =
+    (!Array.isArray(data) &&
+      (data?.nextCursor ??
+        data?.cursor ??
+        data?.pagination?.nextCursor ??
+        data?.meta?.nextCursor)) ||
+    null;
+  const unreadCount = data?.unreadCount ?? data?.meta?.unreadCount;
   return {
     items: list.map(normalize).filter(Boolean),
-    page: data?.page || 1,
+    page: data?.page || data?.pagination?.page || 1,
     limit: data?.limit || list.length,
-    total: data?.total ?? list.length,
-    hasMore: data?.hasMore != null ? Boolean(data.hasMore) : Boolean(nextCursor),
+    total: data?.total ?? data?.pagination?.total ?? list.length,
+    hasMore:
+      data?.hasMore != null
+        ? Boolean(data.hasMore)
+        : data?.pagination?.hasMore != null
+          ? Boolean(data.pagination.hasMore)
+          : Boolean(nextCursor),
     nextCursor,
-    ...(data?.unreadCount != null ? { unreadCount: data.unreadCount } : {}),
+    ...(unreadCount != null ? { unreadCount } : {}),
   };
 }
 
@@ -958,6 +1054,16 @@ export const messagesApi = {
   async toggleReaction(id, emoji) {
     return post(`/messages/${id}/reactions`, { emoji });
   },
+  async unreadCount() {
+    try {
+      const data = await get('/notifications/unread-count');
+      return unreadCountOf(data);
+    } catch (error) {
+      if (error?.status !== 404 && error?.status !== 405) throw error;
+      const data = await get('/notifications/count');
+      return unreadCountOf(data);
+    }
+  },
   async markRead(id) {
     return patch(`/messages/${id}/read`);
   },
@@ -980,25 +1086,96 @@ export const groupsApi = {
   },
 };
 
-/* ---------------- Notifications ---------------- */
+/* ---------------- Notifications ----------------
+ * Assumed expanded contract (legacy backend keeps working for list /
+ * mark-read / read-all / legacy prefs; the newer calls 404 there and
+ * the store rolls its optimistic update back):
+ * - GET    /notifications?limit&cursor|page&unreadOnly&type=a,b
+ *          -> { items, nextCursor?, hasMore, unreadCount }
+ * - PATCH  /notifications/:id/read    -> { notification, unreadCount? }
+ * - PATCH  /notifications/:id/unread  -> { notification, unreadCount? }
+ * - PATCH  /notifications/read-all    -> { markedAllRead, unreadCount? }
+ * - DELETE /notifications/:id         -> { deleted, unreadCount? }
+ * - DELETE /notifications/read        -> { cleared, scope:'read',
+ *          deletedCount, unreadCount? } (fallback: /clear-read)
+ * - GET/PATCH /notifications/preferences -> { preferences }
+ */
+function unreadCountOf(data) {
+  const value = data?.unreadCount ?? data?.meta?.unreadCount;
+  return value != null && Number.isFinite(Number(value)) ? Number(value) : null;
+}
+
 export const notificationsApi = {
   async list(params = {}) {
-    return pageOf(await get('/notifications', params), normalizeNotification);
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    return pageOf(await get('/notifications', clean), normalizeNotification);
+  },
+  async unreadCount() {
+    try {
+      const data = await get('/notifications/unread-count');
+      return unreadCountOf(data);
+    } catch (error) {
+      if (error?.status !== 404 && error?.status !== 405) throw error;
+      const data = await get('/notifications/count');
+      return unreadCountOf(data);
+    }
   },
   async markRead(id) {
     const data = await patch(`/notifications/${id}/read`);
-    return normalizeNotification(data.notification);
+    return {
+      notification: normalizeNotification(data.notification || data),
+      unreadCount: unreadCountOf(data),
+    };
+  },
+  async markUnread(id) {
+    const data = await patch(`/notifications/${id}/unread`);
+    return {
+      notification: normalizeNotification(data.notification || data),
+      unreadCount: unreadCountOf(data),
+    };
   },
   async markAllRead() {
-    return patch('/notifications/read-all');
+    const data = await patch('/notifications/read-all');
+    return { ...data, unreadCount: unreadCountOf(data) };
+  },
+  async remove(id) {
+    const data = await del(`/notifications/${id}`);
+    return { ...(data || {}), unreadCount: unreadCountOf(data) };
+  },
+  async clearRead() {
+    try {
+      const data = await del('/notifications/read');
+      return { ...(data || {}), unreadCount: unreadCountOf(data) };
+    } catch (error) {
+      if (error?.status !== 404 && error?.status !== 405) throw error;
+      const data = await del('/notifications/clear-read');
+      return { ...(data || {}), unreadCount: unreadCountOf(data) };
+    }
   },
   async getPreferences() {
     const data = await get('/notifications/preferences');
-    return data.preferences;
+    return normalizeNotificationPrefs(data.preferences || data);
   },
   async updatePreferences(patchBody) {
-    const data = await patch('/notifications/preferences', patchBody);
-    return data.preferences;
+    try {
+      const data = await patch('/notifications/preferences', patchBody);
+      return normalizeNotificationPrefs(data.preferences || data);
+    } catch (error) {
+      // Strict validators may reject a canonical key the backend
+      // named differently; retry once with the alias spellings.
+      if (error?.status !== 400 && error?.status !== 422) throw error;
+      const aliased = {};
+      for (const [key, value] of Object.entries(patchBody)) {
+        const aliases = prefAliasesFor(key);
+        if (aliases.length === 0) aliased[key] = value;
+        else for (const alias of aliases) aliased[alias] = value;
+      }
+      if (JSON.stringify(aliased) === JSON.stringify(patchBody)) throw error;
+      const data = await patch('/notifications/preferences', aliased);
+      return normalizeNotificationPrefs(data.preferences || data);
+    }
   },
 };
 

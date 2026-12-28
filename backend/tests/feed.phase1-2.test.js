@@ -208,6 +208,13 @@ test('toggleReaction: atomic branches, counters only on change, notification on 
     [Post, 'findById', () => chain(postDoc)],
     [User, 'findById', () => chain({ status: 'active' })],
     [UserBlock, 'exists', async () => null],
+    [User, 'find', () => chain([
+      { _id: AUTHOR, status: 'active', deletedAt: null },
+      { _id: VIEWER, status: 'active', deletedAt: null },
+    ])],
+    [Notification, 'findOneAndUpdate', async () => null],
+    [Notification, 'findById', () => chain({ _id: OTHER, actorId: { _id: VIEWER, fullName: 'Viewer' } })],
+    [Notification, 'countDocuments', async () => 1],
     [NotificationPreference, 'findOne', () => chain(null)],
     ...extra,
   ];
@@ -289,13 +296,23 @@ test('createComment notifies author + mentions; commentsEnabled enforced', async
     [Post, 'findOne', () => chain(postDoc)],
     [Post, 'updateOne', async () => ({})],
     [User, 'findById', () => chain({ status: 'active' })],
-    [User, 'find', () => chain([{ _id: OTHER, username: 'mentioned' }])],
+    [User, 'find', (q) => chain(q.username
+      ? [{ _id: OTHER, username: 'mentioned' }]
+      : [
+          { _id: AUTHOR, status: 'active', deletedAt: null },
+          { _id: VIEWER, status: 'active', deletedAt: null },
+          { _id: OTHER, status: 'active', deletedAt: null },
+        ])],
     [User, 'updateOne', async () => ({})],
     [UserBlock, 'exists', async () => null],
     [UserBlock, 'find', () => chain([])],
     [CommunitySettings, 'findOne', () => chain({ commentsEnabled: true, postingEnabled: true, maxPostImages: 4 })],
     [Comment, 'create', async (doc) => ({ _id: MEDIA_ID, ...doc, createdAt: new Date() })],
-    [Notification, 'create', async (doc) => { notifications.push(doc); return doc; }],
+    [Notification, 'exists', async () => null],
+    [Notification, 'findOneAndUpdate', async () => null],
+    [Notification, 'findById', () => chain({ _id: MEDIA_ID, actorId: { _id: VIEWER, fullName: 'Viewer' } })],
+    [Notification, 'countDocuments', async () => 1],
+    [Notification, 'create', async (doc) => { notifications.push(doc); return { ...doc, _id: MEDIA_ID }; }],
     [NotificationPreference, 'findOne', () => chain(null)],
   ], async () => {
     await commentService.createComment(POST_ID, viewer, 'Great post @mentioned !');

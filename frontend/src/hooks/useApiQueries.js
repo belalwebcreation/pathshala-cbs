@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   adminApi,
   categoriesApi,
@@ -15,6 +20,7 @@ import {
 } from '@/services/api';
 import { useAuthStore } from '@/store/useAuthStore';
 import { isSocketConnected } from '@/services/socketClient';
+import { notificationListParams } from '@/utils/notifications';
 
 /**
  * TanStack Query hooks over src/services/api.js.
@@ -136,8 +142,34 @@ export function useMessagesQuery(conversationId, options = {}) {
 export function useNotificationsQuery(options = {}) {
   return useQuery({
     queryKey: queryKeys.notifications,
-    queryFn: () => notificationsApi.list({ page: 1, limit: 50 }),
+    queryFn: () => notificationsApi.list(notificationListParams('all')),
     refetchInterval: options.refetchInterval ?? 60000,
+    ...options,
+  });
+}
+
+/**
+ * Cursor-paginated notifications for cache-backed consumers; falls
+ * back to page numbers when the backend has no cursor yet. The
+ * interactive page itself uses the member store (optimistic
+ * mutations + socket sync live there).
+ */
+export function useNotificationsInfiniteQuery(filter = 'all', options = {}) {
+  return useInfiniteQuery({
+    queryKey: [...queryKeys.notifications, filter],
+    initialPageParam: null,
+    queryFn: ({ pageParam }) =>
+      notificationsApi.list(
+        notificationListParams(filter, {
+          cursor: pageParam?.cursor || null,
+          page: pageParam?.page || null,
+        })
+      ),
+    getNextPageParam: (lastPage) => {
+      if (!lastPage.hasMore || lastPage.items.length === 0) return undefined;
+      if (lastPage.nextCursor) return { cursor: lastPage.nextCursor };
+      return { page: (lastPage.page || 1) + 1 };
+    },
     ...options,
   });
 }

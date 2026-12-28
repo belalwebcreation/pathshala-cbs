@@ -300,7 +300,15 @@ test('createComment populates author before emit/response', async () => {
         return this;
       },
     })],
-    [Notification, 'create', async (doc) => doc],
+    [Notification, 'create', async (doc) => ({ ...doc, _id: COMMENT_ID })],
+    [Notification, 'exists', async () => null],
+    [Notification, 'findOneAndUpdate', async () => null],
+    [Notification, 'findById', () => chain({ _id: COMMENT_ID, actorId: { _id: VIEWER, fullName: 'Viewer' } })],
+    [Notification, 'countDocuments', async () => 1],
+    [User, 'find', () => chain([
+      { _id: AUTHOR, status: 'active', deletedAt: null },
+      { _id: VIEWER, status: 'active', deletedAt: null },
+    ])],
     [NotificationPreference, 'findOne', () => chain(null)],
   ], async () => {
     const comment = await commentService.createComment(POST_ID, viewer, 'hello');
@@ -338,9 +346,16 @@ test('comments cursor mode skips countDocuments', async () => {
 });
 
 test('reaction notification dedupe window', async () => {
-  const { createNotification } = await import('../src/services/notification.service.js');
+  const { createNotification, resetNotificationRateForTests } = await import('../src/services/notification.service.js');
   const { Notification } = await import('../src/models/Notification.js');
   const { NotificationPreference } = await import('../src/models/NotificationPreference.js');
+  const { User } = await import('../src/models/User.js');
+  const { UserBlock } = await import('../src/models/UserBlock.js');
+  resetNotificationRateForTests();
+  const activeUsers = () => chain([
+    { _id: AUTHOR, status: 'active', deletedAt: null },
+    { _id: VIEWER, status: 'active', deletedAt: null },
+  ]);
 
   const created = [];
   let existsFilter = null;
@@ -356,17 +371,26 @@ test('reaction notification dedupe window', async () => {
   ], async () => {
     assert.equal(await createNotification(args), null);
     assert.equal(created.length, 0);
-    assert.equal(existsFilter.type, 'reaction');
-    assert.equal(existsFilter.link, `/posts/${POST_ID}`);
-    assert.ok(existsFilter.createdAt.$gte instanceof Date);
+    assert.ok(existsFilter.dedupeKey.includes(':reaction:'));
+    assert.ok(existsFilter.dedupeKey.includes(`/posts/${POST_ID}`));
   });
   await withStubs([
     [NotificationPreference, 'findOne', () => chain(null)],
-    [Notification, 'create', async (doc) => { created.push(doc); return doc; }],
+    [User, 'find', activeUsers],
+    [UserBlock, 'exists', async () => null],
+    [Notification, 'findOneAndUpdate', async () => null],
+    [Notification, 'findById', () => chain({ _id: OTHER, actorId: { _id: VIEWER, fullName: 'Viewer' } })],
+    [Notification, 'countDocuments', async () => 1],
+    [Notification, 'create', async (doc) => { created.push(doc); return { ...doc, _id: OTHER }; }],
     [Notification, 'exists', async () => null],
   ], async () => {
-    assert.ok(await createNotification(args));
+    const result = await createNotification(args);
+    assert.ok(result);
+    assert.equal(result.actorId.fullName, 'Viewer'); // actor populated on create
     assert.equal(created.length, 1);
+    assert.equal(created[0].groupKey, `reaction:/posts/${POST_ID}`);
+    assert.ok(created[0].dedupeKey.includes(':reaction:'));
+    assert.ok(created[0].expiresAt instanceof Date);
   });
 });
 

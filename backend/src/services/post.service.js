@@ -770,7 +770,6 @@ export const postService = {
         title: 'আপনার পোস্টে প্রতিক্রিয়া / New reaction on your post',
         body: `${v.username ? `@${v.username}` : 'Someone'} reacted ${type} to your post`,
         link: `/posts/${postId}`,
-        prefKey: 'inAppReactions',
         // Toggle off/on (or re-react) within a day must not re-notify.
         dedupeWindowMs: 24 * 60 * 60 * 1000,
       });

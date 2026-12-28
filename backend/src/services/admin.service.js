@@ -15,6 +15,7 @@ import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
 import { emitToPost } from '../sockets/index.js';
 import { softDeleteCommentTree } from './comment.service.js';
+import { notifyAnnouncement } from './notification.service.js';
 
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -564,6 +565,9 @@ export const adminService = {
       publishedAt: data.status === 'published' ? new Date() : null,
     });
     await recordAudit(actor, 'ANNOUNCEMENT_CREATED', 'announcement', announcement._id, { status: announcement.status }, ip);
+    if (announcement.status === 'published') {
+      await notifyAnnouncement({ announcement, actorId: actor.id });
+    }
     return announcement.toObject();
   },
 
@@ -571,6 +575,7 @@ export const adminService = {
     assertValidId(announcementId);
     const announcement = await Announcement.findById(announcementId);
     if (!announcement) throw ApiError.notFound('Announcement not found');
+    const wasPublished = announcement.status === 'published';
     Object.assign(announcement, data, { updatedBy: actor.id });
     if (data.status === 'published' && !announcement.publishedAt) {
       announcement.publishedAt = new Date();
@@ -580,6 +585,11 @@ export const adminService = {
     }
     await announcement.save();
     await recordAudit(actor, 'ANNOUNCEMENT_UPDATED', 'announcement', announcement._id, { fields: Object.keys(data) }, ip);
+    // Notify only on the transition into published; notifyAnnouncement
+    // is idempotent per announcement+recipient if this ever re-runs.
+    if (!wasPublished && announcement.status === 'published') {
+      await notifyAnnouncement({ announcement, actorId: actor.id });
+    }
     return announcement.toObject();
   },
 

@@ -46,10 +46,17 @@ function SessionBootstrap() {
     const socket = connectSocket();
     const messaging = () => useMessagingStore.getState();
 
+    let hasConnectedOnce = false;
     const onConnect = () => {
       messaging().setSocketConnected(true);
       const activeId = messaging().activeConversationId;
       if (activeId) socket.emit('conversation:join', activeId);
+      // Reconnect: events may have been missed while offline —
+      // merge-refresh notifications (badge count included).
+      if (hasConnectedOnce) {
+        useMemberStore.getState().refreshNotifications().catch(() => {});
+      }
+      hasConnectedOnce = true;
     };
     const onDisconnect = () => messaging().setSocketConnected(false);
     const onConnectError = () => messaging().setSocketConnected(false);
@@ -82,8 +89,22 @@ function SessionBootstrap() {
       messaging().applyGroupEvent('group:members_added', payload);
     const onGroupMemberRemoved = (payload) =>
       messaging().applyGroupEvent('group:member_removed', payload);
+    // Realtime notifications patch the store in place (deduped
+    // insert / read / delete sync) instead of refetching the whole
+    // list on every event. A merge-refresh only runs when the socket
+    // payload's actor was not populated, to fill in name/avatar.
+    let notificationRefreshTimer = null;
+    const scheduleNotificationRefresh = () => {
+      if (notificationRefreshTimer) return;
+      notificationRefreshTimer = setTimeout(() => {
+        notificationRefreshTimer = null;
+        useMemberStore.getState().refreshNotifications().catch(() => {});
+      }, 800);
+    };
     const onNotification = (payload) => {
-      useMemberStore.getState().loadNotifications().catch(() => {});
+      const { needsActorRefresh } =
+        useMemberStore.getState().applyNotificationNew(payload);
+      if (needsActorRefresh) scheduleNotificationRefresh();
       queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
       if (payload?.notification?.type === 'follow_back') {
         const isBangla = useUiStore.getState().lang !== 'en';
@@ -94,6 +115,24 @@ function SessionBootstrap() {
         );
         messaging().loadConversations().catch(() => {});
       }
+    };
+    // Cross-device sync: read / read-all / deleted / updated apply
+    // idempotently, so echoes of this tab's optimistic actions are
+    // no-ops. Unknown payload fields are ignored defensively.
+    const onNotificationSync = (apply) => (payload) => {
+      useMemberStore.getState()[apply](payload || {});
+      queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+    };
+    const onNotificationRead = onNotificationSync('applyNotificationRead');
+    const onNotificationUnread = onNotificationSync('applyNotificationUnread');
+    const onNotificationCleared = onNotificationSync('applyNotificationsCleared');
+    const onNotificationReadAll = onNotificationSync('applyNotificationsReadAll');
+    const onNotificationDeleted = onNotificationSync('applyNotificationDeleted');
+    const onNotificationUpdated = (payload) => {
+      const { needsActorRefresh } =
+        useMemberStore.getState().applyNotificationUpdated(payload);
+      if (needsActorRefresh) scheduleNotificationRefresh();
+      queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
     };
     // Patch the single conversation from the payload; the store
     // refetches only that conversation's detail if it is unknown.
@@ -117,14 +156,22 @@ function SessionBootstrap() {
     socket.on('group:members_added', onGroupMembersAdded);
     socket.on('group:member_removed', onGroupMemberRemoved);
     socket.on('notification:new', onNotification);
+    socket.on('notification:read', onNotificationRead);
+    socket.on('notification:unread', onNotificationUnread);
+    socket.on('notification:cleared', onNotificationCleared);
+    socket.on('notification:read-all', onNotificationReadAll);
+    socket.on('notification:deleted', onNotificationDeleted);
+    socket.on('notification:updated', onNotificationUpdated);
     socket.on('conversation:updated', onConversationUpdated);
     if (socket.connected) onConnect();
 
     // Initial badge/conversation data + polling fallback while offline.
+    // Polling merge-refreshes the current tab instead of resetting
+    // the list, so loaded pages and the active filter survive.
     useMemberStore.getState().loadNotifications().catch(() => {});
     const poll = setInterval(() => {
       if (!getSocket().connected) {
-        useMemberStore.getState().loadNotifications().catch(() => {});
+        useMemberStore.getState().refreshNotifications().catch(() => {});
         if (useMessagingStore.getState().conversations.length) {
           useMessagingStore.getState().loadConversations().catch(() => {});
         }
@@ -136,6 +183,7 @@ function SessionBootstrap() {
     return () => {
       clearInterval(poll);
       clearInterval(heartbeat);
+      if (notificationRefreshTimer) clearTimeout(notificationRefreshTimer);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
@@ -152,6 +200,12 @@ function SessionBootstrap() {
       socket.off('group:members_added', onGroupMembersAdded);
       socket.off('group:member_removed', onGroupMemberRemoved);
       socket.off('notification:new', onNotification);
+      socket.off('notification:read', onNotificationRead);
+      socket.off('notification:unread', onNotificationUnread);
+      socket.off('notification:cleared', onNotificationCleared);
+      socket.off('notification:read-all', onNotificationReadAll);
+      socket.off('notification:deleted', onNotificationDeleted);
+      socket.off('notification:updated', onNotificationUpdated);
       socket.off('conversation:updated', onConversationUpdated);
     };
   }, [userId]);

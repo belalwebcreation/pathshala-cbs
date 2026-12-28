@@ -6,6 +6,7 @@ import { initSocketServer } from './sockets/index.js';
 import { logger } from './utils/logger.js';
 import { startAutoCleanJob } from './jobs/autoClean.job.js';
 import { startOrphanMediaJob } from './jobs/orphanMedia.job.js';
+import { startNotificationCleanupJob } from './jobs/notificationCleanup.job.js';
 
 let server;
 
@@ -18,6 +19,7 @@ async function bootstrap() {
     initSocketServer(server);
     startAutoCleanJob();
     startOrphanMediaJob();
+    startNotificationCleanupJob();
 
     server.listen(env.PORT, () => {
       logger.info(

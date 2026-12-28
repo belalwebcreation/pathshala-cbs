@@ -1,90 +1,117 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
+import {
+  notificationReadRateLimiter,
+  notificationWriteRateLimiter,
+} from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
-import { Notification } from '../models/Notification.js';
-import { NotificationPreference } from '../models/NotificationPreference.js';
-import { ApiError } from '../utils/ApiError.js';
+import {
+  clearReadNotifications,
+  deleteNotification,
+  getNotificationPreferences,
+  getUnreadCount,
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  markNotificationUnread,
+  updateNotificationPreferences,
+} from '../services/notification.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { notificationPrefsSchema } from '../validators/messaging.validator.js';
+import { notificationListQuerySchema } from '../validators/notification.validator.js';
 
 const router = Router();
 
 router.use(requireAuth);
 
+// Cursor pagination (preferred): ?cursor=&limit=&unreadOnly=true&type=
+// Legacy ?page=&limit= keeps working. Items carry populated actorId +
+// latestActorIds, groupKey, actorCount and eventCount.
 router.get(
   '/',
+  notificationReadRateLimiter,
+  validate(notificationListQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
-    const filter = { recipientId: req.user.id };
-    if (req.query.unreadOnly === 'true') filter.isRead = false;
+    const { cursor, page, limit, unreadOnly, unread, isRead, type } = req.query;
+    const result = await listNotifications(req.user.id, {
+      cursor: cursor || null,
+      page: page ?? null,
+      limit,
+      unreadOnly: Boolean(unreadOnly || unread || isRead === false),
+      type: type || null,
+    });
+    res.json(result);
+  })
+);
 
-    const skip = (page - 1) * limit;
-    const [items, total, unreadCount] = await Promise.all([
-      Notification.find(filter)
-        .populate('actorId', 'fullName username avatarUrl')
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      Notification.countDocuments(filter),
-      Notification.countDocuments({ recipientId: req.user.id, isRead: false }),
-    ]);
+// Badge count without fetching the list.
+for (const path of ['/unread-count', '/count']) {
+  router.get(
+    path,
+    notificationReadRateLimiter,
+    asyncHandler(async (req, res) => {
+      res.json(await getUnreadCount(req.user.id));
+    })
+  );
+}
 
-    res.json({ items, page, limit, total, unreadCount, hasMore: skip + items.length < total });
+router.get(
+  '/preferences',
+  notificationReadRateLimiter,
+  asyncHandler(async (req, res) => {
+    res.json({ preferences: await getNotificationPreferences(req.user.id) });
+  })
+);
+
+router.patch(
+  '/preferences',
+  notificationWriteRateLimiter,
+  validate(notificationPrefsSchema),
+  asyncHandler(async (req, res) => {
+    res.json({ preferences: await updateNotificationPreferences(req.user.id, req.body) });
   })
 );
 
 router.patch(
   '/read-all',
+  notificationWriteRateLimiter,
   asyncHandler(async (req, res) => {
-    await Notification.updateMany(
-      { recipientId: req.user.id, isRead: false },
-      { $set: { isRead: true, readAt: new Date() } }
-    );
-    res.json({ markedAllRead: true });
+    res.json(await markAllNotificationsRead(req.user.id));
   })
 );
+
+// Clear read notifications (both spellings; must precede /:id).
+for (const path of ['/read', '/clear-read']) {
+  router.delete(
+    path,
+    notificationWriteRateLimiter,
+    asyncHandler(async (req, res) => {
+      res.json(await clearReadNotifications(req.user.id));
+    })
+  );
+}
 
 router.patch(
   '/:id/read',
+  notificationWriteRateLimiter,
   asyncHandler(async (req, res) => {
-    const updated = await Notification.findOneAndUpdate(
-      { _id: req.params.id, recipientId: req.user.id },
-      { $set: { isRead: true, readAt: new Date() } },
-      { new: true }
-    ).lean();
-    if (!updated) throw ApiError.notFound('Notification not found');
-    res.json({ notification: updated });
-  })
-);
-
-router.get(
-  '/preferences',
-  asyncHandler(async (req, res) => {
-    const prefs = await NotificationPreference.findOne({ userId: req.user.id }).lean();
-    res.json({
-      preferences: prefs || {
-        inAppReactions: true,
-        inAppComments: true,
-        inAppMessages: true,
-        inAppAnnouncements: true,
-        emailDigest: false,
-      },
-    });
+    res.json(await markNotificationRead(req.user.id, req.params.id));
   })
 );
 
 router.patch(
-  '/preferences',
-  validate(notificationPrefsSchema),
+  '/:id/unread',
+  notificationWriteRateLimiter,
   asyncHandler(async (req, res) => {
-    const prefs = await NotificationPreference.findOneAndUpdate(
-      { userId: req.user.id },
-      { $set: req.body },
-      { upsert: true, new: true }
-    ).lean();
-    res.json({ preferences: prefs });
+    res.json(await markNotificationUnread(req.user.id, req.params.id));
+  })
+);
+
+router.delete(
+  '/:id',
+  notificationWriteRateLimiter,
+  asyncHandler(async (req, res) => {
+    res.json(await deleteNotification(req.user.id, req.params.id));
   })
 );
 

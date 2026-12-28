@@ -1,69 +1,238 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  AtSign,
   Bell,
+  BellOff,
   CheckCheck,
-  Handshake,
-  Heart,
-  Megaphone,
-  MessageCircle,
+  Loader2,
   MessageSquare,
+  RefreshCw,
   SlidersHorizontal,
+  Trash2,
   UserCheck,
-  UserPlus,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { Card } from '@/components/common/Card';
-import { Avatar } from '@/components/common/Avatar';
 import { Badge } from '@/components/common/Badge';
 import { Button } from '@/components/common/Button';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
+import { NotificationItem } from '@/components/notifications/NotificationItem';
+import { NotificationPreferences } from '@/components/notifications/NotificationPreferences';
 import { useMemberStore } from '@/store/useMemberStore';
 import { useTranslation } from '@/hooks/useTranslation';
-import { cn, formatRelativeDate } from '@/utils/cn';
+import { cn } from '@/utils/cn';
+import {
+  NOTIFICATION_FILTERS,
+  groupNotifications,
+  matchesNotificationFilter,
+  notificationFilterDef,
+} from '@/utils/notifications';
 import { ROUTES } from '@/constants/routes';
-
-const TYPE_ICON = {
-  reaction: { icon: Heart, color: 'text-danger bg-danger/10' },
-  comment: { icon: MessageCircle, color: 'text-secondary bg-secondary/10' },
-  mention: { icon: AtSign, color: 'text-primary bg-primary/10 dark:text-blue-200' },
-  follow: { icon: UserPlus, color: 'text-success bg-success/10' },
-  follow_back: { icon: Handshake, color: 'text-success bg-success/10' },
-  announcement: { icon: Megaphone, color: 'text-accent-hover bg-accent/20' },
-  message: { icon: MessageSquare, color: 'text-secondary bg-secondary/10' },
-};
 
 export function NotificationsPage() {
   const { isBangla, lang } = useTranslation();
   const notifications = useMemberStore((s) => s.notifications);
+  const unreadCount = useMemberStore((s) => s.unreadNotificationCount);
+  const meta = useMemberStore((s) => s.notificationsMeta);
   const prefs = useMemberStore((s) => s.notificationPrefs);
-  const markRead = useMemberStore((s) => s.markNotificationRead);
-  const markAllRead = useMemberStore((s) => s.markAllNotificationsRead);
-  const updatePrefs = useMemberStore((s) => s.updateNotificationPrefs);
   const loadNotifications = useMemberStore((s) => s.loadNotifications);
+  const loadMoreNotifications = useMemberStore((s) => s.loadMoreNotifications);
+  const refreshNotifications = useMemberStore((s) => s.refreshNotifications);
   const loadNotificationPrefs = useMemberStore((s) => s.loadNotificationPrefs);
+  const updatePrefs = useMemberStore((s) => s.updateNotificationPrefs);
+  const markRead = useMemberStore((s) => s.markNotificationRead);
+  const markUnread = useMemberStore((s) => s.markNotificationUnread);
+  const markAllRead = useMemberStore((s) => s.markAllNotificationsRead);
+  const deleteNotification = useMemberStore((s) => s.deleteNotification);
+  const clearReadNotifications = useMemberStore((s) => s.clearReadNotifications);
   const toggleFollowById = useMemberStore((s) => s.toggleFollowById);
   const navigate = useNavigate();
+
+  const [filter, setFilter] = useState(() => meta.filter || 'all');
+  const [showPrefs, setShowPrefs] = useState(false);
+  const [prefsLoading, setPrefsLoading] = useState(true);
+  const [prefsError, setPrefsError] = useState(null);
   const [followedBackIds, setFollowedBackIds] = useState(() => new Set());
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const sentinelRef = useRef(null);
+  const tabRefs = useRef(new Map());
+
+  // First page per tab (shared in-flight request with the session
+  // bootstrap; stale tab responses are dropped in the store).
+  useEffect(() => {
+    loadNotifications({ filter }).catch(() => {});
+  }, [filter, loadNotifications]);
+
+  const loadPrefs = useCallback(() => {
+    setPrefsLoading(true);
+    loadNotificationPrefs()
+      .then(() => setPrefsError(null))
+      .catch(setPrefsError)
+      .finally(() => setPrefsLoading(false));
+  }, [loadNotificationPrefs]);
 
   useEffect(() => {
-    loadNotifications()
-      .catch(setError)
-      .finally(() => setIsLoading(false));
-    loadNotificationPrefs().catch(() => {});
-  }, [loadNotifications, loadNotificationPrefs]);
+    loadPrefs();
+  }, [loadPrefs]);
 
-  const [filter, setFilter] = useState('all'); // 'all' | 'unread'
-  const [showPrefs, setShowPrefs] = useState(false);
+  // Keep relative-time labels honest while the page stays open.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
-  const visible =
-    filter === 'unread' ? notifications.filter((n) => !n.isRead) : notifications;
+  const visible = useMemo(
+    () => notifications.filter((n) => matchesNotificationFilter(n, filter)),
+    [notifications, filter]
+  );
+  const groups = useMemo(() => groupNotifications(visible), [visible]);
+
+  // Infinite scroll; the explicit Load-more button below covers
+  // keyboard users and browsers without IntersectionObserver. The
+  // sentinel also keeps paging when a legacy backend ignores the
+  // type filter and the current view is still empty.
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMoreNotifications().catch(() => {});
+        }
+      },
+      { rootMargin: '600px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loadMoreNotifications, meta.hasMore, meta.isLoadingMore, meta.loadMoreError, groups.length]);
+
+  const errorToast = (err) =>
+    toast.error(
+      err?.message ||
+        (isBangla ? 'কাজটি করা যায়নি। আবার চেষ্টা করুন।' : 'Something went wrong. Please try again.')
+    );
+
+  const handleToggleRead = async (group) => {
+    const ids = group.items.map((n) => n.id);
+    try {
+      if (group.isRead) await markUnread(ids);
+      else await markRead(ids);
+    } catch (err) {
+      errorToast(err);
+      throw err;
+    }
+  };
+
+  const handleDelete = async (group) => {
+    try {
+      await deleteNotification(group.items.map((n) => n.id));
+      toast.success(isBangla ? 'নোটিফিকেশন মুছে ফেলা হয়েছে।' : 'Notification deleted.');
+    } catch (err) {
+      errorToast(err);
+      throw err;
+    }
+  };
+
+  const handleOpen = (group) => {
+    const unreadIds = group.items.filter((n) => !n.isRead).map((n) => n.id);
+    if (unreadIds.length > 0) markRead(unreadIds).catch(() => {});
+  };
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshNotifications();
+      setNow(Date.now());
+    } catch (err) {
+      errorToast(err);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const onTabKeyDown = (event, index) => {
+    let nextIndex = null;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % NOTIFICATION_FILTERS.length;
+    else if (event.key === 'ArrowLeft')
+      nextIndex = (index - 1 + NOTIFICATION_FILTERS.length) % NOTIFICATION_FILTERS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = NOTIFICATION_FILTERS.length - 1;
+    if (nextIndex == null) return;
+    event.preventDefault();
+    const next = NOTIFICATION_FILTERS[nextIndex];
+    setFilter(next.key);
+    tabRefs.current.get(next.key)?.focus();
+  };
+
+  const followActions = (group) => {
+    const item = group.latest;
+    if (item.type === 'follow_back' && item.link) {
+      return (
+        <div className="mt-3 pl-[54px]">
+          <Link to={item.link} onClick={() => handleOpen(group)} className="inline-flex">
+            <Button size="sm" variant="primary">
+              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isBangla ? 'চ্যাট করুন' : 'Chat'}</span>
+            </Button>
+          </Link>
+        </div>
+      );
+    }
+    if (item.type === 'follow' && item.actorId && !followedBackIds.has(item.id)) {
+      return (
+        <div className="mt-3 pl-[54px]">
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={async () => {
+              try {
+                const result = await toggleFollowById(item.actorId, item.actorUsername);
+                setFollowedBackIds((prev) => new Set(prev).add(item.id));
+                handleOpen(group);
+                if (result?.mutual) {
+                  toast.success(
+                    isBangla
+                      ? `🎉 ${item.actorName} এখন আপনার বন্ধু! Messenger-এ চ্যাট খুলে গেছে।`
+                      : `🎉 You and ${item.actorName} are now friends! Messenger chat is open.`,
+                    result.conversationId
+                      ? {
+                          action: {
+                            label: isBangla ? 'চ্যাট করুন' : 'Chat',
+                            onClick: () =>
+                              navigate(`${ROUTES.MESSAGES}?conversation=${result.conversationId}`),
+                          },
+                        }
+                      : undefined
+                  );
+                }
+              } catch (err) {
+                errorToast(err);
+              }
+            }}
+          >
+            <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isBangla ? 'ফলো ব্যাক করুন' : 'Follow Back'}</span>
+          </Button>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const isInitialLoading = meta.isLoading && notifications.length === 0;
+  const showError = meta.error && notifications.length === 0 && !meta.isLoading;
+  // A filtered view can be empty while older pages still hold matches
+  // (legacy backend without type filtering) — keep paging, don't
+  // flash the empty state.
+  const pagingForMatches =
+    !meta.isLoading && groups.length === 0 && meta.hasMore && !meta.loadMoreError;
+  const filterDef = notificationFilterDef(filter);
 
   return (
     <>
@@ -73,23 +242,57 @@ export function NotificationsPage() {
         </title>
       </Helmet>
 
-      <div className="space-y-5 max-w-3xl">
+      <div className="max-w-3xl space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <h1 className="text-2xl font-bold text-ink">
               {isBangla ? 'নোটিফিকেশন' : 'Notifications'}
             </h1>
-            {unreadCount > 0 && <Badge tone="danger">{unreadCount}</Badge>}
+            {unreadCount > 0 && (
+              <Badge tone="danger">
+                <span aria-hidden="true">{unreadCount}</span>
+                <span className="sr-only">
+                  {isBangla ? `${unreadCount}টি অপঠিত` : `${unreadCount} unread`}
+                </span>
+              </Badge>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={handleRefresh}
+              disabled={refreshing || meta.isLoading}
+              aria-label={isBangla ? 'নোটিফিকেশন রিফ্রেশ করুন' : 'Refresh notifications'}
+              title={isBangla ? 'রিফ্রেশ' : 'Refresh'}
+            >
+              <RefreshCw
+                className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')}
+                aria-hidden="true"
+              />
+            </Button>
             <Button
               size="sm"
               variant="outline"
+              aria-expanded={showPrefs}
+              aria-controls="notification-preferences"
               onClick={() => setShowPrefs((v) => !v)}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{isBangla ? 'পছন্দসমূহ' : 'Preferences'}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                !notifications.some((n) => n.isRead) &&
+                !(meta.total != null && meta.total > unreadCount)
+              }
+              onClick={() => setConfirmClear(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isBangla ? 'পঠিতগুলো মুছুন' : 'Clear read'}</span>
             </Button>
             <Button
               size="sm"
@@ -98,227 +301,246 @@ export function NotificationsPage() {
               onClick={async () => {
                 try {
                   await markAllRead();
-                  toast.success(isBangla ? 'সব নোটিফিকেশন পঠিত করা হয়েছে।' : 'All marked as read.');
+                  toast.success(
+                    isBangla ? 'সব নোটিফিকেশন পঠিত করা হয়েছে।' : 'All marked as read.'
+                  );
                 } catch (err) {
-                  toast.error(err?.message || 'Failed.');
+                  errorToast(err);
                 }
               }}
             >
-              <CheckCheck className="h-3.5 w-3.5" />
+              <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{isBangla ? 'সব পঠিত' : 'Mark all read'}</span>
             </Button>
           </div>
         </div>
 
-        {/* Preferences panel */}
+        <p className="sr-only" role="status">
+          {unreadCount > 0
+            ? isBangla
+              ? `${unreadCount}টি অপঠিত নোটিফিকেশন`
+              : `${unreadCount} unread notifications`
+            : isBangla
+              ? 'কোনো অপঠিত নোটিফিকেশন নেই'
+              : 'No unread notifications'}
+        </p>
+
         {showPrefs && (
-          <Card className="p-5 space-y-3 border-secondary/30">
-            <h2 className="text-sm font-semibold text-ink">
-              {isBangla ? 'নোটিফিকেশন সেটিংস' : 'Notification Preferences'}
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-              {[
-                ['inAppReactions', 'রিঅ্যাকশন অ্যালার্ট', 'Reaction alerts'],
-                ['inAppComments', 'মন্তব্য ও রিপ্লাই', 'Comments & replies'],
-                ['inAppMessages', 'ব্যক্তিগত বার্তা', 'Private messages'],
-                ['inAppAnnouncements', 'কমিউনিটি ঘোষণা', 'Community announcements'],
-                ['emailDigest', 'ইমেইল সারাংশ (ঐচ্ছিক)', 'Email digest (optional)'],
-              ].map(([key, bn, en]) => (
-                <label
-                  key={key}
-                  className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-bg border border-line cursor-pointer"
-                >
-                  <span>{isBangla ? bn : en}</span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(prefs[key])}
-                    onChange={(e) => updatePrefs({ [key]: e.target.checked }).catch((err) => toast.error(err?.message || 'Failed.'))}
-                    className="h-4 w-4 accent-primary"
-                  />
-                </label>
-              ))}
-            </div>
-          </Card>
-        )}
-
-        {/* Filter pills */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setFilter('all')}
-            className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium border cursor-pointer',
-              filter === 'all'
-                ? 'bg-primary text-white border-primary'
-                : 'bg-surface text-ink-muted border-line'
-            )}
-          >
-            {isBangla ? 'সবগুলো' : 'All'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilter('unread')}
-            className={cn(
-              'px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium border cursor-pointer',
-              filter === 'unread'
-                ? 'bg-primary text-white border-primary'
-                : 'bg-surface text-ink-muted border-line'
-            )}
-          >
-            {isBangla ? `অপঠিত (${unreadCount})` : `Unread (${unreadCount})`}
-          </button>
-        </div>
-
-        {/* List */}
-        {isLoading && notifications.length === 0 ? (
-          <LoadingState rows={3} />
-        ) : error && notifications.length === 0 ? (
-          <ErrorState error={error} onRetry={() => loadNotifications().catch(setError)} />
-        ) : visible.length === 0 ? (
-          <EmptyState
-            icon={Bell}
-            title={isBangla ? 'কোনো অপঠিত নোটিফিকেশন নেই' : 'All caught up!'}
-            description={
-              isBangla
-                ? 'নতুন প্রতিক্রিয়া, মন্তব্য বা ঘোষণা এলে এখানে দেখা যাবে।'
-                : 'New reactions, replies, and announcements will appear here.'
-            }
-          />
-        ) : (
-          <div className="space-y-2.5">
-            {visible.map((item) => {
-              const meta = TYPE_ICON[item.type] || TYPE_ICON.announcement;
-              const Icon = meta.icon;
-              const isFollowEvent =
-                item.type === 'follow' || item.type === 'follow_back';
-              const cardClass = cn(
-                'p-4 flex items-start gap-3.5 transition-colors hover:border-secondary/40',
-                !item.isRead && 'border-l-4 border-l-secondary bg-secondary/5',
-                item.type === 'follow_back' && 'border-success/40 bg-success/5'
-              );
-              const body = (
-                <>
-                  {isFollowEvent ? (
-                    <span className="relative shrink-0">
-                      <Avatar
-                        src={item.actorAvatarUrl}
-                        name={item.actorName}
-                        size="md"
-                      />
-                      <span
-                        className={cn(
-                          'absolute -bottom-1 -right-1 h-5 w-5 rounded-full inline-flex items-center justify-center ring-2 ring-surface',
-                          meta.color
-                        )}
-                      >
-                        <Icon className="h-3 w-3" aria-hidden="true" />
-                      </span>
-                    </span>
-                  ) : (
-                    <span
-                      className={cn(
-                        'h-10 w-10 shrink-0 rounded-xl inline-flex items-center justify-center',
-                        meta.color
-                      )}
-                    >
-                      <Icon className="h-4 w-4" aria-hidden="true" />
-                    </span>
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm text-ink leading-snug">
-                      <strong className="font-semibold">{item.actorName}</strong>{' '}
-                      {isBangla ? item.textBn : item.textEn}
-                    </p>
-                    <p className="text-xs text-ink-muted mt-1">
-                      {formatRelativeDate(item.createdAt, lang)}
-                    </p>
-                    {item.type === 'follow_back' && item.link && (
-                      <Link
-                        to={item.link}
-                        onClick={() => {
-                          if (!item.isRead) markRead(item.id).catch(() => {});
-                        }}
-                        className="mt-2.5 inline-flex"
-                      >
-                        <Button size="sm" variant="primary">
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          <span>{isBangla ? 'চ্যাট করুন' : 'Chat'}</span>
-                        </Button>
-                      </Link>
-                    )}
-                    {item.type === 'follow' &&
-                      item.actorId &&
-                      !followedBackIds.has(item.id) && (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          className="mt-2.5"
-                          onClick={async () => {
-                            try {
-                              const result = await toggleFollowById(
-                                item.actorId,
-                                item.actorUsername
-                              );
-                              setFollowedBackIds((prev) =>
-                                new Set(prev).add(item.id)
-                              );
-                              if (!item.isRead) markRead(item.id).catch(() => {});
-                              if (result?.mutual) {
-                                toast.success(
-                                  isBangla
-                                    ? `🎉 ${item.actorName} এখন আপনার বন্ধু! Messenger-এ চ্যাট খুলে গেছে।`
-                                    : `🎉 You and ${item.actorName} are now friends! Messenger chat is open.`,
-                                  result.conversationId
-                                    ? {
-                                        action: {
-                                          label: isBangla ? 'চ্যাট করুন' : 'Chat',
-                                          onClick: () =>
-                                            navigate(
-                                              `${ROUTES.MESSAGES}?conversation=${result.conversationId}`
-                                            ),
-                                        },
-                                      }
-                                    : undefined
-                                );
-                              }
-                            } catch (err) {
-                              toast.error(err?.message || 'Failed.');
-                            }
-                          }}
-                        >
-                          <UserCheck className="h-3.5 w-3.5" />
-                          <span>{isBangla ? 'ফলো ব্যাক করুন' : 'Follow Back'}</span>
-                        </Button>
-                      )}
-                  </div>
-                  {!item.isRead && (
-                    <span
-                      className="h-2.5 w-2.5 rounded-full bg-secondary shrink-0 mt-2"
-                      aria-label="Unread"
-                    />
-                  )}
-                </>
-              );
-              // Follow events carry their own action buttons, so the card
-              // itself is not a link (no nested interactive elements).
-              return isFollowEvent ? (
-                <Card key={item.id} className={cardClass}>
-                  {body}
-                </Card>
-              ) : (
-                <Link
-                  key={item.id}
-                  to={item.link || '#'}
-                  onClick={() => { if (!item.isRead) markRead(item.id).catch(() => {}); }}
-                  className="block"
-                >
-                  <Card className={cardClass}>{body}</Card>
-                </Link>
-              );
-            })}
+          <div id="notification-preferences">
+            <NotificationPreferences
+              prefs={prefs}
+              isBangla={isBangla}
+              isLoading={prefsLoading}
+              loadError={prefsError}
+              onRetryLoad={loadPrefs}
+              onToggle={async (key, value) => {
+                try {
+                  await updatePrefs({ [key]: value });
+                } catch (err) {
+                  errorToast(err);
+                  throw err;
+                }
+              }}
+            />
           </div>
         )}
+
+        {/* Filter tabs */}
+        <div
+          role="tablist"
+          aria-label={isBangla ? 'নোটিফিকেশন ফিল্টার' : 'Notification filters'}
+          className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1"
+        >
+          {NOTIFICATION_FILTERS.map((tab, index) => {
+            const selected = filter === tab.key;
+            const label = isBangla ? tab.labelBn : tab.labelEn;
+            return (
+              <button
+                key={tab.key}
+                ref={(node) => {
+                  if (node) tabRefs.current.set(tab.key, node);
+                  else tabRefs.current.delete(tab.key);
+                }}
+                type="button"
+                role="tab"
+                id={`notification-tab-${tab.key}`}
+                aria-selected={selected}
+                aria-controls="notification-panel"
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setFilter(tab.key)}
+                onKeyDown={(event) => onTabKeyDown(event, index)}
+                className={cn(
+                  'shrink-0 cursor-pointer rounded-xl border px-3.5 py-1.5 text-xs font-medium transition-colors sm:text-sm',
+                  selected
+                    ? 'border-primary bg-primary text-white'
+                    : 'border-line bg-surface text-ink-muted hover:text-ink'
+                )}
+              >
+                {label}
+                {tab.key === 'unread' && unreadCount > 0 ? ` (${unreadCount})` : ''}
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          role="tabpanel"
+          id="notification-panel"
+          aria-labelledby={`notification-tab-${filter}`}
+          aria-busy={meta.isLoading || meta.isLoadingMore}
+        >
+          {isInitialLoading ? (
+            <LoadingState rows={3} />
+          ) : showError ? (
+            <ErrorState
+              error={meta.error}
+              onRetry={() => loadNotifications({ filter }).catch(() => {})}
+            />
+          ) : (
+            <>
+              {meta.error && notifications.length > 0 && (
+                <div
+                  role="alert"
+                  className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm text-ink"
+                >
+                  <span>
+                    {isBangla
+                      ? 'সর্বশেষ নোটিফিকেশন লোড করা যায়নি।'
+                      : 'Could not load the latest notifications.'}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => loadNotifications({ filter }).catch(() => {})}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    {isBangla ? 'আবার চেষ্টা করুন' : 'Retry'}
+                  </Button>
+                </div>
+              )}
+
+              {groups.length === 0 && !pagingForMatches ? (
+                <EmptyState
+                  icon={filter === 'unread' ? BellOff : Bell}
+                  title={
+                    filter === 'unread'
+                      ? isBangla
+                        ? 'কোনো অপঠিত নোটিফিকেশন নেই'
+                        : 'All caught up!'
+                      : filter === 'all'
+                        ? isBangla
+                          ? 'এখনো কোনো নোটিফিকেশন নেই'
+                          : 'No notifications yet'
+                        : isBangla
+                          ? `${filterDef.labelBn} নোটিফিকেশন নেই`
+                          : `No ${filterDef.labelEn.toLowerCase()} notifications`
+                  }
+                  description={
+                    isBangla
+                      ? 'নতুন প্রতিক্রিয়া, মন্তব্য বা ঘোষণা এলে এখানে দেখা যাবে।'
+                      : 'New reactions, replies, and announcements will appear here.'
+                  }
+                  action={
+                    filter !== 'all' ? (
+                      <Button size="sm" variant="outline" onClick={() => setFilter('all')}>
+                        {isBangla ? 'সবগুলো দেখুন' : 'View all'}
+                      </Button>
+                    ) : null
+                  }
+                />
+              ) : (
+                <ul className="space-y-2.5" aria-label={isBangla ? 'নোটিফিকেশনের তালিকা' : 'Notification list'}>
+                  {groups.map((group) => (
+                    <NotificationItem
+                      key={group.key}
+                      group={group}
+                      isBangla={isBangla}
+                      lang={lang}
+                      now={now}
+                      onOpen={handleOpen}
+                      onToggleRead={handleToggleRead}
+                      onDelete={handleDelete}
+                      extraActions={followActions(group)}
+                    />
+                  ))}
+                </ul>
+              )}
+
+              {/* Infinite-scroll sentinel + explicit fallback */}
+              <div ref={sentinelRef} aria-hidden="true" className="h-1" />
+              {(meta.isLoadingMore || pagingForMatches) && (
+                <p
+                  role="status"
+                  className="flex items-center justify-center gap-2 py-3 text-sm text-ink-muted"
+                >
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  {isBangla ? 'আরও লোড হচ্ছে…' : 'Loading more…'}
+                </p>
+              )}
+              {meta.loadMoreError && !meta.isLoadingMore && (
+                <div className="flex justify-center pt-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => loadMoreNotifications().catch(() => {})}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    {isBangla
+                      ? 'আরও লোড করা যায়নি — আবার চেষ্টা করুন'
+                      : 'Could not load more — retry'}
+                  </Button>
+                </div>
+              )}
+              {meta.hasMore &&
+                !meta.isLoadingMore &&
+                !meta.loadMoreError &&
+                (groups.length > 0 || typeof IntersectionObserver === 'undefined') && (
+                <div className="flex justify-center pt-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => loadMoreNotifications().catch(() => {})}
+                  >
+                    {isBangla ? 'আরও দেখুন' : 'Load more'}
+                  </Button>
+                </div>
+              )}
+              {!meta.hasMore && groups.length > 0 && !meta.isLoading && (
+                <p className="py-2 text-center text-xs text-ink-muted">
+                  {isBangla ? 'সব নোটিফিকেশন দেখা শেষ।' : 'You are all caught up.'}
+                </p>
+              )}
+            </>
+          )}
+        </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmClear}
+        title={isBangla ? 'পঠিত নোটিফিকেশন মুছবেন?' : 'Clear read notifications?'}
+        description={
+          isBangla
+            ? 'পঠিত নোটিফিকেশনগুলো স্থায়ীভাবে মুছে যাবে; অপঠিতগুলো থেকে যাবে। এই কাজটি ফেরানো যাবে না।'
+            : 'Read notifications will be permanently deleted; unread ones stay. This cannot be undone.'
+        }
+        confirmLabel={isBangla ? 'পঠিতগুলো মুছুন' : 'Clear read'}
+        isLoading={clearing}
+        onCancel={() => setConfirmClear(false)}
+        onConfirm={async () => {
+          setClearing(true);
+          try {
+            await clearReadNotifications();
+            setConfirmClear(false);
+            toast.success(
+              isBangla ? 'পঠিত নোটিফিকেশন মুছে ফেলা হয়েছে।' : 'Read notifications cleared.'
+            );
+          } catch (err) {
+            errorToast(err);
+          } finally {
+            setClearing(false);
+          }
+        }}
+      />
     </>
   );
 }

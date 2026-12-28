@@ -124,3 +124,16 @@ export const commentRateLimiter = rateLimit({
   keyGenerator: userOrIpKey,
   message: { error: 'Commenting too fast, please slow down.', code: 'RATE_LIMITED' },
 });
+
+// Notification endpoints: badge/list polling is frequent but bounded;
+// mutations (read/unread/delete/clear/preferences) get a tighter cap.
+export const notificationReadRateLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Too many notification requests, please slow down.', code: 'RATE_LIMITED' },
+});
+export const notificationWriteRateLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Too many notification updates, please slow down.', code: 'RATE_LIMITED' },
+});

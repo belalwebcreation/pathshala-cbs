@@ -110,13 +110,20 @@ export function MemberLayout() {
             </Link>
             <Link
               to={ROUTES.NOTIFICATIONS}
-              aria-label={t.nav.notifications}
+              aria-label={
+                unreadNotifications > 0
+                  ? `${t.nav.notifications} (${unreadNotifications} ${isBangla ? 'অপঠিত' : 'unread'})`
+                  : t.nav.notifications
+              }
               className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
             >
-              <Bell className="h-4 w-4" />
+              <Bell className="h-4 w-4" aria-hidden="true" />
               {unreadNotifications > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-bold inline-flex items-center justify-center leading-none">
-                  {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-bold inline-flex items-center justify-center leading-none"
+                >
+                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
                 </span>
               )}
             </Link>
