@@ -361,3 +361,87 @@ test('deletedCount present in delete socket payloads and returns', async () => {
   assert.ok(commentSrc.includes('return { deleted: true, deletedCount, deletedReplyIds }'));
   assert.ok(adminSrc.includes('deletedCount: cascade.deletedCount'));
 });
+
+test('polish: draft publish emits feed:new-post; cleared bookMeta returns null', async () => {
+  const { postService } = await import('../src/services/post.service.js');
+  const { Post } = await import('../src/models/Post.js');
+  const { User } = await import('../src/models/User.js');
+  const { CommunitySettings } = await import('../src/models/CommunitySettings.js');
+  const { Reaction } = await import('../src/models/Reaction.js');
+  const { Bookmark } = await import('../src/models/Bookmark.js');
+
+  const src = readFileSync(new URL('../src/services/post.service.js', import.meta.url), 'utf8');
+  assert.ok(src.includes("prevStatus === 'draft' && post.status === 'published'"));
+  assert.ok(src.includes("emitToFeedAudience(post, 'feed:new-post'"));
+
+  const post = mkPost({
+    status: 'draft', mediaIds: [],
+    bookMeta: { title: 'Book', bookAuthor: 'Writer', rating: 5 },
+  });
+  const incs = [];
+  await withStubs([
+    [Post, 'findOne', async () => post],
+    [User, 'updateOne', async (filter, update) => { incs.push(update); return {}; }],
+    [CommunitySettings, 'findOne', () => chain({ postingEnabled: true })],
+    [Reaction, 'find', () => chain([])],
+    [Bookmark, 'find', () => chain([])],
+  ], async () => {
+    const updated = await postService.updatePost(POST_ID, viewer, {
+      status: 'published', bookMeta: null,
+    });
+    assert.equal(updated.status, 'published');
+    assert.equal(updated.bookMeta, null); // explicit clear, not omitted
+    assert.deepEqual(incs, [{ $inc: { 'stats.postsCount': 1 } }]);
+  });
+});
+
+test('polish: listByAuthor postAuthor lookup; cursor skips total count', async () => {
+  const { commentService } = await import('../src/services/comment.service.js');
+  const { Comment } = await import('../src/models/Comment.js');
+  const { CommentReaction } = await import('../src/models/CommentReaction.js');
+  const { Follow } = await import('../src/models/Follow.js');
+  const { User } = await import('../src/models/User.js');
+  const { UserBlock } = await import('../src/models/UserBlock.js');
+  const { encodeCursor } = await import('../src/utils/cursor.js');
+
+  const postAuthor = { _id: OTHER, fullName: 'Other Person', username: 'other', avatarUrl: 'o' };
+  const row = {
+    _id: COMMENT_ID, content: 'nice', mentions: [], depth: 0, parentCommentId: null,
+    postId: POST_ID, reactionCount: 0, replyCount: 0, editedAt: null,
+    createdAt: new Date(Date.UTC(2026, 11, 28)), updatedAt: new Date(),
+    postAuthorId: OTHER, postAuthor, postContent: 'post body', postCategory: 'books',
+    postType: 'general', postVisibility: 'public', postStatus: 'published',
+    postCreatedAt: new Date(),
+  };
+  let pipeline = null;
+  const cursor = encodeCursor([new Date(Date.UTC(2026, 11, 29)).toISOString(), COMMENT_ID]);
+  await withStubs([
+    [User, 'findOne', () => chain({ _id: AUTHOR, fullName: 'Author', username: 'author', avatarUrl: 'a', status: 'active' })],
+    [User, 'find', () => chain([])],
+    [UserBlock, 'exists', async () => null],
+    [UserBlock, 'find', () => chain([])],
+    [Follow, 'find', () => chain([])],
+    [Comment, 'aggregate', async (p) => { pipeline = p; return [{ items: [row] }]; }],
+    [CommentReaction, 'find', () => chain([])],
+  ], async () => {
+    const result = await commentService.listByAuthor(AUTHOR, { viewer, limit: 10, cursor });
+    assert.equal(result.total, null); // no $count in cursor mode
+    assert.equal(result.items[0].post.author.fullName, 'Other Person');
+    assert.equal(result.items[0].post.authorId.username, 'other');
+    assert.equal(result.items[0].postAuthor, undefined); // folded into post
+    const facet = pipeline[pipeline.length - 1].$facet;
+    assert.equal(facet.total, undefined);
+    const lookup = facet.items.find((s) => s.$lookup?.from === 'users');
+    assert.equal(lookup.$lookup.localField, 'post.authorId');
+  });
+});
+
+test('polish: frontend mergePatchedPost respects undefined vs cleared', () => {
+  const store = readFileSync(
+    new URL('../../frontend/src/store/useFeedStore.js', import.meta.url), 'utf8');
+  assert.ok(store.includes('patched.media !== undefined ? patched.media : local.media'));
+  assert.ok(store.includes('patched.bookMeta !== undefined ? patched.bookMeta : local.bookMeta'));
+  const api = readFileSync(
+    new URL('../../frontend/src/services/api.js', import.meta.url), 'utf8');
+  assert.ok(api.includes('post.bookMeta === null'));
+});

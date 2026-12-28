@@ -146,14 +146,18 @@ export function normalizePost(post) {
     status: post.status || 'published',
     isPinned: Boolean(post.isPinned),
     isFollowingAuthor: false,
+    // Explicit null = cleared by an edit (must survive merging);
+    // absent = unknown, normalized to undefined.
     bookMeta:
-      post.bookMeta && post.bookMeta.title
-        ? {
-            title: post.bookMeta.title,
-            bookAuthor: post.bookMeta.bookAuthor || '',
-            rating: post.bookMeta.rating || 0,
-          }
-        : undefined,
+      post.bookMeta === null
+        ? null
+        : post.bookMeta && post.bookMeta.title
+          ? {
+              title: post.bookMeta.title,
+              bookAuthor: post.bookMeta.bookAuthor || '',
+              rating: post.bookMeta.rating || 0,
+            }
+          : undefined,
     content: post.deletedAt ? '' : post.content || '',
     // Backend returns media: [{ url, publicId, alt, width?, height? }]
     // (Cloudinary feed photos). Keep dimensions for aspect-ratio layout.

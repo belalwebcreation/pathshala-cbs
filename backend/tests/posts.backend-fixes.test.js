@@ -96,7 +96,7 @@ test('updatePost: bookMeta merge/clear, populated author+media, viewer state', a
 
     post = mkPost();
     const cleared = await postService.updatePost(POST_ID, viewer, { bookMeta: null });
-    assert.equal(cleared.bookMeta, undefined);
+    assert.equal(cleared.bookMeta, null); // explicit null = cleared
   });
 });
 

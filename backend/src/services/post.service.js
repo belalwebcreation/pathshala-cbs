@@ -628,6 +628,17 @@ export const postService = {
       await User.updateOne({ _id: post.authorId }, { $inc: { 'stats.postsCount': delta } });
     }
 
+    // A draft going live is a new post for the feed audience, exactly
+    // like createPost: followers/members get the "New posts available"
+    // pill. Other transitions (published -> draft, edits) stay silent.
+    if (prevStatus === 'draft' && post.status === 'published') {
+      await emitToFeedAudience(post, 'feed:new-post', {
+        postId: String(post._id),
+        authorId: String(post.authorId?._id || post.authorId),
+        visibility: post.visibility,
+      });
+    }
+
     // Same shape as getPostById/feed items: populated author + media
     // (withMedia) and the editor's myReaction/isBookmarked.
     if (typeof post.populate === 'function') {
@@ -637,6 +648,9 @@ export const postService = {
       ]);
     }
     const obj = typeof post.toObject === 'function' ? post.toObject() : { ...post };
+    // Explicit null (not an omitted field) when there is no bookMeta, so
+    // clients can tell "cleared by this edit" from "not reported".
+    if (!obj.bookMeta?.title) obj.bookMeta = null;
     return (await withViewerState(obj, user?.id || null))[0];
   },
 

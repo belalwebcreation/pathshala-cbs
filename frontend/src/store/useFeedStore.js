@@ -233,9 +233,9 @@ function withoutComments(comments, ids) {
 }
 
 /**
- * Merge a PATCH response over a local copy. The update endpoint does
- * not populate author/media/bookMeta, so those local fields survive
- * instead of being wiped by the normalized empty values.
+ * Merge a PATCH response over a local copy. Fields the response omits
+ * (undefined) keep their local value, while an explicit empty media
+ * list or null bookMeta means the editor cleared them and must win.
  */
 function mergePatchedPost(local, patched) {
   return {
@@ -243,8 +243,8 @@ function mergePatchedPost(local, patched) {
     ...patched,
     author: local.author?.fullName ? local.author : patched.author,
     comments: local.comments,
-    media: patched.media?.length ? patched.media : local.media,
-    bookMeta: patched.bookMeta || local.bookMeta,
+    media: patched.media !== undefined ? patched.media : local.media,
+    bookMeta: patched.bookMeta !== undefined ? patched.bookMeta : local.bookMeta,
     reactions: local.reactions,
     commentCount: local.commentCount,
     shareCount: local.shareCount,

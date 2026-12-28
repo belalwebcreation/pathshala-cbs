@@ -278,6 +278,16 @@ export const commentService = {
           items: [
             { $skip: cursor ? 0 : (safePage - 1) * safeLimit },
             { $limit: safeLimit + 1 },
+            // Resolve the parent post's author for just this page of
+            // rows, so the profile can show "post by <name>".
+            {
+              $lookup: {
+                from: 'users',
+                localField: 'post.authorId',
+                foreignField: '_id',
+                as: 'postAuthorRow',
+              },
+            },
             {
               $project: {
                 content: 1,
@@ -291,6 +301,23 @@ export const commentService = {
                 createdAt: 1,
                 updatedAt: 1,
                 postAuthorId: '$post.authorId',
+                postAuthor: {
+                  $let: {
+                    vars: { u: { $arrayElemAt: ['$postAuthorRow', 0] } },
+                    in: {
+                      $cond: [
+                        '$$u',
+                        {
+                          _id: '$$u._id',
+                          fullName: '$$u.fullName',
+                          username: '$$u.username',
+                          avatarUrl: '$$u.avatarUrl',
+                        },
+                        null,
+                      ],
+                    },
+                  },
+                },
                 postContent: { $substrCP: ['$post.content', 0, 280] },
                 postCategory: '$post.category',
                 postType: '$post.postType',
@@ -300,13 +327,15 @@ export const commentService = {
               },
             },
           ],
-          total: [{ $count: 'count' }],
+          // Cursor pages already know hasMore from limit+1; counting the
+          // whole filtered set on every scroll page is wasted work.
+          ...(cursor ? {} : { total: [{ $count: 'count' }] }),
         },
       },
     ]);
 
     const fetched = result?.items || [];
-    const total = result?.total?.[0]?.count || 0;
+    const total = cursor ? null : result?.total?.[0]?.count || 0;
     const hasMore = fetched.length > safeLimit;
     const rows = hasMore ? fetched.slice(0, safeLimit) : fetched;
     const last = rows[rows.length - 1];
@@ -326,7 +355,7 @@ export const commentService = {
     };
     const items = rows.map((r) => {
       const {
-        postAuthorId, postContent, postCategory, postType,
+        postAuthorId, postAuthor, postContent, postCategory, postType,
         postVisibility, postStatus, postCreatedAt, ...comment
       } = r;
       return {
@@ -337,7 +366,10 @@ export const commentService = {
         post: {
           _id: r.postId,
           id: r.postId,
-          authorId: postAuthorId,
+          // Populated author object when the lookup found the user;
+          // the raw id otherwise (deleted author).
+          authorId: postAuthor || postAuthorId,
+          author: postAuthor || null,
           content: postContent,
           category: postCategory,
           postType,
