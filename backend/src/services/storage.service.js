@@ -129,6 +129,48 @@ export async function countOtherActiveStorageFileRows(file, { excludeRowIds = []
   });
 }
 
+/**
+ * Preserve the anyone-link permission record when THIS row is about to
+ * forget it (revoke-while-shared, safe-delete, auto-clean) but a
+ * forwarded sibling row for the same Drive file stays active. Without
+ * this, the sibling (created by forwarding, link fields null) would
+ * later be the last row and revokeLinkAccess would early-return
+ * 'no_link_access', leaving the Drive anyone-grant live forever.
+ * Transfers linkPermissionId/linkAccessGrantedAt to ONE active sibling
+ * that lacks a permission id (a sibling already holding the id needs
+ * nothing). Call BEFORE clearing/deleting this row. `excludeRowIds`
+ * keeps batch-mates that are being removed together from receiving it.
+ */
+export async function transferLinkAccessToActiveSibling(file, { excludeRowIds = [] } = {}) {
+  if (!file?.providerFileId || (!file.linkPermissionId && !file.linkAccessGrantedAt)) {
+    return { transferred: false, reason: 'no_link_access' };
+  }
+  const excluded = [...new Map([file._id, ...excludeRowIds].filter(Boolean).map((id) => [String(id), id])).values()];
+  const result = await StorageFile.updateOne(
+    {
+      provider: file.provider || 'google_drive',
+      providerFileId: file.providerFileId,
+      status: 'active',
+      ...(excluded.length ? { _id: { $nin: excluded } } : {}),
+      // Only a sibling lacking the permission id needs the transfer;
+      // this also covers legacy siblings with a grant date but no id.
+      $or: [
+        { linkPermissionId: null },
+        { linkPermissionId: '' },
+        { linkPermissionId: { $exists: false } },
+      ],
+    },
+    {
+      $set: {
+        linkPermissionId: file.linkPermissionId || null,
+        linkAccessGrantedAt: file.linkAccessGrantedAt || null,
+      },
+    }
+  );
+  const transferred = (result?.modifiedCount ?? result?.matchedCount ?? 0) > 0;
+  return { transferred, ...(transferred ? {} : { reason: 'no_sibling_lacking_link_access' }) };
+}
+
 async function clearLinkAccessFields(file) {
   file.linkPermissionId = null;
   file.linkAccessGrantedAt = null;
@@ -152,8 +194,11 @@ export async function revokeLinkAccess(file, { accessToken = null, excludeRowIds
   // the last remaining row revokes for real.
   const sharedRows = await countOtherActiveStorageFileRows(file, { excludeRowIds });
   if (sharedRows > 0) {
+    // Hand the permission record to a sibling lacking it BEFORE this
+    // row forgets it, or the last remaining row could never revoke.
+    const { transferred } = await transferLinkAccessToActiveSibling(file, { excludeRowIds });
     await clearLinkAccessFields(file);
-    return { revoked: false, reason: 'shared_provider_file', sharedRows };
+    return { revoked: false, reason: 'shared_provider_file', sharedRows, linkAccessTransferred: transferred };
   }
   const token = accessToken || (await getValidDriveAccessToken(file.ownerId)).accessToken;
   const drive = getStorageProvider(file.provider || 'google_drive');
@@ -790,6 +835,16 @@ export const storageService = {
           }).catch(() => {});
           await drive.deleteFile({ accessToken, providerFileId: group[0].providerFileId });
           freedBytes += group[0].sizeBytes || 0;
+        } else {
+          // Shared copy outside the batch stays active: preserve the
+          // link permission record on a sibling lacking it before the
+          // batch rows below clear their link fields.
+          const linkRow = group.find((f) => f.linkPermissionId || f.linkAccessGrantedAt);
+          if (linkRow) {
+            await transferLinkAccessToActiveSibling(linkRow, {
+              excludeRowIds: group.map((f) => f._id),
+            });
+          }
         }
         for (const file of group) {
           file.status = 'deleted'; file.referenceCount = 0; file.deletedAt = new Date();
@@ -849,6 +904,9 @@ export const storageService = {
     // and keep the shared Drive file (and its link) for the other chat.
     const sharedRows = await countOtherActiveStorageFileRows(file);
     if (sharedRows > 0) {
+      // Preserve the link permission record on a sibling lacking it
+      // before this row is deleted and its link fields cleared.
+      await transferLinkAccessToActiveSibling(file);
       file.status = 'deleted';
       file.referenceCount = 0;
       file.deletedAt = new Date();

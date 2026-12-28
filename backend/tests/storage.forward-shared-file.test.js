@@ -72,8 +72,13 @@ test('safeDelete: forwarded sibling active -> row deleted, Drive file kept', asy
   const file = row(ROW_A);
   let driveDeletes = 0; let revokes = 0; let seenFilter = null;
   mockOwner(p, m);
+  const transfers = [];
   p.set(m.StorageFile, 'findById', async () => file);
   p.set(m.StorageFile, 'countDocuments', async (filter) => { seenFilter = filter; return 1; });
+  p.set(m.StorageFile, 'updateOne', async (filter, update) => {
+    transfers.push({ filter, update });
+    return { modifiedCount: 1 };
+  });
   p.set(m.drive, 'deleteFile', async () => { driveDeletes += 1; });
   p.set(m.drive, 'revokeLinkAccess', async () => { revokes += 1; return { revoked: true }; });
   try {
@@ -88,6 +93,14 @@ test('safeDelete: forwarded sibling active -> row deleted, Drive file kept', asy
     assert.equal(seenFilter.providerFileId, 'drive-shared');
     assert.equal(seenFilter.status, 'active');
     assert.deepEqual(seenFilter._id.$nin.map(String), [ROW_A]);
+    // Link permission record handed to the active sibling lacking it.
+    assert.equal(transfers.length, 1);
+    assert.equal(transfers[0].filter.providerFileId, 'drive-shared');
+    assert.equal(transfers[0].filter.status, 'active');
+    assert.deepEqual(transfers[0].filter._id.$nin.map(String), [ROW_A]);
+    assert.ok(Array.isArray(transfers[0].filter.$or)); // lacking-id filter
+    assert.equal(transfers[0].update.$set.linkPermissionId, 'perm-1');
+    assert.ok(transfers[0].update.$set.linkAccessGrantedAt instanceof Date);
   } finally { p.restore(); }
 });
 
@@ -100,6 +113,11 @@ test('cleanOwnMessengerFiles: shared outside batch kept; batch-mates delete Driv
   p.set(m.StoragePermission, 'updateMany', async () => ({}));
   p.set(m.drive, 'deleteFile', async () => { driveDeletes += 1; return { deleted: true }; });
   p.set(m.drive, 'revokeLinkAccess', async () => ({ revoked: true }));
+  const transfers = [];
+  p.set(m.StorageFile, 'updateOne', async (filter, update) => {
+    transfers.push({ filter, update });
+    return { modifiedCount: 1 };
+  });
   try {
     // One row in batch, forwarded copy active in another chat.
     const a = row(ROW_A);
@@ -110,6 +128,10 @@ test('cleanOwnMessengerFiles: shared outside batch kept; batch-mates delete Driv
     assert.equal(result.freedBytes, 0); // Drive file kept for other chat
     assert.equal(driveDeletes, 0);
     assert.equal(a.status, 'deleted');
+    // Permission record transferred to the outside-batch sibling.
+    assert.equal(transfers.length, 1);
+    assert.equal(transfers[0].update.$set.linkPermissionId, 'perm-1');
+    assert.deepEqual(transfers[0].filter._id.$nin.map(String), [ROW_A]);
 
     // Both rows in batch, nothing outside: Drive deleted exactly once,
     // bytes freed once, both rows marked deleted.
@@ -131,21 +153,43 @@ test('cleanOwnMessengerFiles: shared outside batch kept; batch-mates delete Driv
 test('revokeLinkAccess: shared sibling keeps link; last row revokes', async () => {
   const m = await load(); const p = patcher();
   let revokes = 0; let shared = 1;
+  const revokeArgs = [];
+  // Forwarded sibling Row B was created with NO link fields — the
+  // exact edge case: Row A holds the only permission record.
+  const sibling = row(ROW_B, { linkPermissionId: null, linkAccessGrantedAt: null });
   mockOwner(p, m);
   p.set(m.StorageFile, 'countDocuments', async () => shared);
-  p.set(m.drive, 'revokeLinkAccess', async () => { revokes += 1; return { revoked: true }; });
+  p.set(m.StorageFile, 'updateOne', async (filter, update) => {
+    // Simulate the atomic transfer to the lacking sibling.
+    assert.equal(filter.providerFileId, 'drive-shared');
+    assert.equal(filter.status, 'active');
+    assert.deepEqual(filter._id.$nin.map(String), [ROW_A]);
+    assert.ok(Array.isArray(filter.$or));
+    Object.assign(sibling, update.$set);
+    return { modifiedCount: 1 };
+  });
+  p.set(m.drive, 'revokeLinkAccess', async (args) => {
+    revokes += 1; revokeArgs.push(args); return { revoked: true };
+  });
   try {
     const file = row(ROW_A);
     const kept = await m.revokeLinkAccess(file);
     assert.equal(kept.revoked, false);
     assert.equal(kept.reason, 'shared_provider_file');
+    assert.equal(kept.linkAccessTransferred, true);
     assert.equal(revokes, 0);
     assert.equal(file.linkPermissionId, null); // this row forgets, grant stays
+    // ...but the permission record now lives on the sibling.
+    assert.equal(sibling.linkPermissionId, 'perm-1');
+    assert.ok(sibling.linkAccessGrantedAt instanceof Date);
 
+    // Later Row B is alone (unfollow/block/kick): it must revoke for
+    // real instead of early-returning 'no_link_access'.
     shared = 0;
-    const last = row(ROW_B);
-    const gone = await m.revokeLinkAccess(last);
+    const gone = await m.revokeLinkAccess(sibling);
     assert.equal(gone.revoked, true);
     assert.equal(revokes, 1);
+    assert.equal(revokeArgs[0].permissionId, 'perm-1');
+    assert.equal(sibling.linkPermissionId, null);
   } finally { p.restore(); }
 });
