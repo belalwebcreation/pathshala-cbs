@@ -1,5 +1,6 @@
 import { io } from 'socket.io-client';
 import { env } from '@/config/env';
+import { getAccessToken } from '@/services/apiClient';
 
 let socketInstance = null;
 
@@ -14,6 +15,7 @@ export function getSocket() {
     socketInstance = io(env.socketUrl || undefined, {
       autoConnect: false,
       withCredentials: true,
+      auth: (cb) => cb({ token: getAccessToken() || undefined }),
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 5,
       reconnectionDelay: 2000,

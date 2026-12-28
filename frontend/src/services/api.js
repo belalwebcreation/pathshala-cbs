@@ -1,4 +1,4 @@
-import { apiClient } from '@/services/apiClient';
+import { apiClient, clearAuthTokens, getRefreshToken, setAuthTokens } from '@/services/apiClient';
 import { ROLE_LABELS } from '@/constants/rbac';
 
 /**
@@ -516,6 +516,7 @@ export const authApi = {
   },
   async login({ email, password }) {
     const data = await post('/auth/login', { email, password });
+    setAuthTokens(data);
     return normalizeUser(data.user);
   },
   async register({ fullName, email, password, acceptGuidelines }) {
@@ -525,23 +526,31 @@ export const authApi = {
       password,
       acceptGuidelines: Boolean(acceptGuidelines),
     });
+    setAuthTokens(data);
     return normalizeUser(data.user);
   },
   // GIS returns a `credential`; backend validator expects { idToken }.
   async google(credential) {
     const data = await post('/auth/google', { idToken: credential });
+    setAuthTokens(data);
     return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
   },
   async facebook(accessToken) {
     const data = await post('/auth/facebook', { accessToken });
+    setAuthTokens(data);
     return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
   },
   async refresh() {
-    const data = await post('/auth/refresh');
+    const data = await post('/auth/refresh', { refreshToken: getRefreshToken() || undefined });
+    setAuthTokens(data);
     return normalizeUser(data.user);
   },
   async logout() {
-    return post('/auth/logout');
+    try {
+      return await post('/auth/logout', { refreshToken: getRefreshToken() || undefined });
+    } finally {
+      clearAuthTokens();
+    }
   },
 };
 

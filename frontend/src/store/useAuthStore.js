@@ -1,16 +1,24 @@
 import { create } from 'zustand';
 import { authApi } from '@/services/api';
-import { registerTokenRefreshHandler } from '@/services/apiClient';
+import { clearAuthTokens, registerTokenRefreshHandler } from '@/services/apiClient';
 import { disconnectSocket } from '@/services/socketClient';
 
 /**
- * Cookie-session auth store (Phase 12).
- * Tokens stay exclusively in HTTP-only cookies managed by the backend —
- * never stored in localStorage. Session is checked via GET /auth/me on
- * app load; a 401 on any API call triggers one POST /auth/refresh retry
- * through the registered refresh handler.
+ * Auth store. Primary session = HTTP-only cookies; because the frontend
+ * (pages.dev) and API (onrender.com) are cross-site, mobile Chrome may
+ * block those third-party cookies, so login responses also return tokens
+ * kept by apiClient (memory + localStorage) and sent as Bearer headers.
+ *
+ * Two mobile-login safeguards:
+ * 1. Every login is verified with GET /auth/me before the user state is
+ *    set — the welcome toast/navigation only happen for a real session.
+ * 2. A generation counter stops a slow app-load checkSession (started
+ *    before login) from overwriting the fresh login when it finally
+ *    resolves with 401 — that race bounced users back to /login right
+ *    after the welcome toast.
  */
 let refreshPromise = null;
+let authGeneration = 0;
 
 export const useAuthStore = create((set, get) => ({
   user: null,
@@ -18,60 +26,78 @@ export const useAuthStore = create((set, get) => ({
   isCheckingAuth: true,
   authError: null,
 
-  setUser: (user) =>
+  setUser: (user) => {
+    authGeneration += 1;
     set({
       user,
       isAuthenticated: Boolean(user),
       isCheckingAuth: false,
       authError: null,
-    }),
+    });
+  },
 
   setCheckingAuth: (isCheckingAuth) => set({ isCheckingAuth }),
 
   setAuthError: (authError) => set({ authError }),
 
-  clearSession: () =>
+  clearSession: () => {
+    authGeneration += 1;
+    clearAuthTokens();
     set({
       user: null,
       isAuthenticated: false,
       isCheckingAuth: false,
       authError: null,
-    }),
+    });
+  },
 
-  /** App-load session check. 401/offline simply means "not signed in". */
+  /** App-load session check. 401/offline simply means "not signed in",
+   *  but never clobber a login that completed while this was in flight. */
   checkSession: async () => {
-    set({ isCheckingAuth: true });
+    const generation = authGeneration;
+    if (!get().user) set({ isCheckingAuth: true });
     try {
       const user = await authApi.me();
+      if (generation !== authGeneration) return get().user;
       get().setUser(user);
       return user;
-    } catch {
+    } catch (error) {
+      if (generation !== authGeneration) return get().user;
+      if (error?.status === 401) clearAuthTokens();
       set({ user: null, isAuthenticated: false, isCheckingAuth: false });
       return null;
     }
   },
 
+  /** Verify the just-issued session really works before entering the app. */
+  verifyAndSetUser: async () => {
+    const verified = await authApi.me();
+    if (!verified?.id) {
+      throw { status: 401, message: 'লগইন সেশন তৈরি হয়নি। আবার চেষ্টা করুন।' };
+    }
+    get().setUser(verified);
+    return verified;
+  },
+
   login: async ({ email, password }) => {
-    const user = await authApi.login({ email, password });
-    get().setUser(user);
-    return user;
+    await authApi.login({ email, password });
+    return get().verifyAndSetUser();
   },
 
   register: async (payload) => {
-    const user = await authApi.register(payload);
-    get().setUser(user);
-    return user;
+    await authApi.register(payload);
+    return get().verifyAndSetUser();
   },
 
   googleLogin: async (credential) => {
-    const { user, isNewUser } = await authApi.google(credential);
-    get().setUser(user);
+    const { isNewUser } = await authApi.google(credential);
+    const user = await get().verifyAndSetUser();
     return { user, isNewUser };
   },
 
   facebookLogin: async (accessToken) => {
-    const { user, isNewUser } = await authApi.facebook(accessToken);
-    get().setUser(user);
+    const { isNewUser } = await authApi.facebook(accessToken);
+    const user = await get().verifyAndSetUser();
     return { user, isNewUser };
   },
 

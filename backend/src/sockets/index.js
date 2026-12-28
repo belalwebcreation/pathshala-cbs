@@ -31,7 +31,7 @@ export function initSocketServer(httpServer) {
     try {
       const cookies = parseCookieHeader(socket.handshake.headers?.cookie);
       const token =
-        cookies[COOKIE_NAMES.ACCESS_TOKEN] || socket.handshake.auth?.token;
+        socket.handshake.auth?.token || cookies[COOKIE_NAMES.ACCESS_TOKEN];
       if (!token) {
         return next(new Error('Authentication required'));
       }

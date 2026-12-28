@@ -5,12 +5,14 @@ import { ApiError } from '../utils/ApiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
 function extractAccessToken(req) {
-  if (req.cookies?.[COOKIE_NAMES.ACCESS_TOKEN]) {
-    return req.cookies[COOKIE_NAMES.ACCESS_TOKEN];
-  }
+  // Bearer first: a fresh token from the login response must win over a
+  // stale/blocked cross-site cookie (mobile Chrome third-party cookie rules).
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
+  }
+  if (req.cookies?.[COOKIE_NAMES.ACCESS_TOKEN]) {
+    return req.cookies[COOKIE_NAMES.ACCESS_TOKEN];
   }
   return null;
 }

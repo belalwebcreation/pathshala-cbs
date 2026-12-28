@@ -17,7 +17,7 @@ export const authController = {
       ...getSessionMeta(req),
     });
     setAuthCookies(res, tokens);
-    res.status(isNewUser ? 201 : 200).json({ user, isNewUser });
+    res.status(isNewUser ? 201 : 200).json({ user, isNewUser, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
   }),
 
   facebookLogin: asyncHandler(async (req, res) => {
@@ -26,7 +26,7 @@ export const authController = {
       ...getSessionMeta(req),
     });
     setAuthCookies(res, tokens);
-    res.status(isNewUser ? 201 : 200).json({ user, isNewUser });
+    res.status(isNewUser ? 201 : 200).json({ user, isNewUser, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
   }),
 
   register: asyncHandler(async (req, res) => {
@@ -38,7 +38,7 @@ export const authController = {
       ...getSessionMeta(req),
     });
     setAuthCookies(res, tokens);
-    res.status(201).json({ user });
+    res.status(201).json({ user, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
   }),
 
   login: asyncHandler(async (req, res) => {
@@ -48,21 +48,21 @@ export const authController = {
       ...getSessionMeta(req),
     });
     setAuthCookies(res, tokens);
-    res.status(200).json({ user });
+    res.status(200).json({ user, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
   }),
 
   refresh: asyncHandler(async (req, res) => {
-    const rawRefreshToken = req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
+    const rawRefreshToken = req.body?.refreshToken || req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
     const { user, tokens } = await authService.rotateRefreshToken({
       rawRefreshToken,
       ...getSessionMeta(req),
     });
     setAuthCookies(res, tokens);
-    res.status(200).json({ user });
+    res.status(200).json({ user, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
   }),
 
   logout: asyncHandler(async (req, res) => {
-    const rawRefreshToken = req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
+    const rawRefreshToken = req.body?.refreshToken || req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
     await authService.logout({ rawRefreshToken });
     clearAuthCookies(res);
     res.status(200).json({ message: 'Logged out successfully' });
