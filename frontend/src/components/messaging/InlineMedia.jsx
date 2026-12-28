@@ -14,10 +14,12 @@ async function fetchDriveBlobUrl(storageFileId) {
   if (pending.has(storageFileId)) return pending.get(storageFileId);
   const job = (async () => {
     const access = await storageApi.fileAccess(storageFileId);
-    if (!access?.streamUrl || !access?.accessToken) throw new Error('Stream unavailable');
-    const res = await fetch(access.streamUrl, {
-      headers: { Authorization: `Bearer ${access.accessToken}` },
-    });
+    if (!access?.streamUrl) throw new Error('Stream unavailable');
+    // accessToken, when present, is the requester's OWN Drive token;
+    // anyone-with-link fallback needs no token. Never a sender token.
+    const res = await fetch(access.streamUrl, access.accessToken
+      ? { headers: { Authorization: `Bearer ${access.accessToken}` } }
+      : undefined);
     if (!res.ok) throw new Error(`Drive stream failed (${res.status})`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

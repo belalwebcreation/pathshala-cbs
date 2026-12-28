@@ -57,11 +57,13 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
 
+  const pendingRef = useRef(null);
+  pendingRef.current = pending;
   useEffect(() => { loadStorage().catch(() => {}); }, [loadStorage]);
   useEffect(() => () => {
     clearInterval(timerRef.current);
-    if (pending?.previewUrl) URL.revokeObjectURL(pending.previewUrl);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (pendingRef.current?.previewUrl) URL.revokeObjectURL(pendingRef.current.previewUrl);
+    recorderRef.current?.stream?.getTracks?.().forEach((t) => t.stop());
   }, []);
 
   const driveConnected = Boolean(storage?.connected);

@@ -276,10 +276,21 @@ export function normalizeMessage(message, currentUserId = '') {
     senderId: sender.id || idOf(message.senderId),
     senderName: sender.fullName,
     senderUsername: sender.username,
+    senderAvatarUrl: sender.avatarUrl || '',
     type: message.deletedForAllAt ? 'text' : message.type || 'text',
     content: message.deletedForAllAt ? '' : message.content || '',
     deletedForAll: Boolean(message.deletedForAllAt),
-    replyTo: message.replyToMessageId ? idOf(message.replyToMessageId) : null,
+    replyTo: message.replyToMessageId && typeof message.replyToMessageId === 'object'
+      ? {
+          id: idOf(message.replyToMessageId),
+          senderName: authorOf(message.replyToMessageId.senderId).fullName || '',
+          content: message.replyToMessageId.deletedForAllAt
+            ? ''
+            : message.replyToMessageId.content || `[${message.replyToMessageId.type || 'message'}]`,
+        }
+      : message.replyToMessageId
+        ? { id: idOf(message.replyToMessageId), senderName: '', content: '' }
+        : null,
     attachment: attachmentDoc
       ? {
           id: idOf(attachmentDoc),
@@ -504,6 +515,7 @@ function pageOf(data, normalize) {
     limit: data.limit || (data.items || []).length,
     total: data.total ?? (data.items || []).length,
     hasMore: Boolean(data.hasMore),
+    nextCursor: data.nextCursor || null,
     ...(data.unreadCount != null ? { unreadCount: data.unreadCount } : {}),
   };
 }
@@ -745,6 +757,10 @@ export const conversationsApi = {
   async listMessages(id, params = {}, currentUserId = '') {
     const data = await get(`/conversations/${id}/messages`, params);
     return pageOf(data, (m) => normalizeMessage(m, currentUserId));
+  },
+  async listAttachments(id, kind = 'media', currentUserId = '') {
+    const data = await get(`/conversations/${id}/attachments`, { kind, limit: 60 });
+    return (data.items || []).map((m) => normalizeMessage(m, currentUserId));
   },
   async sendMessage(id, payload, currentUserId = '') {
     const data = await post(`/conversations/${id}/messages`, payload);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Minus, Search, Send, Smile, SquarePen, ThumbsUp, X } from 'lucide-react';
+import { Minus, Pencil, Reply, Search, Send, Smile, SquarePen, ThumbsUp, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { AttachmentControls } from '@/components/messaging/AttachmentControls';
 import { InlineAttachment } from '@/components/messaging/InlineMedia';
@@ -37,6 +37,12 @@ function ChatWindow({ conversation, focused, isBangla }) {
   const focusChat = useChatDockStore((s) => s.focusChat);
   const [text, setText] = useState('');
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [replyTo, setReplyTo] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const toggleMessageReaction = useMessagingStore((s) => s.toggleMessageReaction);
+  const editMessage = useMessagingStore((s) => s.editMessage);
+  const deleteMessage = useMessagingStore((s) => s.deleteMessage);
+  const retryMessage = useMessagingStore((s) => s.retryMessage);
   const scrollRef = useRef(null);
   const typingTimeoutRef = useRef(null);
   const id = conversation.id;
@@ -51,7 +57,12 @@ function ChatWindow({ conversation, focused, isBangla }) {
   };
 
   const sendContent = async (content) => {
-    await sendMessage(id, { content }).catch((error) => {
+    if (editing) {
+      await editMessage(id, editing.id, content);
+      setEditing(null);
+      return;
+    }
+    await sendMessage(id, { content, replyTo: replyTo?.id || null }).then(() => setReplyTo(null)).catch((error) => {
       toast.error(
         isFollowBackRequired(error)
           ? followBackRequiredText(isBangla)
@@ -123,7 +134,7 @@ function ChatWindow({ conversation, focused, isBangla }) {
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-1.5 bg-surface">
         {(conversation.messages || []).map((m) => (
-          <div key={m.id} className={cn('flex items-end gap-1.5', m.type === 'system' ? 'justify-center' : m.isMine ? 'justify-end' : 'justify-start')}>
+          <div key={m.id} className={cn('group flex items-end gap-1.5', m.type === 'system' ? 'justify-center' : m.isMine ? 'justify-end' : 'justify-start')}>
             {m.type !== 'system' && !m.isMine && (
               <Avatar name={m.senderName || convName(conversation)} src={m.senderAvatarUrl} size="xs" />
             )}
@@ -139,8 +150,34 @@ function ChatWindow({ conversation, focused, isBangla }) {
             ) : (
               <div className={cn('max-w-[78%] px-3 py-1.5 rounded-2xl text-sm break-words',
                 m.isMine ? 'bg-[#0084FF] text-white' : 'bg-surface-muted text-ink')}>
-                {m.content || m.text || ''}
+                {m.deletedForAll ? (isBangla ? 'বার্তাটি মুছে ফেলা হয়েছে' : 'This message was deleted') : m.content || m.text || ''}
               </div>
+            )}
+            {m.type !== 'system' && !m.deletedForAll && (
+              <span className={cn('opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0', m.isMine && 'order-first')}>
+                <button type="button" aria-label="React" onClick={() => toggleMessageReaction(id, m.id, '❤️').catch(() => {})}
+                  className="h-6 w-6 rounded-full hover:bg-surface-muted text-xs cursor-pointer">❤️</button>
+                <button type="button" aria-label="Reply" onClick={() => { setEditing(null); setReplyTo(m); }}
+                  className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center text-ink-muted cursor-pointer"><Reply className="h-3.5 w-3.5" /></button>
+                {m.isMine && m.type === 'text' && m.status !== 'failed' && (
+                  <button type="button" aria-label="Edit" onClick={() => { setReplyTo(null); setEditing(m); setText(m.content || ''); }}
+                    className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center text-ink-muted cursor-pointer"><Pencil className="h-3.5 w-3.5" /></button>
+                )}
+                {m.isMine && (
+                  <button type="button" aria-label="Delete"
+                    onClick={() => deleteMessage(id, m.id, { forEveryone: true }).catch((e) => toast.error(e?.message || 'Delete failed.'))}
+                    className="h-6 w-6 rounded-full hover:bg-danger/10 inline-flex items-center justify-center text-ink-muted hover:text-danger cursor-pointer"><Trash2 className="h-3.5 w-3.5" /></button>
+                )}
+                {m.status === 'failed' && (
+                  <button type="button" onClick={() => retryMessage(id, m).catch(() => {})}
+                    className="text-[11px] font-semibold text-danger underline cursor-pointer">
+                    {isBangla ? 'আবার পাঠান' : 'Retry'}
+                  </button>
+                )}
+              </span>
+            )}
+            {(m.reactions?.length > 0) && (
+              <span className="text-xs shrink-0">{m.reactions.map((r) => r.emoji).join('')}</span>
             )}
           </div>
         ))}
@@ -153,6 +190,16 @@ function ChatWindow({ conversation, focused, isBangla }) {
         )}
       </div>
 
+      {(replyTo || editing) && (
+        <div className="flex items-center gap-2 px-3 py-1.5 border-t border-line bg-surface text-xs">
+          <span className="flex-1 min-w-0 truncate text-ink-muted">
+            {editing ? (isBangla ? 'সম্পাদনা: ' : 'Editing: ') : `${isBangla ? 'রিপ্লাই: ' : 'Replying to '}${replyTo.senderName || ''} `}
+            {(editing || replyTo).content}
+          </span>
+          <button type="button" aria-label="Cancel" onClick={() => { setReplyTo(null); setEditing(null); setText(''); }}
+            className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center cursor-pointer"><X className="h-3.5 w-3.5" /></button>
+        </div>
+      )}
       <div className="relative flex items-end gap-1 p-2 border-t border-line bg-surface">
         <AttachmentControls conversationId={id} isBangla={isBangla} compact caption={text.trim()} onSent={() => setText('')} />
         <div className="relative flex-1">

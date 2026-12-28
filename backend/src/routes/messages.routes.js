@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
+import { reactionRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { messagingService } from '../services/messaging.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -38,6 +39,7 @@ router.delete(
 
 router.post(
   '/:id/reactions',
+  reactionRateLimiter,
   validate(messageReactionSchema),
   asyncHandler(async (req, res) => {
     const result = await messagingService.toggleReaction(

@@ -33,7 +33,7 @@ test('video access returns Drive thumbnail + direct Google stream (no Render pro
     videoMediaMetadata: { durationMillis: '65000' },
   });
   const access = await provider.getAuthorizedFileAccess({
-    accessToken: 'tok', providerFileId: 'vid-1',
+    accessToken: 'owner-tok', providerFileId: 'vid-1', ownAccessToken: 'own-tok',
   });
   assert.equal(access.thumbnailUrl, 'https://lh3.googleusercontent.com/abc=s640');
   assert.equal(access.durationMillis, 65000);

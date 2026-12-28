@@ -121,13 +121,22 @@ export function MessagingPage() {
   }, [conversations, query, filter]);
 
   const activeConversation =
-    conversations.find((c) => c.id === activeConversationId) || conversations[0] || null;
+    conversations.find((c) => c.id === activeConversationId) ||
+    (filter === 'all' && !query ? filteredConversations[0] : null) ||
+    null;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeConversation?.id, activeConversation?.messages?.length, activeConversation?.typing]);
 
+  const drafts = useMessagingStore((s) => s.drafts);
+  const setDraft = useMessagingStore((s) => s.setDraft);
+  const loadOlderMessages = useMessagingStore((s) => s.loadOlderMessages);
+  const retryMessage = useMessagingStore((s) => s.retryMessage);
+  const scrollBoxRef = useRef(null);
   const handleSelectConversation = (id) => {
+    if (activeConversation) setDraft(activeConversation.id, messageText);
+    setMessageText(drafts[id] || '');
     setActiveConversation(id);
     setReplyTo(null);
     setEditingMessage(null);
@@ -164,6 +173,7 @@ export function MessagingPage() {
         replyTo: replyTo?.id || null,
       });
       setMessageText('');
+      setDraft(activeConversation.id, '');
       setReplyTo(null);
       const socket = getSocket();
       if (socket.connected) {
@@ -186,6 +196,7 @@ export function MessagingPage() {
 
   const handleTyping = (value) => {
     setMessageText(value);
+    if (activeConversation) setDraft(activeConversation.id, value);
     if (!activeConversation) return;
     const socket = getSocket();
     if (!socket.connected) return;
@@ -306,9 +317,11 @@ export function MessagingPage() {
                       {activeConversation.type === 'group'
                         ? `${activeConversation.members.length} ${isBangla ? 'জন সদস্য' : 'members'}`
                         : activeConversation.typing
-                          ? isBangla
-                            ? 'লিখছেন…'
-                            : 'typing…'
+                          ? activeConversation.type === 'group' && activeConversation.typingUserName
+                            ? `${activeConversation.typingUserName} ${isBangla ? 'লিখছেন…' : 'is typing…'}`
+                            : isBangla
+                              ? 'লিখছেন…'
+                              : 'typing…'
                           : socketConnected
                             ? presenceLabel(activeConversation.participant, isBangla)
                             : isBangla
@@ -367,7 +380,21 @@ export function MessagingPage() {
               )}
 
               {/* Messages scroll area */}
-              <div className="msg-scroll flex-1 overflow-y-auto px-3 sm:px-4 py-4">
+              <div ref={scrollBoxRef} className="msg-scroll flex-1 overflow-y-auto px-3 sm:px-4 py-4"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  if (el.scrollTop < 80 && activeConversation.hasMoreMessages) {
+                    const prevHeight = el.scrollHeight;
+                    loadOlderMessages(activeConversation.id).then(() => {
+                      requestAnimationFrame(() => { el.scrollTop = el.scrollHeight - prevHeight; });
+                    }).catch(() => {});
+                  }
+                }}>
+                {activeConversation.hasMoreMessages && (
+                  <p className="text-center text-[11px] text-ink-muted py-1">
+                    {isBangla ? 'আগের বার্তা দেখতে উপরে স্ক্রল করুন' : 'Scroll up for older messages'}
+                  </p>
+                )}
                 {activeConversation.messages.map((msg, idx, arr) => {
                   const prev = arr[idx - 1];
                   const next = arr[idx + 1];
@@ -376,8 +403,17 @@ export function MessagingPage() {
                   const groupPosition = samePrev && sameNext ? 'middle' : samePrev ? 'last' : sameNext ? 'first' : 'single';
                   const newDay = !prev || new Date(prev.createdAt).toDateString() !== new Date(msg.createdAt).toDateString();
                   const isLastOwn = msg.senderId === currentUserId && !arr.slice(idx + 1).some((m) => m.senderId === currentUserId);
+                  const unreadStart = activeConversation.unreadCount > 0
+                    ? arr.length - activeConversation.unreadCount : -1;
                   return (
                     <div key={msg.id} className={samePrev && !newDay ? 'mt-0.5' : 'mt-3'}>
+                      {idx === unreadStart && (
+                        <div className="flex items-center gap-2 my-3" aria-label={isBangla ? 'নতুন বার্তা' : 'New messages'}>
+                          <span className="flex-1 h-px bg-red-400/60" />
+                          <span className="text-[11px] font-semibold text-red-500">{isBangla ? 'নতুন বার্তা' : 'New messages'}</span>
+                          <span className="flex-1 h-px bg-red-400/60" />
+                        </div>
+                      )}
                       {newDay && (
                         <div className="flex justify-center my-3">
                           <span className="text-[11px] font-medium text-ink-muted">
@@ -403,10 +439,11 @@ export function MessagingPage() {
                           } catch (err) { toast.error(err?.message || 'Delete failed.'); }
                         }}
                         onForward={() => toast.info(isBangla ? 'মেসেজ ফরওয়ার্ড এখনো চালু হয়নি।' : 'Message forwarding is not available yet.')}
+                        onRetry={(target) => retryMessage(activeConversation.id, target).catch((err) => toast.error(err?.message || 'Retry failed.'))}
                       />
                       {isLastOwn && msg.status === 'read' && activeConversation.type === 'private' && (
                         <div className="flex justify-end mt-1 pr-1" title={isBangla ? 'দেখা হয়েছে' : 'Seen'}>
-                          <Avatar name={activeTitle} size="sm" className="[&>span]:h-3.5 [&>span]:w-3.5 [&>span]:text-[7px]" />
+                          <Avatar name={activeTitle} src={activeConversation.participant?.avatarUrl} size="sm" className="[&>span]:h-3.5 [&>span]:w-3.5 [&>span]:text-[7px]" />
                         </div>
                       )}
                     </div>

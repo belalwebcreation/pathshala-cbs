@@ -64,8 +64,13 @@ function mapDriveError(status, payload) {
 
 /**
  * Google Drive v3 storage provider using narrow `drive.file` scope.
- * - Never grants `anyone` / public permissions.
- * - Never invents unsupported public download URLs.
+ * - A sender's OAuth token is NEVER returned to another user's browser.
+ * - Preferred access: file shared to the recipient's Google email and
+ *   streamed browser->Google with the RECIPIENT's own token.
+ * - Fallback (recipient has no usable Drive connection): an
+ *   anyone-with-the-link reader permission on that single file only,
+ *   streamed browser->Google with no token at all. Bytes never proxy
+ *   through our server either way.
  */
 export class GoogleDriveStorageProvider extends StorageProviderInterface {
   buildAuthUrl(state) {
@@ -178,33 +183,54 @@ export class GoogleDriveStorageProvider extends StorageProviderInterface {
    * Actual authorized streaming/viewing relies on verified Google account access or
    * a documented short-lived server-verified flow.
    */
-  async getAuthorizedFileAccess({ accessToken, providerFileId }) {
+  /**
+   * Build browser->Google access for a file. `ownAccessToken` must be the
+   * REQUESTER's own token (never another user's); when null, the caller
+   * has granted an anyone-with-link reader permission and the stream URL
+   * needs no token.
+   */
+  async getAuthorizedFileAccess({ accessToken, providerFileId, ownAccessToken = null, linkAccess = false }) {
     const meta = await this.getFileMetadata({ accessToken, providerFileId });
     if (meta.trashed) {
       throw ApiError.notFound('File has been moved to trash on Google Drive', 'DRIVE_FILE_TRASHED');
     }
+    const id = encodeURIComponent(meta.id);
     return {
       provider: 'google_drive',
       providerFileId: meta.id,
       fileName: meta.name,
       mimeType: meta.mimeType,
       sizeBytes: Number(meta.size) || 0,
-      accessMode: 'authorized_google_account',
-      // Documented Drive viewer link requires recipient's Google account permission
-      authorizedViewUrl: `https://drive.google.com/file/d/${encodeURIComponent(meta.id)}/view`,
+      accessMode: ownAccessToken ? 'own_google_account' : 'anyone_with_link',
+      authorizedViewUrl: `https://drive.google.com/file/d/${id}/view`,
       // Direct browser -> Google stream (bytes never pass through our
-      // server / Render bandwidth). Frontend fetches this URL with the
-      // short-lived access token below as Authorization header.
-      streamUrl: `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(meta.id)}?alt=media`,
-      // Drive-generated thumbnail served by Google directly (browser ->
-      // Google, no Render bytes). Upscale the default small thumb.
+      // server / Render bandwidth).
+      streamUrl: ownAccessToken
+        ? `https://www.googleapis.com/drive/v3/files/${id}?alt=media`
+        : `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
       thumbnailUrl: meta.thumbnailLink
         ? meta.thumbnailLink.replace(/=s\d+$/, '=s640')
-        : '',
+        : `https://drive.google.com/thumbnail?id=${id}&sz=w640`,
       durationMillis: Number(meta.videoMediaMetadata?.durationMillis) || 0,
-      accessToken,
-      isPublic: false,
+      // Only ever the requester's OWN short-lived token, or null.
+      accessToken: ownAccessToken || null,
+      isPublic: Boolean(linkAccess),
     };
+  }
+
+  /** Anyone-with-the-link reader permission for ONE file (fallback). */
+  async shareAnyoneWithLink({ accessToken, providerFileId }) {
+    const res = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(providerFileId)}/permissions?fields=id,type,role`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'anyone', role: 'reader', allowFileDiscovery: false }),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw mapDriveError(res.status, data);
+    return { permissionId: data.id, role: data.role };
   }
 
   async shareFile({ accessToken, providerFileId, recipientEmail }) {

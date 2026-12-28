@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Archive,
@@ -17,7 +17,9 @@ import { Avatar } from '@/components/common/Avatar';
 import { Badge } from '@/components/common/Badge';
 import { toast } from 'sonner';
 import { useTranslation } from '@/hooks/useTranslation';
-import { storageApi } from '@/services/api';
+import { conversationsApi, storageApi } from '@/services/api';
+import { InlineVoicePlayer } from './InlineMedia';
+import { useMessagingStore } from '@/store/useMessagingStore';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
 
@@ -29,21 +31,41 @@ export function ChatInfoDrawer({
 }) {
   const { isBangla } = useTranslation();
   const [mediaTab, setMediaTab] = useState('media');
+  const [shared, setShared] = useState({ media: null, files: null, voice: null });
+  const [addOpen, setAddOpen] = useState(false);
+  const [candidates, setCandidates] = useState([]);
+  const [groupName, setGroupName] = useState('');
+  const currentUserId = useMessagingStore((s) => s.currentUserId);
+  const addGroupMembers = useMessagingStore((s) => s.addGroupMembers);
+  const removeGroupMember = useMessagingStore((s) => s.removeGroupMember);
+  const updateGroupInfo = useMessagingStore((s) => s.updateGroupInfo);
+  const convId = conversation?.id;
+
+  useEffect(() => {
+    if (!convId) return undefined;
+    let alive = true;
+    setShared({ media: null, files: null, voice: null });
+    ['media', 'files', 'voice'].forEach((kind) => {
+      conversationsApi.listAttachments(convId, kind, currentUserId)
+        .then((items) => alive && setShared((prev) => ({ ...prev, [kind]: items })))
+        .catch(() => alive && setShared((prev) => ({ ...prev, [kind]: [] })));
+    });
+    return () => { alive = false; };
+  }, [convId, currentUserId]);
 
   if (!conversation) return null;
+  const myRole = (conversation.members || []).find((m) => String(m.id) === String(currentUserId))?.role;
+  const isGroupAdmin = conversation.type === 'group' && myRole === 'admin';
 
   const title =
     conversation.type === 'group' ? conversation.name : conversation.participant?.fullName || 'সদস্য';
 
-  const mediaItems = (conversation.messages || []).filter(
-    (m) => (m.type === 'image' || m.type === 'video') && m.attachment
+  const fallback = (types) => (conversation.messages || []).filter(
+    (m) => types.includes(m.type) && m.attachment
   );
-  const fileItems = (conversation.messages || []).filter(
-    (m) => m.type === 'document' && m.attachment
-  );
-  const voiceItems = (conversation.messages || []).filter(
-    (m) => (m.type === 'voice' || m.type === 'audio') && m.attachment
-  );
+  const mediaItems = shared.media ?? fallback(['image', 'video']);
+  const fileItems = shared.files ?? fallback(['document']);
+  const voiceItems = shared.voice ?? fallback(['voice', 'audio']);
 
   const openAttachment = async (message) => {
     const fileId = message.attachment?.storageFileId;
@@ -78,6 +100,7 @@ export function ChatInfoDrawer({
       <div className="p-6 text-center space-y-3 border-b border-line">
         <Avatar
           name={title}
+          src={conversation.type === 'group' ? conversation.avatarUrl : conversation.participant?.avatarUrl}
           size="xl"
           online={conversation.type === 'private' ? conversation.participant?.online : undefined}
           className="mx-auto"
@@ -265,12 +288,8 @@ export function ChatInfoDrawer({
           ) : (
             <div className="space-y-2">
               {voiceItems.map((m) => (
-                <div
-                  key={m.id}
-                  className="p-2.5 rounded-xl bg-bg border border-line flex items-center justify-between text-xs"
-                >
-                  <span className="truncate font-medium text-ink">{m.attachment.name}</span>
-                  <span className="text-ink-muted shrink-0 ml-2">{m.attachment.durationLabel}</span>
+                <div key={m.id} className="p-2.5 rounded-xl bg-bg border border-line text-xs">
+                  <InlineVoicePlayer attachment={m.attachment} isMine={false} isBangla={isBangla} compact />
                 </div>
               ))}
             </div>
@@ -283,21 +302,78 @@ export function ChatInfoDrawer({
           <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             {isBangla ? 'গ্রুপ সদস্যবৃন্দ' : 'Group Members'}
           </h3>
+          {isGroupAdmin && (
+            <div className="flex gap-2">
+              <input value={groupName} onChange={(e) => setGroupName(e.target.value)}
+                placeholder={conversation.name}
+                className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-surface-muted text-xs text-ink focus:outline-none" />
+              <button type="button" disabled={!groupName.trim()}
+                onClick={() => updateGroupInfo(conversation.id, { name: groupName.trim() })
+                  .then(() => { setGroupName(''); toast.success(isBangla ? 'গ্রুপের নাম বদলেছে।' : 'Group renamed.'); })
+                  .catch((e) => toast.error(e?.message || 'Failed.'))}
+                className="h-8 px-2.5 rounded-lg bg-[#0084FF] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer">
+                {isBangla ? 'নাম বদলান' : 'Rename'}
+              </button>
+            </div>
+          )}
           <div className="space-y-2.5">
             {(conversation.members || []).map((m) => (
-              <Link
-                key={m.id}
-                to={`/members/${m.username}`}
-                className="flex items-center justify-between gap-2 hover:bg-surface-muted p-1.5 rounded-xl -mx-1.5"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Avatar name={m.fullName} size="sm" online={m.online} />
+              <div key={m.id} className="flex items-center justify-between gap-2 p-1.5 rounded-xl -mx-1.5 hover:bg-surface-muted">
+                <Link to={`/members/${m.username}`} className="flex items-center gap-2.5 min-w-0">
+                  <Avatar name={m.fullName} src={m.avatarUrl} size="sm" online={m.online} />
                   <span className="text-xs font-medium text-ink truncate">{m.fullName}</span>
-                </div>
-                {m.role === 'admin' && <Badge tone="accent">Admin</Badge>}
-              </Link>
+                </Link>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {m.role === 'admin' && <Badge tone="accent">Admin</Badge>}
+                  {isGroupAdmin && String(m.id) !== String(currentUserId) && (
+                    <button type="button" aria-label={isBangla ? 'সদস্য সরান' : 'Remove member'}
+                      onClick={() => removeGroupMember(conversation.id, m.id)
+                        .then(() => toast.success(isBangla ? 'সদস্য সরানো হয়েছে।' : 'Member removed.'))
+                        .catch((e) => toast.error(e?.message || 'Failed.'))}
+                      className="text-[11px] font-semibold text-danger hover:underline cursor-pointer">
+                      {isBangla ? 'সরান' : 'Remove'}
+                    </button>
+                  )}
+                </span>
+              </div>
             ))}
           </div>
+          {isGroupAdmin && (
+            <div>
+              <button type="button"
+                onClick={async () => {
+                  setAddOpen((v) => !v);
+                  if (!candidates.length) {
+                    const mutual = await conversationsApi.mutualMembers().catch(() => []);
+                    const memberIds = new Set((conversation.members || []).map((m) => String(m.id)));
+                    setCandidates(mutual.filter((u) => !memberIds.has(String(u.id))));
+                  }
+                }}
+                className="text-xs font-semibold text-[#0084FF] hover:underline cursor-pointer">
+                {isBangla ? '+ সদস্য যোগ করুন' : '+ Add member'}
+              </button>
+              {addOpen && candidates.map((u) => (
+                <button key={u.id} type="button"
+                  onClick={() => addGroupMembers(conversation.id, [u.id])
+                    .then(() => { setCandidates((prev) => prev.filter((x) => x.id !== u.id)); toast.success(isBangla ? 'সদস্য যোগ হয়েছে।' : 'Member added.'); })
+                    .catch((e) => toast.error(e?.message || 'Failed.'))}
+                  className="w-full flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-surface-muted text-left cursor-pointer">
+                  <Avatar name={u.fullName} src={u.avatarUrl} size="sm" />
+                  <span className="text-xs font-medium text-ink truncate">{u.fullName}</span>
+                </button>
+              ))}
+              {addOpen && candidates.length === 0 && (
+                <p className="text-[11px] text-ink-muted">{isBangla ? 'যোগ করার মতো বন্ধু নেই।' : 'No friends available to add.'}</p>
+              )}
+            </div>
+          )}
+          <button type="button"
+            onClick={() => removeGroupMember(conversation.id, currentUserId)
+              .then(() => toast.success(isBangla ? 'গ্রুপ ছেড়েছেন।' : 'You left the group.'))
+              .catch((e) => toast.error(e?.message || 'Failed.'))}
+            className="text-xs font-semibold text-danger hover:underline cursor-pointer">
+            {isBangla ? 'গ্রুপ ছাড়ুন' : 'Leave group'}
+          </button>
         </div>
       )}
 

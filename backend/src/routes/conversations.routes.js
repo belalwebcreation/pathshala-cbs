@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
+import { messageRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { messagingService } from '../services/messaging.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -64,13 +65,25 @@ router.get(
   asyncHandler(async (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
-    const result = await messagingService.listMessages(req.params.id, req.user.id, { page, limit });
+    const result = await messagingService.listMessages(req.params.id, req.user.id, { page, limit, before: req.query.before || null });
+    res.json(result);
+  })
+);
+
+router.get(
+  '/:id/attachments',
+  asyncHandler(async (req, res) => {
+    const result = await messagingService.listConversationAttachments(req.params.id, req.user.id, {
+      kind: String(req.query.kind || 'media'),
+      limit: Math.min(100, Math.max(1, Number(req.query.limit) || 60)),
+    });
     res.json(result);
   })
 );
 
 router.post(
   '/:id/messages',
+  messageRateLimiter,
   validate(sendMessageSchema),
   asyncHandler(async (req, res) => {
     const message = await messagingService.sendMessage(req.params.id, req.user.id, req.body);

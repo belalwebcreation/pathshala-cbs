@@ -38,6 +38,8 @@ const storageFileSchema = new mongoose.Schema(
       index: true,
     },
     deletedAt: { type: Date, default: null },
+    // Set only when the anyone-with-link fallback was granted for this file
+    linkAccessGrantedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

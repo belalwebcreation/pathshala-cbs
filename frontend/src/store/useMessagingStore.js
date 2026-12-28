@@ -100,14 +100,17 @@ export const useMessagingStore = create((set, get) => ({
   },
 
   loadMessages: async (conversationId) => {
-    const { items } = await conversationsApi.listMessages(
+    const data = await conversationsApi.listMessages(
       conversationId,
       { page: 1, limit: 30 },
       get().currentUserId
     );
+    const items = data.items || data;
     set((state) => ({
       conversations: state.conversations.map((c) =>
-        c.id === conversationId ? { ...c, messages: items } : c
+        c.id === conversationId
+          ? { ...c, messages: items, hasMoreMessages: Boolean(data.hasMore), nextCursor: data.nextCursor || items[0]?.createdAt || null }
+          : c
       ),
     }));
     const last = items[items.length - 1];
@@ -117,7 +120,39 @@ export const useMessagingStore = create((set, get) => ({
     return items;
   },
 
+  loadOlderMessages: async (conversationId) => {
+    const conv = get().conversations.find((c) => c.id === conversationId);
+    const before = conv?.nextCursor || conv?.messages?.[0]?.createdAt;
+    if (!before || conv?.hasMoreMessages === false) return [];
+    const data = await conversationsApi.listMessages(
+      conversationId, { limit: 30, before }, get().currentUserId
+    );
+    const older = data.items || [];
+    set((state) => ({
+      conversations: state.conversations.map((c) => {
+        if (c.id !== conversationId) return c;
+        const known = new Set(c.messages.map((m) => m.id));
+        return {
+          ...c,
+          messages: [...older.filter((m) => !known.has(m.id)), ...c.messages],
+          hasMoreMessages: Boolean(data.hasMore),
+          nextCursor: data.nextCursor || older[0]?.createdAt || c.nextCursor,
+        };
+      }),
+    }));
+    return older;
+  },
+
+  drafts: {},
+  setDraft: (conversationId, text) =>
+    set((state) => ({ drafts: { ...state.drafts, [conversationId]: text } })),
+
   setActiveConversation: (id) => {
+    const previousId = get().activeConversationId;
+    const socket = getSocket();
+    if (previousId && previousId !== id && socket.connected) {
+      socket.emit('conversation:leave', previousId);
+    }
     set((state) => ({
       activeConversationId: id,
       conversations: state.conversations.map((c) =>
@@ -125,7 +160,6 @@ export const useMessagingStore = create((set, get) => ({
       ),
     }));
     if (id) {
-      const socket = getSocket();
       if (socket.connected) socket.emit('conversation:join', id);
       get().loadMessages(id).catch(() => {});
     }
@@ -146,8 +180,27 @@ export const useMessagingStore = create((set, get) => ({
     return conversation;
   },
 
-  sendMessage: async (conversationId, { content, type = 'text', replyTo = null, attachmentId = null }) => {
-    const message = await conversationsApi.sendMessage(
+  sendMessage: async (conversationId, { content, type = 'text', replyTo = null, attachmentId = null, retryOf = null }) => {
+    const tempId = retryOf || `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    if (type === 'text') {
+      const optimistic = {
+        id: tempId, conversationId, senderId: get().currentUserId,
+        senderName: get().currentUserName, type, content: content || '',
+        createdAt: new Date().toISOString(), status: 'sending', isMine: true,
+        reactions: [], replyTo: replyTo ? { id: replyTo, senderName: '', content: '' } : null,
+        attachment: null, deletedForAll: false, edited: false,
+      };
+      set((state) => ({
+        conversations: state.conversations.map((c) =>
+          c.id === conversationId
+            ? { ...c, messages: [...c.messages.filter((m) => m.id !== tempId), optimistic] }
+            : c
+        ),
+      }));
+    }
+    let message;
+    try {
+      message = await conversationsApi.sendMessage(
       conversationId,
       {
         type,
@@ -157,15 +210,27 @@ export const useMessagingStore = create((set, get) => ({
       },
       get().currentUserId
     );
-    const withSender = { ...message, senderName: get().currentUserName, isMine: true };
+    } catch (error) {
+      if (type === 'text') {
+        set((state) => ({
+          conversations: state.conversations.map((c) =>
+            c.id === conversationId
+              ? { ...c, messages: c.messages.map((m) => (m.id === tempId ? { ...m, status: 'failed' } : m)) }
+              : c
+          ),
+        }));
+      }
+      throw error;
+    }
+    const withSender = { ...message, senderName: message.senderName || get().currentUserName, isMine: true };
     set((state) => ({
       conversations: state.conversations.map((c) =>
         c.id === conversationId
           ? {
               ...c,
               messages: c.messages.some((m) => m.id === withSender.id)
-                ? c.messages
-                : [...c.messages, withSender],
+                ? c.messages.filter((m) => m.id !== tempId)
+                : [...c.messages.filter((m) => m.id !== tempId), withSender],
               lastMessagePreview: (content || `[${type}]`).slice(0, 140),
               lastMessageAt: withSender.createdAt,
             }
@@ -174,6 +239,12 @@ export const useMessagingStore = create((set, get) => ({
     }));
     return withSender;
   },
+
+  retryMessage: async (conversationId, message) =>
+    get().sendMessage(conversationId, {
+      content: message.content, type: 'text',
+      replyTo: message.replyTo?.id || null, retryOf: message.id,
+    }),
 
   /** Upload media to the sender's Drive, then send it as a message. */
   sendMediaMessage: async (conversationId, file, type, caption = '', opts = {}) => {
@@ -206,7 +277,16 @@ export const useMessagingStore = create((set, get) => ({
     set((state) => ({
       conversations: state.conversations.map((c) =>
         c.id === conversationId
-          ? { ...c, messages: c.messages.filter((m) => m.id !== messageId) }
+          ? {
+              ...c,
+              messages: forEveryone
+                ? c.messages.map((m) => (m.id === messageId
+                    ? { ...m, content: '', deletedForAll: true, attachment: null }
+                    : m))
+                : c.messages.filter((m) => m.id !== messageId),
+              lastMessagePreview: c.messages[c.messages.length - 1]?.id === messageId && forEveryone
+                ? 'This message was deleted' : c.lastMessagePreview,
+            }
           : c
       ),
     }));
@@ -397,17 +477,26 @@ export const useMessagingStore = create((set, get) => ({
     }));
   },
 
-  applyTyping: ({ conversationId, userId, typing }) => {
+  applyTyping: ({ conversationId, userId, userName, typing }) => {
     if (String(userId) === String(get().currentUserId)) return;
     set((state) => ({
       conversations: state.conversations.map((c) =>
-        c.id === conversationId ? { ...c, typing } : c
+        c.id === conversationId
+          ? { ...c, typing, typingUserName: typing ? userName || '' : '' }
+          : c
       ),
     }));
   },
 
   applyIncomingMessage: (message) => {
     if (!message) return;
+    if (message.senderId !== get().currentUserId && !String(message.id).startsWith('temp-')) {
+      const socket = getSocket();
+      if (socket.connected) socket.emit('message:delivered', { messageId: message.id });
+      if (get().activeConversationId === message.conversationId) {
+        messagesApi.markRead(message.id).catch(() => {});
+      }
+    }
     set((state) => {
       const exists = state.conversations.some((c) => c.id === message.conversationId);
       if (!exists) return state;
@@ -445,11 +534,18 @@ export const useMessagingStore = create((set, get) => ({
     }));
   },
 
-  applyMessageDeleted: ({ conversationId, messageId }) => {
+  applyMessageDeleted: ({ conversationId, messageId, forEveryone }) => {
     set((state) => ({
       conversations: state.conversations.map((c) =>
         c.id === conversationId
-          ? { ...c, messages: c.messages.filter((m) => m.id !== messageId) }
+          ? {
+              ...c,
+              messages: forEveryone
+                ? c.messages.map((m) => (m.id === messageId
+                    ? { ...m, content: '', deletedForAll: true, attachment: null }
+                    : m))
+                : c.messages.filter((m) => m.id !== messageId),
+            }
           : c
       ),
     }));
@@ -461,21 +557,24 @@ export const useMessagingStore = create((set, get) => ({
         ...c,
         messages: c.messages.map((m) => {
           if (m.id !== messageId) return m;
-          const others = m.reactions.filter((r) => String(r.by) !== String(userId));
+          const others = (m.reactions || []).filter((r) => String(r.by) !== String(userId));
           return { ...m, reactions: emoji ? [...others, { emoji, by: String(userId) }] : others };
         }),
       })),
     }));
   },
 
-  applyMessageReceipt: ({ conversationId, messageId }) => {
+  applyMessageReceipt: ({ conversationId, messageId, messageIds, delivered }) => {
+    const ids = new Set((messageIds?.length ? messageIds : [messageId]).map(String));
     set((state) => ({
       conversations: state.conversations.map((c) =>
         c.id === conversationId
           ? {
               ...c,
               messages: c.messages.map((m) =>
-                m.id === messageId ? { ...m, status: 'read' } : m
+                ids.has(String(m.id))
+                  ? { ...m, status: delivered && m.status !== 'read' ? 'delivered' : 'read' }
+                  : m
               ),
             }
           : c

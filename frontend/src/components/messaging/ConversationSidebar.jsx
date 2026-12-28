@@ -119,12 +119,13 @@ export function ConversationSidebar({
               >
                 <Avatar
                   name={conv.participant?.fullName || 'সদস্য'}
+                  src={conv.participant?.avatarUrl}
                   size="md"
                   online
                   className="ring-2 ring-secondary/30 group-hover:ring-secondary transition-all rounded-full"
                 />
                 <span className="text-[11px] text-ink-muted truncate w-full text-center">
-                  {conv.participant?.fullName || 'সদস্য'.split(' ')[0]}
+                  {(conv.participant?.fullName || 'সদস্য').split(' ')[0]}
                 </span>
               </button>
             ))}
@@ -152,7 +153,7 @@ export function ConversationSidebar({
           conversations.map((conv) => {
             const title = conv.type === 'group' ? conv.name : conv.participant?.fullName || 'সদস্য';
             const online = conv.type === 'private' ? conv.participant?.online : false;
-            const lastMsg = conv.messages[conv.messages.length - 1];
+            const lastMsg = conv.messages?.[conv.messages.length - 1];
             const isSelected = conv.id === activeId;
             const hasUnread = conv.unreadCount > 0;
 
@@ -170,6 +171,7 @@ export function ConversationSidebar({
               >
                 <Avatar
                   name={title}
+                  src={conv.type === 'group' ? conv.avatarUrl : conv.participant?.avatarUrl}
                   size="lg"
                   online={conv.type === 'private' ? online : undefined}
                 />

@@ -8,7 +8,7 @@ setTestEnv({
   GOOGLE_REDIRECT_URI: 'http://localhost:5000/api/v1/storage/google/callback',
 });
 
-test('file access returns direct Google stream URL + token (no server proxy)', async () => {
+test('file access returns direct Google stream URL with OWN token only (no server proxy)', async () => {
   const { GoogleDriveStorageProvider } = await import(
     '../src/integrations/storage/GoogleDriveStorageProvider.js'
   );
@@ -17,13 +17,15 @@ test('file access returns direct Google stream URL + token (no server proxy)', a
     id: 'drive-file-123', name: 'voice.webm', mimeType: 'audio/webm', size: '12345', trashed: false,
   });
   const access = await provider.getAuthorizedFileAccess({
-    accessToken: 'short-lived-token', providerFileId: 'drive-file-123',
+    accessToken: 'owner-token-must-not-leak', providerFileId: 'drive-file-123',
+    ownAccessToken: 'requester-own-token',
   });
   assert.equal(
     access.streamUrl,
     'https://www.googleapis.com/drive/v3/files/drive-file-123?alt=media'
   );
-  assert.equal(access.accessToken, 'short-lived-token');
+  assert.equal(access.accessToken, 'requester-own-token');
+  assert.notEqual(access.accessToken, 'owner-token-must-not-leak');
   assert.ok(access.authorizedViewUrl.includes('drive.google.com'));
   assert.equal(access.isPublic, false);
 });

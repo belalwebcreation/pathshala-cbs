@@ -173,6 +173,9 @@ patch(Message, 'create', async (doc) => {
   store.messages.push(created);
   return created;
 });
+patch(Message, 'findById', (id) =>
+  chain(store.messages.find((m) => String(m._id) === String(id)) || null)
+);
 patch(Notification, 'create', async (doc) => {
   const created = { _id: nextId(), createdAt: new Date(), ...doc };
   store.notifications.push(created);

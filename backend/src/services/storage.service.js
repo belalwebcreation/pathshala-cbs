@@ -404,13 +404,55 @@ export const storageService = {
       throw ApiError.forbidden('You are not authorized to access this file');
     }
 
-    const { accessToken } = await getValidDriveAccessToken(file.ownerId);
     const drive = getStorageProvider(file.provider);
-    const access = await drive.getAuthorizedFileAccess({
-      accessToken,
-      providerFileId: file.providerFileId,
-    });
+    const { accessToken: ownerToken } = await getValidDriveAccessToken(file.ownerId);
 
+    // 1) Preferred: stream with the REQUESTER's own Drive token. The file
+    //    was shared to their verified Google email at upload time; if the
+    //    share is missing/pending and they have a Google email, grant it
+    //    now (server-side, owner token never leaves the server).
+    let ownToken = null;
+    try {
+      const mine = await getValidDriveAccessToken(requesterId);
+      // Verify the requester's own account can actually see the file
+      // (drive.file scope + share). Throws when it cannot.
+      await drive.getFileMetadata({ accessToken: mine.accessToken, providerFileId: file.providerFileId });
+      ownToken = mine.accessToken;
+    } catch {
+      try {
+        const requester = await User.findById(requesterId)
+          .select('+email emailVerified authProvider').lean();
+        if (requester?.authProvider === 'google' && requester.emailVerified && requester.email) {
+          await drive.shareFile({
+            accessToken: ownerToken, providerFileId: file.providerFileId,
+            recipientEmail: requester.email,
+          }).catch(() => {});
+          const mine = await getValidDriveAccessToken(requesterId);
+          await drive.getFileMetadata({ accessToken: mine.accessToken, providerFileId: file.providerFileId });
+          ownToken = mine.accessToken;
+        }
+      } catch { ownToken = null; }
+    }
+
+    if (ownToken) {
+      const access = await drive.getAuthorizedFileAccess({
+        accessToken: ownToken, providerFileId: file.providerFileId, ownAccessToken: ownToken,
+      });
+      await logOp({ userId: requesterId, provider: file.provider, operation: 'access', outcome: 'success' });
+      return access;
+    }
+
+    // 2) Fallback without Render bandwidth and without leaking any token:
+    //    anyone-with-the-link reader permission on this single file.
+    //    Trade-off (reported): anyone who obtains the unguessable file
+    //    link can view that one file; no Drive account access is exposed.
+    if (!file.linkAccessGrantedAt) {
+      await drive.shareAnyoneWithLink({ accessToken: ownerToken, providerFileId: file.providerFileId });
+      await StorageFile.updateOne({ _id: file._id }, { $set: { linkAccessGrantedAt: new Date() } }).catch(() => {});
+    }
+    const access = await drive.getAuthorizedFileAccess({
+      accessToken: ownerToken, providerFileId: file.providerFileId, linkAccess: true,
+    });
     await logOp({ userId: requesterId, provider: file.provider, operation: 'access', outcome: 'success' });
     return access;
   },

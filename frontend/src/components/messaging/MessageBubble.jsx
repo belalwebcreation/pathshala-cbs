@@ -41,6 +41,7 @@ export const MessageBubble = memo(function MessageBubble({
   onEdit,
   onDelete,
   onForward,
+  onRetry,
 }) {
   const { isBangla, lang } = useTranslation();
   const [showReactions, setShowReactions] = useState(false);
@@ -66,7 +67,7 @@ export const MessageBubble = memo(function MessageBubble({
       )}
       <div className="flex items-end gap-1.5">
       {!isMine && (showAvatar ? (
-        <Avatar name={message.senderName} size="sm" className="[&>span]:h-7 [&>span]:w-7 [&>span]:text-[10px]" />
+        <Avatar name={message.senderName} src={message.senderAvatarUrl} size="sm" className="[&>span]:h-7 [&>span]:w-7 [&>span]:text-[10px]" />
       ) : (
         <span className="w-7 shrink-0" aria-hidden="true" />
       ))}
@@ -131,6 +132,11 @@ export const MessageBubble = memo(function MessageBubble({
               isMine ? 'text-blue-100' : 'text-ink-muted'
             )}
           >
+            {message.status === 'failed' && onRetry && (
+              <button type="button" onClick={() => onRetry(message)} className="underline cursor-pointer">
+                {isBangla ? 'আবার পাঠান' : 'Retry'}
+              </button>
+            )}
             {message.edited && <span>{isBangla ? 'সম্পাদিত' : 'edited'}</span>}
             <span>{formatRelativeDate(message.createdAt, lang)}</span>
             {isMine && <StatusIcon status={message.status} />}
