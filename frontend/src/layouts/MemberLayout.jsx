@@ -2,17 +2,15 @@ import { useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   Bell,
-  LogOut,
   Menu,
   Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/common/BrandLogo';
-import { ThemeToggle } from '@/components/common/ThemeToggle';
+import { UserMenu } from '@/components/navigation/UserMenu';
 import { MessengerPanel } from '@/components/messaging/MessengerPanel';
 import { Badge } from '@/components/common/Badge';
-import { Avatar } from '@/components/common/Avatar';
 import {
   getMemberNavItems,
   getMobileBottomNavItems,
@@ -30,7 +28,6 @@ export function MemberLayout() {
   const { t, isBangla } = useTranslation();
   const location = useLocation();
   const user = useAuthStore((s) => s.user);
-  const logout = useAuthStore((s) => s.logout);
   const unreadNotifications = useMemberStore((s) => s.unreadNotificationCount);
   const announcements = useFeedStore((s) => s.posts).filter((post) => post.postType === 'announcement').slice(0, 3);
   const isAdmin = ['super_admin', 'admin', 'moderator', 'content_moderator', 'community_manager'].includes(
@@ -90,23 +87,7 @@ export function MemberLayout() {
               )}
             </Link>
             <MessengerPanel />
-            <ThemeToggle />
-            <Link
-              to={ROUTES.PROFILE}
-              aria-label={t.nav.profile}
-              className="inline-flex items-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-secondary"
-            >
-              <Avatar name={user?.fullName || 'সদস্য'} src={user?.avatarUrl} size="sm" />
-            </Link>
-            <button
-              type="button"
-              onClick={() => logout().catch(() => {})}
-              aria-label={isBangla ? 'লগআউট' : 'Sign Out'}
-              title={isBangla ? 'লগআউট' : 'Sign Out'}
-              className="hidden min-[480px]:inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors cursor-pointer"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
+            <UserMenu />
           </div>
         </div>
       </header>
