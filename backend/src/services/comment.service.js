@@ -1,3 +1,4 @@
+import { MEMBER_STATUS } from '../constants/index.js';
 import { Comment, MAX_COMMENT_DEPTH } from '../models/Comment.js';
 import { CommentReaction } from '../models/CommentReaction.js';
 import { Post } from '../models/Post.js';
@@ -9,14 +10,17 @@ import {
   assertCommentsAllowed,
   getBannedAuthorIds,
   getBlockedIds,
+  getFollowingIds,
+  hiddenAuthorConditions,
   isModerator,
   loadInteractablePost,
   loadViewablePost,
   normalizeViewer,
+  visibilityCondition,
 } from './feedAccess.service.js';
 import { createNotification, extractMentions, notifyMentions } from './notification.service.js';
 import { emitToPost } from '../sockets/index.js';
-import { decodeCursor, encodeCursor } from '../utils/cursor.js';
+import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
 import mongoose from 'mongoose';
 
 export { extractMentions };
@@ -33,7 +37,7 @@ function snippet(content) {
  * also makes the HTTP response carry the populated author. Falls back
  * to a user lookup when populate is unavailable/fails.
  */
-async function emitComment(postId, comment, viewer) {
+async function emitComment(postId, comment, viewer, events = ['post:comment']) {
   const rawAuthorId = comment.authorId?._id || comment.authorId;
   let author = null;
   if (typeof comment.populate === 'function') {
@@ -56,8 +60,9 @@ async function emitComment(postId, comment, viewer) {
     username: author?.username || viewer?.username || null,
     avatarUrl: author?.avatarUrl || null,
   };
-  emitToPost(postId, 'post:comment', {
+  const payload = {
     postId: String(postId),
+    commentId: String(comment._id),
     comment: {
       id: comment._id,
       _id: comment._id,
@@ -71,9 +76,11 @@ async function emitComment(postId, comment, viewer) {
       depth: comment.depth,
       reactionCount: comment.reactionCount || 0,
       replyCount: comment.replyCount || 0,
+      editedAt: comment.editedAt || null,
       createdAt: comment.createdAt,
     },
-  });
+  };
+  for (const event of events) emitToPost(postId, event, payload);
 }
 
 /**
@@ -140,7 +147,219 @@ export async function softDeleteCommentTree(comment, now = new Date()) {
   };
 }
 
+/**
+ * Rewrite a post-field condition from feedAccess (visibilityCondition /
+ * hiddenAuthorConditions, which speak in bare post fields and string ids)
+ * into an aggregation $match on the joined `post` document, converting
+ * author ids to ObjectIds (aggregations do not cast string ids).
+ */
+function joinedPostCondition(cond) {
+  if (Array.isArray(cond)) return cond.map(joinedPostCondition);
+  if (!cond || typeof cond !== 'object') return cond;
+  const out = {};
+  for (const [key, value] of Object.entries(cond)) {
+    if (key === '$or' || key === '$and') {
+      out[key] = value.map(joinedPostCondition);
+    } else if (key === 'visibility') {
+      out['post.visibility'] = value;
+    } else if (key === 'authorId') {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const ops = {};
+        for (const [op, ids] of Object.entries(value)) {
+          ops[op] = Array.isArray(ids)
+            ? ids.map((id) => new mongoose.Types.ObjectId(String(id)))
+            : new mongoose.Types.ObjectId(String(ids));
+        }
+        out['post.authorId'] = ops;
+      } else {
+        out['post.authorId'] = new mongoose.Types.ObjectId(String(value));
+      }
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 export const commentService = {
+  /**
+   * One author's comments (top-level and replies), newest first, for
+   * GET /users/:id/comments (:id may also be a username, like the public
+   * profile). Paginated by page/limit or keyset cursor.
+   *
+   * Visibility/block rules mirror the feed: a banned/suspended author, or
+   * an author in a block relationship with the viewer, is a 404 for
+   * regular viewers. Comments on posts the viewer may not see (draft,
+   * members/followers visibility, blocked/banned post author, deleted
+   * post) are excluded. The author themself and moderators see comments
+   * on every non-deleted post, drafts included.
+   */
+  async listByAuthor(authorIdOrUsername, { page = 1, limit = 20, cursor = null, viewer = null } = {}) {
+    const v = normalizeViewer(viewer);
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 20));
+    const safePage = Math.max(1, Number(page) || 1);
+
+    const isId = mongoose.isValidObjectId(authorIdOrUsername);
+    const target = await User.findOne(
+      isId
+        ? { _id: authorIdOrUsername, deletedAt: null }
+        : { username: String(authorIdOrUsername).toLowerCase(), deletedAt: null }
+    )
+      .select('fullName username avatarUrl role status')
+      .lean();
+    if (!target) throw ApiError.notFound('Member not found', 'MEMBER_NOT_FOUND');
+
+    const self = Boolean(v && v.id === String(target._id));
+    const mod = isModerator(v);
+    if (!self && !mod) {
+      if (
+        target.status === MEMBER_STATUS.BANNED ||
+        target.status === MEMBER_STATUS.SUSPENDED
+      ) {
+        throw ApiError.notFound('Member not found', 'MEMBER_NOT_FOUND');
+      }
+      if (v) {
+        const block = await UserBlock.exists({
+          $or: [
+            { blockerId: v.id, blockedId: target._id },
+            { blockerId: target._id, blockedId: v.id },
+          ],
+        });
+        if (block) throw ApiError.notFound('Member not found', 'MEMBER_NOT_FOUND');
+      }
+    }
+
+    // Validate the cursor before any further queries so a bad cursor
+    // fails fast instead of after the visibility lookups.
+    let cursorCondition = {};
+    if (cursor) {
+      const [createdAt, id] = decodeCursor(cursor, 2);
+      const date = new Date(createdAt);
+      if (Number.isNaN(date.getTime()) || !mongoose.isValidObjectId(id)) {
+        throw ApiError.badRequest('Invalid pagination cursor', null, 'INVALID_CURSOR');
+      }
+      cursorCondition = keysetCondition(
+        ['createdAt', '_id'],
+        [date, new mongoose.Types.ObjectId(id)]
+      );
+    }
+
+    const postMatch = { 'post.deletedAt': null };
+    if (!self && !mod) {
+      const followingIds = v ? await getFollowingIds(v.id) : [];
+      postMatch['post.status'] = 'published';
+      Object.assign(postMatch, joinedPostCondition(visibilityCondition(v, followingIds)));
+      for (const cond of await hiddenAuthorConditions(v)) {
+        Object.assign(postMatch, joinedPostCondition(cond));
+      }
+    }
+
+    const commentMatch = {
+      authorId: new mongoose.Types.ObjectId(String(target._id)),
+      deletedAt: null,
+      ...cursorCondition,
+    };
+
+    const [result] = await Comment.aggregate([
+      { $match: commentMatch },
+      {
+        $lookup: {
+          from: 'posts',
+          localField: 'postId',
+          foreignField: '_id',
+          as: 'post',
+        },
+      },
+      { $unwind: '$post' },
+      { $match: postMatch },
+      { $sort: { createdAt: -1, _id: -1 } },
+      {
+        $facet: {
+          items: [
+            { $skip: cursor ? 0 : (safePage - 1) * safeLimit },
+            { $limit: safeLimit + 1 },
+            {
+              $project: {
+                content: 1,
+                mentions: 1,
+                depth: 1,
+                parentCommentId: 1,
+                postId: 1,
+                reactionCount: 1,
+                replyCount: 1,
+                editedAt: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                postAuthorId: '$post.authorId',
+                postContent: { $substrCP: ['$post.content', 0, 280] },
+                postCategory: '$post.category',
+                postType: '$post.postType',
+                postVisibility: '$post.visibility',
+                postStatus: '$post.status',
+                postCreatedAt: '$post.createdAt',
+              },
+            },
+          ],
+          total: [{ $count: 'count' }],
+        },
+      },
+    ]);
+
+    const fetched = result?.items || [];
+    const total = result?.total?.[0]?.count || 0;
+    const hasMore = fetched.length > safeLimit;
+    const rows = hasMore ? fetched.slice(0, safeLimit) : fetched;
+    const last = rows[rows.length - 1];
+
+    const liked = v && rows.length
+      ? new Set(
+          (await CommentReaction.find({ commentId: { $in: rows.map((r) => r._id) }, userId: v.id })
+            .select('commentId')
+            .lean()).map((r) => String(r.commentId))
+        )
+      : new Set();
+    const author = {
+      _id: target._id,
+      fullName: target.fullName || null,
+      username: target.username || null,
+      avatarUrl: target.avatarUrl || null,
+    };
+    const items = rows.map((r) => {
+      const {
+        postAuthorId, postContent, postCategory, postType,
+        postVisibility, postStatus, postCreatedAt, ...comment
+      } = r;
+      return {
+        ...comment,
+        authorId: author,
+        author,
+        likedByMe: liked.has(String(r._id)),
+        post: {
+          _id: r.postId,
+          id: r.postId,
+          authorId: postAuthorId,
+          content: postContent,
+          category: postCategory,
+          postType,
+          visibility: postVisibility,
+          status: postStatus,
+          createdAt: postCreatedAt,
+        },
+      };
+    });
+
+    return {
+      items,
+      page: safePage,
+      limit: safeLimit,
+      total,
+      hasMore,
+      nextCursor: hasMore && last
+        ? encodeCursor([new Date(last.createdAt).toISOString(), String(last._id)])
+        : null,
+    };
+  },
+
   async listByPost(postId, { page = 1, limit = 20, cursor = null, viewer = null, viewerId = null } = {}) {
     const v = normalizeViewer(viewer || viewerId);
     // Same visibility/block/banned rules as the post detail itself.
@@ -331,11 +550,20 @@ export const commentService = {
     if (String(comment.authorId) !== String(user.id) && !MODERATOR_ROLES.has(user.role)) {
       throw ApiError.forbidden('Only the author or a moderator can edit this comment');
     }
+    // Same community switch as create/reply (moderators exempt inside).
+    await assertCommentsAllowed(user);
 
     comment.content = content;
     comment.mentions = extractMentions(content);
     comment.editedAt = new Date();
     await comment.save();
+    // Realtime edit for everyone in the post room; both the namespaced
+    // name (post:comment / post:comment_deleted convention) and the plain
+    // comment_updated alias carry the identical, idempotent payload.
+    await emitComment(comment.postId, comment, normalizeViewer(user), [
+      'post:comment_updated',
+      'comment_updated',
+    ]);
     return comment;
   },
 

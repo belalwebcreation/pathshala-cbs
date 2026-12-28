@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
 import { ArrowUp, Bookmark, PenSquare } from 'lucide-react';
@@ -65,6 +65,15 @@ function paramsForTab(tab, currentUserId) {
   }
 }
 
+/**
+ * View state that survives unmount (module scope = SPA lifetime):
+ * the active tab and scroll position, so navigating to a post /
+ * profile and coming back restores the feed exactly where it was
+ * left instead of refetching page 1 at the top. Keyed by user id —
+ * an account switch starts fresh.
+ */
+const feedViewState = { userId: null, tab: 'all', scrollY: 0 };
+
 export function FeedPage() {
   const { isBangla } = useTranslation();
   const posts = useFeedStore((s) => s.posts);
@@ -79,23 +88,98 @@ export function FeedPage() {
   const loadMoreFeed = useFeedStore((s) => s.loadMoreFeed);
   const loadSaved = useFeedStore((s) => s.loadSaved);
   const loadedQueryKey = useFeedStore((s) => s.feedSlices.main.loadedQueryKey);
+  const hasLoaded = useFeedStore((s) => s.hasLoaded);
 
-  const [activeTab, setActiveTab] = useState('all');
+  // On (re)mount, decide synchronously whether the main slice
+  // already holds this tab's posts (back navigation): if so it is
+  // preserved as-is — appended pages, cursor and all — and the
+  // saved scroll position is restored. No refetch/replace.
+  const [initialView] = useState(() => {
+    const state = useFeedStore.getState();
+    const uid = state.currentUser?.id || null;
+    const tab = feedViewState.userId === uid ? feedViewState.tab : 'all';
+    const key = JSON.stringify(paramsForTab(tab, uid));
+    const slice = state.feedSlices.main;
+    return {
+      tab,
+      preserved:
+        slice.hasLoaded && slice.loadedQueryKey === key && slice.queryKey === key,
+      scrollY: feedViewState.userId === uid ? feedViewState.scrollY : 0,
+    };
+  });
+  const [activeTab, setActiveTab] = useState(initialView.tab);
   const [newPostsAvailable, setNewPostsAvailable] = useState(false);
   const sentinelRef = useRef(null);
   const topRef = useRef(null);
+  const restoredRef = useRef(false);
+  const restoringRef = useRef(false);
+
+  const selectTab = useCallback((tab) => {
+    feedViewState.tab = tab;
+    feedViewState.scrollY = 0;
+    setActiveTab(tab);
+    window.scrollTo(0, 0);
+  }, []);
 
   const reloadTop = useCallback(() => {
     setNewPostsAvailable(false);
+    feedViewState.scrollY = 0;
     return loadFeed(paramsForTab(activeTab, currentUser?.id)).catch(() => {});
   }, [activeTab, currentUser?.id, loadFeed]);
 
   useEffect(() => {
-    loadFeed(paramsForTab(activeTab, currentUser?.id)).catch(() => {});
+    const uid = currentUser?.id || null;
+    if (feedViewState.userId && uid && feedViewState.userId !== uid) {
+      // Account switch: the store reset its slices; reset the view.
+      feedViewState.userId = uid;
+      feedViewState.tab = 'all';
+      feedViewState.scrollY = 0;
+      if (activeTab !== 'all') {
+        setActiveTab('all');
+        return;
+      }
+    }
+    if (uid) feedViewState.userId = uid;
+    feedViewState.tab = activeTab;
+    const params = paramsForTab(activeTab, uid);
+    const key = JSON.stringify(params);
+    const slice = useFeedStore.getState().feedSlices.main;
+    const preserved =
+      slice.hasLoaded && slice.loadedQueryKey === key && slice.queryKey === key;
+    if (!preserved) {
+      loadFeed(params).catch(() => {});
+    }
     // Saved/bookmark state loads once (cached in store); tab switches
     // must not refetch it.
     loadSaved().catch(() => {});
   }, [activeTab, currentUser?.id, loadFeed, loadSaved]);
+
+  // Track scroll continuously (unmount cleanup can run after the
+  // browser has already clamped scroll for the next page).
+  useEffect(() => {
+    const onScroll = () => {
+      if (!restoringRef.current) feedViewState.scrollY = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Restore scroll once the preserved slice is on screen. Layout
+  // effect + rAF: before paint when posts are already in the
+  // store, and again next frame in case media/layout shifted.
+  useLayoutEffect(() => {
+    if (restoredRef.current || !initialView.preserved || initialView.scrollY <= 0) return;
+    if (!hasLoaded || (isLoading && posts.length === 0)) return;
+    restoredRef.current = true;
+    const y = initialView.scrollY;
+    restoringRef.current = true;
+    window.scrollTo(0, y);
+    requestAnimationFrame(() => {
+      window.scrollTo(0, y);
+      feedViewState.scrollY = y;
+      restoringRef.current = false;
+    });
+  }, [initialView, hasLoaded, isLoading, posts.length]);
 
   // Infinite scroll: fetch the next cursor page as the sentinel nears.
   useEffect(() => {
@@ -177,7 +261,7 @@ export function FeedPage() {
             ))}
           </div>
         )}
-        <PostComposer compact onPublished={() => setActiveTab('all')} />
+        <PostComposer compact onPublished={() => selectTab('all')} />
 
         {/* Feed category tabs */}
         <div
@@ -193,7 +277,7 @@ export function FeedPage() {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => selectTab(tab.key)}
                 className={cn(
                   'px-3 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0',
                   active

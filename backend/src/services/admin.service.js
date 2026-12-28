@@ -412,7 +412,14 @@ export const adminService = {
       },
       ip
     );
-    return comment.toObject();
+    // deletedCount mirrors the post:comment_deleted socket payload and
+    // commentService.deleteComment's return (1 + cascaded replies).
+    return {
+      ...comment.toObject(),
+      ...(cascade
+        ? { deletedCount: cascade.deletedCount, deletedReplyIds: cascade.deletedReplyIds }
+        : {}),
+    };
   },
 
   async createReport(reporterId, data) {

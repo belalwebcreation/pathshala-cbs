@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -22,7 +22,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { PostCardSkeleton } from '@/components/common/Skeleton';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useMessagingStore } from '@/store/useMessagingStore';
-import { reportsApi } from '@/services/api';
+import { reportsApi, usersApi } from '@/services/api';
 import { PostCard } from '@/components/posts/PostCard';
 import { useMemberStore } from '@/store/useMemberStore';
 import { useFeedStore } from '@/store/useFeedStore';
@@ -72,7 +72,13 @@ export function ProfilePage() {
   // Own slice: a profile's posts must not clobber the main feed.
   const posts = useFeedStore((s) => s.feedSlices.profile.posts);
   const isLoadingPosts = useFeedStore((s) => s.feedSlices.profile.isLoading);
+  const isLoadingMorePosts = useFeedStore((s) => s.feedSlices.profile.isLoadingMore);
+  const postsHasMore = useFeedStore((s) => s.feedSlices.profile.hasMore);
+  const postsError = useFeedStore((s) => s.feedSlices.profile.error);
+  const loadMorePostsError = useFeedStore((s) => s.feedSlices.profile.loadMoreError);
+  const profileLoadedQueryKey = useFeedStore((s) => s.feedSlices.profile.loadedQueryKey);
   const loadFeed = useFeedStore((s) => s.loadFeed);
+  const loadMoreFeed = useFeedStore((s) => s.loadMoreFeed);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [activeTab, setActiveTab] = useState('posts');
@@ -106,22 +112,164 @@ export function ProfilePage() {
     [posts, targetUsername]
   );
 
-  const memberComments = useMemo(() => {
-    const items = [];
-    for (const post of posts) {
-      for (const c of post.comments || []) {
-        if (c.author.username === targetUsername) {
-          items.push({ id: c.id, postId: post.id, postAuthor: post.author.fullName, content: c.content, createdAt: c.createdAt });
-        }
-        for (const r of c.replies || []) {
-          if (r.author.username === targetUsername) {
-            items.push({ id: r.id, postId: post.id, postAuthor: post.author.fullName, content: r.content, createdAt: r.createdAt });
-          }
-        }
+  // The slice may still hold the previous profile's page while this
+  // one loads; only paginate/show-empty once it belongs to memberId.
+  const postsBelongToMember =
+    Boolean(memberId) &&
+    profileLoadedQueryKey === JSON.stringify({ authorId: memberId });
+
+  /* ----- Comments tab: GET /users/:id/comments, cursor paginated.
+     (Deriving from loaded posts' threads showed almost nothing:
+     threads are only fetched when a card's comments open.) ----- */
+  const commentsRef = useRef({
+    userId: null,
+    items: [],
+    nextCursor: null,
+    hasMore: false,
+    page: 0,
+    loaded: false,
+    busy: false,
+  });
+  const [commentsView, setCommentsView] = useState({
+    items: [],
+    hasMore: false,
+    isLoading: false,
+    isLoadingMore: false,
+    error: null,
+    loadMoreError: null,
+    loaded: false,
+  });
+  const commentsSeqRef = useRef(0);
+
+  const loadProfileComments = useCallback(
+    async (append = false) => {
+      if (!memberId) return;
+      const current = commentsRef.current;
+      if (current.busy) return;
+      if (append && (!current.loaded || !current.hasMore || current.userId !== memberId)) return;
+      const seq = (commentsSeqRef.current += 1);
+      commentsRef.current = { ...current, busy: true };
+      setCommentsView((v) => ({
+        ...v,
+        ...(append
+          ? { isLoadingMore: true, loadMoreError: null }
+          : { isLoading: true, error: null }),
+      }));
+      try {
+        const result = await usersApi.listComments(memberId, {
+          limit: 20,
+          ...(append && current.nextCursor ? { cursor: current.nextCursor } : {}),
+          // Page-based fallback only when the API gave hasMore
+          // without a cursor.
+          ...(append && !current.nextCursor ? { page: current.page + 1 } : {}),
+        });
+        if (commentsSeqRef.current !== seq) return; // superseded / profile changed
+        const seen = new Set(append ? current.items.map((c) => c.id) : []);
+        const items = [
+          ...(append ? current.items : []),
+          ...result.items.filter((c) => !seen.has(c.id)),
+        ];
+        commentsRef.current = {
+          userId: memberId,
+          items,
+          nextCursor: result.nextCursor,
+          hasMore: result.hasMore,
+          page: append ? current.page + 1 : 1,
+          loaded: true,
+          busy: false,
+        };
+        setCommentsView({
+          items,
+          hasMore: result.hasMore,
+          isLoading: false,
+          isLoadingMore: false,
+          error: null,
+          loadMoreError: null,
+          loaded: true,
+        });
+      } catch (err) {
+        if (commentsSeqRef.current !== seq) return;
+        commentsRef.current = { ...commentsRef.current, busy: false };
+        setCommentsView((v) => ({
+          ...v,
+          isLoading: false,
+          isLoadingMore: false,
+          ...(append ? { loadMoreError: err } : { error: err }),
+        }));
       }
+    },
+    [memberId]
+  );
+
+  // Reset + first page when the profile changes / tab first opens.
+  useEffect(() => {
+    if (!memberId) return;
+    if (commentsRef.current.userId !== memberId) {
+      commentsSeqRef.current += 1;
+      commentsRef.current = {
+        userId: memberId,
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+        page: 0,
+        loaded: false,
+        busy: false,
+      };
+      setCommentsView({
+        items: [],
+        hasMore: false,
+        isLoading: false,
+        isLoadingMore: false,
+        error: null,
+        loadMoreError: null,
+        loaded: false,
+      });
     }
-    return items;
-  }, [posts, targetUsername]);
+    if (activeTab === 'comments' && !commentsRef.current.loaded) {
+      loadProfileComments(false);
+    }
+  }, [memberId, activeTab, loadProfileComments]);
+
+  const memberComments = commentsView.items;
+
+  /* ----- Infinite scroll for the posts and comments tabs ----- */
+  const postsSentinelRef = useRef(null);
+  const commentsSentinelRef = useRef(null);
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (activeTab === 'posts' && postsBelongToMember && !loadMorePostsError) {
+          loadMoreFeed('profile').catch(() => {});
+        } else if (activeTab === 'comments' && !commentsView.loadMoreError) {
+          loadProfileComments(true);
+        }
+      },
+      { rootMargin: '600px 0px' }
+    );
+    const node =
+      activeTab === 'posts'
+        ? postsSentinelRef.current
+        : activeTab === 'comments'
+          ? commentsSentinelRef.current
+          : null;
+    if (node) observer.observe(node);
+    return () => observer.disconnect();
+  }, [
+    activeTab,
+    postsBelongToMember,
+    loadMorePostsError,
+    loadMoreFeed,
+    loadProfileComments,
+    commentsView.loadMoreError,
+    commentsView.items.length,
+    commentsView.hasMore,
+    memberPosts.length,
+    postsHasMore,
+    isLoadingPosts,
+    isLoadingMorePosts,
+  ]);
 
   const memberReviews = useMemo(
     () => bookReviews.filter((r) => r.reviewerUsername === targetUsername),
@@ -446,11 +594,20 @@ export function ProfilePage() {
         {/* Tab Panels */}
         {activeTab === 'posts' && (
           <div className="space-y-4">
-            {isLoadingPosts && memberPosts.length === 0 ? (
+            {(isLoadingPosts || !postsBelongToMember) &&
+            memberPosts.length === 0 &&
+            !postsError ? (
               <>
                 <PostCardSkeleton />
                 <PostCardSkeleton />
               </>
+            ) : postsError && memberPosts.length === 0 ? (
+              <ErrorState
+                error={postsError}
+                onRetry={() =>
+                  memberId && loadFeed({ authorId: memberId }, { slice: 'profile' }).catch(() => {})
+                }
+              />
             ) : memberPosts.length === 0 ? (
               <EmptyState
                 title={isBangla ? 'এখনো কোনো পোস্ট নেই' : 'No posts yet'}
@@ -461,35 +618,99 @@ export function ProfilePage() {
                 }
               />
             ) : (
-              memberPosts.map((post) => <PostCard key={post.id} post={post} />)
+              <>
+                {memberPosts.map((post) => (
+                  <PostCard key={post.id} post={post} />
+                ))}
+                {/* Infinite-scroll sentinel + fallbacks */}
+                <div ref={postsSentinelRef} aria-hidden="true" className="h-1" />
+                {isLoadingMorePosts && <PostCardSkeleton />}
+                {loadMorePostsError && !isLoadingMorePosts && (
+                  <div className="flex justify-center pt-1">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => loadMoreFeed('profile').catch(() => {})}
+                    >
+                      {isBangla
+                        ? 'আরও পোস্ট লোড করা যায়নি — আবার চেষ্টা করুন'
+                        : 'Could not load more — retry'}
+                    </Button>
+                  </div>
+                )}
+                {!postsHasMore && postsBelongToMember && !isLoadingPosts && (
+                  <p className="text-center text-xs text-ink-muted py-2">
+                    {isBangla ? 'সব পোস্ট দেখা শেষ।' : 'You are all caught up.'}
+                  </p>
+                )}
+              </>
             )}
           </div>
         )}
 
         {activeTab === 'comments' && (
           <div className="space-y-3">
-            {memberComments.length === 0 ? (
+            {commentsView.isLoading && memberComments.length === 0 ? (
+              <LoadingState rows={2} />
+            ) : commentsView.error && memberComments.length === 0 ? (
+              <ErrorState error={commentsView.error} onRetry={() => loadProfileComments(false)} />
+            ) : memberComments.length === 0 ? (
               <EmptyState title={isBangla ? 'এখনো কোনো মন্তব্য নেই' : 'No comments yet'} />
             ) : (
               memberComments.map((item) => (
                 <Card key={item.id} className="p-4 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
                     <span>
-                      {isBangla ? 'পোস্ট: ' : 'On post by '}
-                      <strong className="text-ink">{item.postAuthor}</strong>
+                      {item.postAuthor?.fullName ? (
+                        <>
+                          {isBangla ? 'পোস্ট: ' : 'On post by '}
+                          <strong className="text-ink">{item.postAuthor.fullName}</strong>
+                        </>
+                      ) : item.parentCommentId ? (
+                        isBangla ? 'উত্তর' : 'Reply'
+                      ) : (
+                        isBangla ? 'মন্তব্য' : 'Comment'
+                      )}
                     </span>
                     <span>{formatRelativeDate(item.createdAt, lang)}</span>
                   </div>
+                  {item.postContent && (
+                    <p className="text-xs text-ink-muted line-clamp-2 border-l-2 border-line pl-2">
+                      {item.postContent}
+                    </p>
+                  )}
                   <p className="text-sm text-ink leading-relaxed">{item.content}</p>
-                  <Link
-                    to={`/posts/${item.postId}`}
-                    className="inline-block text-xs font-semibold text-secondary hover:underline pt-1"
-                  >
-                    {isBangla ? 'মূল আলোচনায় যান →' : 'View discussion →'}
-                  </Link>
+                  {item.postId && (
+                    <Link
+                      to={`/posts/${item.postId}`}
+                      className="inline-block text-xs font-semibold text-secondary hover:underline pt-1"
+                    >
+                      {isBangla ? 'মূল আলোচনায় যান →' : 'View discussion →'}
+                    </Link>
+                  )}
                 </Card>
               ))
             )}
+            {/* Infinite-scroll sentinel + fallbacks */}
+            <div ref={commentsSentinelRef} aria-hidden="true" className="h-1" />
+            {commentsView.isLoadingMore && <LoadingState rows={1} />}
+            {commentsView.loadMoreError && !commentsView.isLoadingMore && (
+              <div className="flex justify-center pt-1">
+                <Button variant="outline" size="sm" onClick={() => loadProfileComments(true)}>
+                  {isBangla
+                    ? 'আরও মন্তব্য লোড করা যায়নি — আবার চেষ্টা করুন'
+                    : 'Could not load more — retry'}
+                </Button>
+              </div>
+            )}
+            {commentsView.loaded &&
+              !commentsView.hasMore &&
+              memberComments.length > 0 &&
+              !commentsView.isLoading && (
+                <p className="text-center text-xs text-ink-muted py-2">
+                  {isBangla ? 'সব মন্তব্য দেখা শেষ।' : 'You are all caught up.'}
+                </p>
+              )}
           </div>
         )}
 

@@ -92,9 +92,19 @@ export function normalizeUser(user) {
 
 export function normalizeComment(comment) {
   if (!comment) return null;
+  // GET /users/:id/comments rows may populate the parent post (as
+  // `post`, or postId as an object) so a profile can show which
+  // discussion a comment belongs to. Absent on post-thread rows.
+  const post =
+    comment.post && typeof comment.post === 'object'
+      ? comment.post
+      : comment.postId && typeof comment.postId === 'object'
+        ? comment.postId
+        : null;
+  const postAuthor = post ? authorOf(post.authorId || post.author) : null;
   return {
     id: idOf(comment),
-    postId: idOf(comment.postId),
+    postId: idOf(comment.postId) || idOf(post),
     parentCommentId: comment.parentCommentId ? idOf(comment.parentCommentId) : null,
     author: authorOf(comment.authorId || comment.author),
     content: comment.deletedAt ? '' : comment.content || '',
@@ -105,6 +115,8 @@ export function normalizeComment(comment) {
     likedByMe: Boolean(comment.likedByMe),
     replies: (comment.replies || []).map(normalizeComment),
     deletedAt: comment.deletedAt || null,
+    postAuthor: postAuthor?.fullName ? postAuthor : null,
+    postContent: post?.content || '',
   };
 }
 
@@ -639,6 +651,21 @@ export const usersApi = {
   async getProfile(idOrUsername) {
     const data = await get(`/users/${encodeURIComponent(idOrUsername)}`);
     return normalizeUser(data.user);
+  },
+  /**
+   * GET /users/:id/comments — a member's comments for the profile
+   * Comments tab. Cursor contract like the other lists:
+   * { items, nextCursor, hasMore } (pageOf also tolerates
+   * { comments } / page-based shapes).
+   */
+  async listComments(id, params = {}, options = {}) {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    return pageOf(
+      await get(`/users/${encodeURIComponent(id)}/comments`, clean, options),
+      normalizeComment
+    );
   },
   async updateProfile(updates) {
     const data = await patch('/users/profile', updates);

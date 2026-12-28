@@ -58,9 +58,13 @@ function emptySlices() {
 const sliceRequestSeq = new Map();
 const sliceAbortControllers = new Map();
 const commentsRequestSeq = new Map();
-// Comment ids this client deleted: the post:comment_deleted echo for
-// them must not decrement counts a second time.
-const locallyDeletedCommentIds = new Set();
+// Comments this client deleted, keyed by id:
+// { applied, serverCount, echoSeen, httpDone }. The socket echo and
+// the HTTP response race each other; whichever lands first applies
+// the server deletedCount to commentCount, the other only tops up
+// any difference — never a double decrement, never an undercount
+// from replies that were not loaded locally.
+const locallyDeletedCommentIds = new Map();
 
 function isAbortError(error) {
   return error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError' || error?.name === 'AbortError';
@@ -174,6 +178,58 @@ function authorFromUser(user) {
     avatarUrl: user.avatarUrl || '',
     role: user.role,
   };
+}
+
+/**
+ * Author carried by a realtime comment payload. The backend emits
+ * both `author` and a populated `authorId` object
+ * ({ _id, fullName, username, avatarUrl }); older payloads may carry
+ * a bare authorId string plus authorUsername. Returns
+ * { authorId, author|null } where author is null when the payload
+ * has no display fields at all.
+ */
+function realtimeAuthor(raw) {
+  const obj =
+    raw?.author && typeof raw.author === 'object'
+      ? raw.author
+      : raw?.authorId && typeof raw.authorId === 'object'
+        ? raw.authorId
+        : null;
+  const authorId = String(obj?.id || obj?._id || raw?.authorId || raw?.author || '');
+  const fullName = obj?.fullName || '';
+  const username = obj?.username || raw?.authorUsername || '';
+  const avatarUrl = obj?.avatarUrl || '';
+  return {
+    authorId,
+    author:
+      fullName || username || avatarUrl
+        ? { id: authorId, fullName, username, avatarUrl }
+        : null,
+  };
+}
+
+/** Fill blank author display fields from a fuller author object. */
+function fillAuthor(current, incoming) {
+  if (!incoming) return current;
+  if (!current) return incoming;
+  return {
+    ...current,
+    id: current.id || incoming.id,
+    fullName: current.fullName || incoming.fullName || '',
+    username: current.username || incoming.username || '',
+    avatarUrl: current.avatarUrl || incoming.avatarUrl || '',
+  };
+}
+
+/** Drop comments/replies whose id is in `ids` from a thread. */
+function withoutComments(comments, ids) {
+  return (comments || [])
+    .filter((c) => !ids.has(c.id))
+    .map((c) =>
+      (c.replies || []).some((r) => ids.has(r.id))
+        ? { ...c, replies: c.replies.filter((r) => !ids.has(r.id)) }
+        : c
+    );
 }
 
 /**
@@ -736,17 +792,19 @@ export const useFeedStore = create((set, get) => ({
   },
 
   editComment: async (postId, commentId, newContent, parentCommentId = null) => {
-    await commentsApi.update(commentId, newContent);
+    const updated = await commentsApi.update(commentId, newContent);
+    const content = updated?.content ?? newContent;
+    const editedAt = updated?.editedAt || new Date().toISOString();
     set((state) =>
       mapPostEverywhere(state, postId, (p) => ({
         ...p,
         comments: (p.comments || []).map((c) => {
-          if (!parentCommentId && c.id === commentId) return { ...c, content: newContent };
+          if (!parentCommentId && c.id === commentId) return { ...c, content, editedAt };
           if (parentCommentId && c.id === parentCommentId) {
             return {
               ...c,
               replies: (c.replies || []).map((r) =>
-                r.id === commentId ? { ...r, content: newContent } : r
+                r.id === commentId ? { ...r, content, editedAt } : r
               ),
             };
           }
@@ -757,38 +815,48 @@ export const useFeedStore = create((set, get) => ({
   },
 
   deleteComment: async (postId, commentId, parentCommentId = null) => {
-    locallyDeletedCommentIds.add(commentId);
+    locallyDeletedCommentIds.set(commentId, {
+      applied: 0,
+      serverCount: null,
+      echoSeen: false,
+      httpDone: false,
+    });
+    let result;
     try {
-      await commentsApi.remove(commentId);
+      result = await commentsApi.remove(commentId);
     } catch (error) {
       locallyDeletedCommentIds.delete(commentId);
       throw error;
     }
-    set((state) =>
-      mapPostEverywhere(state, postId, (p) => {
-        if (!parentCommentId) {
-          const removed = (p.comments || []).find((c) => c.id === commentId);
-          if (!removed) return p;
-          const removedCount = 1 + (removed.replies?.length || 0);
-          return {
-            ...p,
-            commentCount: Math.max(0, (p.commentCount || 0) - removedCount),
-            comments: (p.comments || []).filter((c) => c.id !== commentId),
-          };
-        }
-        const parent = (p.comments || []).find((c) => c.id === parentCommentId);
-        if (!parent?.replies?.some((r) => r.id === commentId)) return p;
-        return {
-          ...p,
-          commentCount: Math.max(0, (p.commentCount || 0) - 1),
-          comments: (p.comments || []).map((c) =>
-            c.id === parentCommentId
-              ? { ...c, replies: (c.replies || []).filter((r) => r.id !== commentId) }
-              : c
-          ),
-        };
-      })
-    );
+    set((state) => {
+      // Server deletedCount (comment + cascaded replies) is the
+      // truth; the locally loaded reply count is only a fallback
+      // for responses/echoes that do not carry it. The socket echo
+      // may already have applied some/all of it (see
+      // applyPostCommentDeleted) — apply only the remainder.
+      const entry = locallyDeletedCommentIds.get(commentId);
+      const known = findPostCopy(state, postId);
+      const removed = (known?.comments || []).find((c) => c.id === commentId);
+      const fallback = parentCommentId ? 1 : 1 + (removed?.replies?.length || 0);
+      const total = entry?.serverCount ?? result?.deletedCount ?? fallback;
+      const decrement = Math.max(0, total - (entry?.applied || 0));
+      if (entry) {
+        entry.applied = (entry.applied || 0) + decrement;
+        entry.serverCount = total;
+        entry.httpDone = true;
+        if (entry.echoSeen) locallyDeletedCommentIds.delete(commentId);
+      }
+      const ids = new Set([
+        commentId,
+        ...(result?.deletedCommentIds || []).map(String),
+        ...(result?.deletedReplyIds || []).map(String),
+      ]);
+      return mapPostEverywhere(state, postId, (p) => ({
+        ...p,
+        commentCount: Math.max(0, (p.commentCount || 0) - decrement),
+        comments: withoutComments(p.comments, ids),
+      }));
+    });
   },
 
   toggleCommentLike: async (postId, commentId, parentCommentId = null) => {
@@ -876,7 +944,10 @@ export const useFeedStore = create((set, get) => ({
     const commentId = String(raw.id || raw._id || '');
     if (!commentId) return;
     const parentCommentId = raw.parentCommentId ? String(raw.parentCommentId) : null;
-    const authorId = String(raw.authorId?.id || raw.authorId?._id || raw.authorId || '');
+    // Author display fields arrive on raw.author and/or the
+    // populated raw.authorId object ({ fullName, username,
+    // avatarUrl }) — read both, not just authorUsername.
+    const { authorId, author: payloadAuthor } = realtimeAuthor(raw);
     set((state) => {
       const me = state.currentUser;
       // Only append into threads that were actually loaded; other
@@ -888,17 +959,30 @@ export const useFeedStore = create((set, get) => ({
         const exists =
           comments.some((c) => c.id === commentId) ||
           comments.some((c) => (c.replies || []).some((r) => r.id === commentId));
-        if (exists) return p; // own echo / already applied
+        if (exists) {
+          // Own echo / already applied: no duplicate, no recount —
+          // but fill any blank author fields from the payload.
+          if (!payloadAuthor) return p;
+          const fill = (c) =>
+            c.id === commentId ? { ...c, author: fillAuthor(c.author, payloadAuthor) } : c;
+          return {
+            ...p,
+            comments: comments.map((c) => ({
+              ...fill(c),
+              replies: (c.replies || []).map(fill),
+            })),
+          };
+        }
         const knownAuthor =
           comments.find((c) => c.author?.id === authorId)?.author ||
           comments.flatMap((c) => c.replies || []).find((r) => r.author?.id === authorId)?.author;
         const author =
           me && authorId === String(me.id)
             ? { id: me.id, fullName: me.fullName, username: me.username, avatarUrl: me.avatarUrl || '' }
-            : knownAuthor || {
+            : fillAuthor(payloadAuthor, knownAuthor) || {
                 id: authorId,
-                fullName: raw.authorUsername || '',
-                username: raw.authorUsername || '',
+                fullName: '',
+                username: '',
                 avatarUrl: '',
               };
         const comment = {
@@ -908,8 +992,8 @@ export const useFeedStore = create((set, get) => ({
           author,
           content: raw.content || '',
           createdAt: raw.createdAt,
-          editedAt: null,
-          likeCount: 0,
+          editedAt: raw.editedAt || null,
+          likeCount: raw.reactionCount || raw.likeCount || 0,
           likedByMe: false,
           replies: [],
           deletedAt: null,
@@ -939,41 +1023,79 @@ export const useFeedStore = create((set, get) => ({
     const commentId = payload.commentId ? String(payload.commentId) : '';
     if (!postId || !commentId) return;
     const parentCommentId = payload.parentCommentId ? String(payload.parentCommentId) : null;
-    const ownEcho = locallyDeletedCommentIds.delete(commentId);
+    // Backend cascades: deletedCount covers the comment plus every
+    // descendant reply, including ones never loaded locally — use
+    // it instead of guessing from the loaded thread.
+    const serverCount =
+      Number.isFinite(Number(payload.deletedCount)) && Number(payload.deletedCount) > 0
+        ? Number(payload.deletedCount)
+        : null;
+    const ids = new Set([
+      commentId,
+      ...(payload.deletedCommentIds || []).map(String),
+      ...(payload.deletedReplyIds || []).map(String),
+    ]);
+    set((state) => {
+      const known = findPostCopy(state, postId);
+      const removed = (known?.comments || []).find((c) => c.id === commentId);
+      const fallback = parentCommentId ? 1 : 1 + (removed?.replies?.length || 0);
+      const total = serverCount ?? fallback;
+      // Own echo: deleteComment() and this event race; apply only
+      // the part of deletedCount not already applied locally.
+      const entry = locallyDeletedCommentIds.get(commentId);
+      let decrement = total;
+      if (entry) {
+        decrement = Math.max(0, total - (entry.applied || 0));
+        entry.applied = (entry.applied || 0) + decrement;
+        entry.serverCount = total;
+        entry.echoSeen = true;
+        if (entry.httpDone) locallyDeletedCommentIds.delete(commentId);
+      }
+      return mapPostEverywhere(state, postId, (p) => ({
+        ...p,
+        commentCount:
+          payload.commentCount != null
+            ? payload.commentCount
+            : Math.max(0, (p.commentCount || 0) - decrement),
+        comments: withoutComments(p.comments, ids),
+      }));
+    });
+  },
+
+  /**
+   * post:comment_updated / comment_updated — an edited comment or
+   * reply. Payload may nest the comment ({ postId, comment }) or be
+   * flat ({ postId, commentId, content, editedAt }); author fields
+   * may ride on author/authorId like post:comment. Idempotent, so
+   * the editor's own echo is harmless.
+   */
+  applyPostCommentUpdated: (payload = {}) => {
+    const raw = payload.comment && typeof payload.comment === 'object' ? payload.comment : payload;
+    const postId = String(
+      payload.postId?.id || payload.postId?._id || payload.postId ||
+        raw.postId?.id || raw.postId?._id || raw.postId || ''
+    );
+    const commentId = String(raw.id || raw._id || payload.commentId || '');
+    if (!postId || !commentId || raw.content == null) return;
+    const editedAt = raw.editedAt || payload.editedAt || raw.updatedAt || new Date().toISOString();
+    const { author: payloadAuthor } = realtimeAuthor(raw);
+    const update = (c) =>
+      c.id === commentId
+        ? {
+            ...c,
+            content: raw.content,
+            editedAt,
+            author: fillAuthor(c.author, payloadAuthor),
+          }
+        : c;
     set((state) =>
-      mapPostEverywhere(state, postId, (p) => {
-        const comments = p.comments || [];
-        if (parentCommentId) {
-          const parent = comments.find((c) => c.id === parentCommentId);
-          const present = parent?.replies?.some((r) => r.id === commentId);
-          if (!present && ownEcho) return p;
-          return {
-            ...p,
-            commentCount:
-              payload.commentCount != null
-                ? payload.commentCount
-                : Math.max(0, (p.commentCount || 0) - (ownEcho ? 0 : 1)),
-            comments: present
-              ? comments.map((c) =>
-                  c.id === parentCommentId
-                    ? { ...c, replies: (c.replies || []).filter((r) => r.id !== commentId) }
-                    : c
-                )
-              : comments,
-          };
-        }
-        const removed = comments.find((c) => c.id === commentId);
-        if (!removed && ownEcho) return p;
-        const removedCount = ownEcho ? 0 : 1 + (removed?.replies?.length || 0);
-        return {
-          ...p,
-          commentCount:
-            payload.commentCount != null
-              ? payload.commentCount
-              : Math.max(0, (p.commentCount || 0) - removedCount),
-          comments: removed ? comments.filter((c) => c.id !== commentId) : comments,
-        };
-      })
+      mapPostEverywhere(state, postId, (p) => ({
+        ...p,
+        comments: (p.comments || []).map((c) => ({
+          ...update(c),
+          replies: (c.replies || []).map(update),
+        })),
+      }))
     );
   },
 

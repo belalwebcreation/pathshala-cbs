@@ -47,6 +47,27 @@ export const bookMetaSchema = z.object({
   rating: z.coerce.number().int().min(1).max(5),
 });
 
+// Legacy media[] form: already-uploaded Cloudinary images referenced by
+// publicId. Ownership is still verified server-side against PostMedia.
+export const postMediaInputSchema = z.object({
+  url: z
+    .string()
+    .url()
+    .max(600)
+    .refine((u) => u.startsWith('https://res.cloudinary.com/'), 'Media URL must be Cloudinary'),
+  publicId: z
+    .string()
+    .trim()
+    .max(300)
+    .regex(/^pathshala-cbs\/posts\/[A-Za-z0-9_\/-]+$/, 'Invalid media publicId'),
+  mimeType: z.string().trim().max(60).optional().default('image/jpeg'),
+  sizeBytes: z.coerce.number().int().min(1).max(10 * 1024 * 1024).optional().default(1),
+  // Clients may send explicit null for unknown dimensions.
+  width: z.coerce.number().int().positive().nullish(),
+  height: z.coerce.number().int().positive().nullish(),
+  alt: z.string().trim().max(200).optional().default(''),
+});
+
 export const createPostSchema = z.object({
   content: z.string().trim().min(1).max(5000),
   postType: z.enum(POST_TYPES).default('general'),
@@ -54,38 +75,20 @@ export const createPostSchema = z.object({
   visibility: z.enum(POST_VISIBILITIES).default('public'),
   status: z.enum(POST_STATUSES).default('published'),
   mediaIds: z.array(objectIdSchema).max(4).optional().default([]),
-  media: z
-    .array(
-      z.object({
-        url: z
-          .string()
-          .url()
-          .max(600)
-          .refine((u) => u.startsWith('https://res.cloudinary.com/'), 'Media URL must be Cloudinary'),
-        publicId: z
-          .string()
-          .trim()
-          .max(300)
-          .regex(/^pathshala-cbs\/posts\/[A-Za-z0-9_\/-]+$/, 'Invalid media publicId'),
-        mimeType: z.string().trim().max(60).optional().default('image/jpeg'),
-        sizeBytes: z.coerce.number().int().min(1).max(10 * 1024 * 1024).optional().default(1),
-        // Clients may send explicit null for unknown dimensions.
-        width: z.coerce.number().int().positive().nullish(),
-        height: z.coerce.number().int().positive().nullish(),
-        alt: z.string().trim().max(200).optional().default(''),
-      })
-    )
-    .max(4)
-    .optional()
-    .default([]),
+  media: z.array(postMediaInputSchema).max(4).optional().default([]),
   bookMeta: bookMetaSchema.optional(),
 });
 
 export const updatePostSchema = z.object({
   content: z.string().trim().min(1).max(5000).optional(),
+  postType: z.enum(POST_TYPES).optional(),
   category: z.string().trim().toLowerCase().min(1).max(60).optional(),
   visibility: z.enum(POST_VISIBILITIES).optional(),
   status: z.enum(POST_STATUSES).optional(),
+  // No defaults here: absent mediaIds/media means "leave media untouched",
+  // while an explicit empty array removes every attached image.
+  mediaIds: z.array(objectIdSchema).max(4).optional(),
+  media: z.array(postMediaInputSchema).max(4).optional(),
   // Partial edit merged over the stored bookMeta; null clears it.
   bookMeta: bookMetaSchema.partial().nullable().optional(),
 });

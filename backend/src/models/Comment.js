@@ -47,5 +47,7 @@ const commentSchema = new mongoose.Schema(
 );
 
 commentSchema.index({ postId: 1, parentCommentId: 1, deletedAt: 1, createdAt: 1 });
+// Author comment listing (GET /users/:id/comments), newest first
+commentSchema.index({ authorId: 1, deletedAt: 1, createdAt: -1, _id: -1 });
 
 export const Comment = mongoose.model('Comment', commentSchema);

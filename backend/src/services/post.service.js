@@ -486,10 +486,86 @@ export const postService = {
       await assertPostingAllowed(user, updates.status);
     }
 
-    const allowed = ['content', 'category', 'visibility', 'status'];
+    // Media sync runs only when mediaIds and/or the legacy media[] form is
+    // present; absent means untouched, an explicit [] removes all images.
+    // Desired images must either already be attached to THIS post (keep /
+    // reorder, whoever uploaded them) or be unattached PostMedia owned by
+    // the editor (fresh POST /posts/media uploads). Anything attached to
+    // another post, or owned by someone else, is rejected before any write.
+    const mediaRequested = updates.mediaIds !== undefined || updates.media !== undefined;
+    let desiredMedia = null;
+    let newlyAttachedIds = [];
+    let removedMedia = [];
+    if (mediaRequested) {
+      const mediaIds = [...new Set((updates.mediaIds || []).map(String))];
+      if (mediaIds.some((id) => !mongoose.isValidObjectId(id))) {
+        throw ApiError.badRequest('Invalid identifier format', null, 'INVALID_OBJECT_ID');
+      }
+      const legacyMedia = updates.media || [];
+      const legacyPublicIds = [...new Set(legacyMedia.map((m) => m.publicId))];
+
+      const eligible = {
+        $or: [{ postId: post._id }, { ownerId: user.id, postId: null }],
+      };
+      const [currentMedia, docsById, docsByPublicId] = await Promise.all([
+        PostMedia.find({ postId: post._id }).lean(),
+        mediaIds.length
+          ? PostMedia.find({ _id: { $in: mediaIds }, ...eligible }).lean()
+          : Promise.resolve([]),
+        legacyPublicIds.length
+          ? PostMedia.find({ providerFileId: { $in: legacyPublicIds }, ...eligible }).lean()
+          : Promise.resolve([]),
+      ]);
+      if (docsById.length !== mediaIds.length || docsByPublicId.length !== legacyPublicIds.length) {
+        throw ApiError.forbidden(
+          'One or more images do not belong to you or are already attached to another post. Upload images first via POST /posts/media.',
+          'MEDIA_NOT_OWNED'
+        );
+      }
+      const idOrder = new Map(mediaIds.map((id, i) => [id, i]));
+      const publicOrder = new Map(legacyPublicIds.map((id, i) => [id, i]));
+      desiredMedia = [
+        ...docsById.sort((a, b) => idOrder.get(String(a._id)) - idOrder.get(String(b._id))),
+        ...docsByPublicId.sort(
+          (a, b) => publicOrder.get(a.providerFileId) - publicOrder.get(b.providerFileId)
+        ),
+      ].filter((doc, i, arr) => arr.findIndex((d) => String(d._id) === String(doc._id)) === i);
+      await assertImageCountAllowed(desiredMedia.length);
+
+      const desiredIds = new Set(desiredMedia.map((d) => String(d._id)));
+      removedMedia = currentMedia.filter((d) => !desiredIds.has(String(d._id)));
+      newlyAttachedIds = desiredMedia
+        .filter((d) => !d.postId)
+        .map((d) => d._id);
+
+      if (newlyAttachedIds.length) {
+        // Conditional attach: only rows still unattached and editor-owned.
+        const attached = await PostMedia.updateMany(
+          { _id: { $in: newlyAttachedIds }, ownerId: user.id, postId: null },
+          { $set: { postId: post._id } }
+        );
+        if (attached.modifiedCount !== newlyAttachedIds.length) {
+          await PostMedia.updateMany(
+            { _id: { $in: newlyAttachedIds }, postId: post._id },
+            { $set: { postId: null } }
+          );
+          throw ApiError.conflict('Images were already attached to another post', 'MEDIA_ALREADY_ATTACHED');
+        }
+      }
+      // Alt text from the legacy form applies to kept images too.
+      const altByPublicId = new Map(legacyMedia.map((m) => [m.publicId, m.alt || '']));
+      await Promise.all(
+        desiredMedia
+          .filter((d) => altByPublicId.get(d.providerFileId))
+          .map((d) => PostMedia.updateOne({ _id: d._id }, { $set: { alt: altByPublicId.get(d.providerFileId) } }))
+      );
+    }
+
+    const allowed = ['content', 'postType', 'category', 'visibility', 'status'];
     for (const key of allowed) {
       if (updates[key] !== undefined) post[key] = updates[key];
     }
+    if (desiredMedia) post.mediaIds = desiredMedia.map((d) => d._id);
     if (updates.bookMeta !== undefined) {
       // null clears it; an object merges over the stored values so a
       // partial edit (e.g. rating only) keeps title/bookAuthor.
@@ -503,7 +579,48 @@ export const postService = {
       }
     }
 
-    await post.save();
+    try {
+      await post.save();
+    } catch (err) {
+      // Roll the fresh attachments back to unattached; removed media has
+      // not been deleted yet, so the post keeps its previous images.
+      if (newlyAttachedIds.length) {
+        await PostMedia.updateMany(
+          { _id: { $in: newlyAttachedIds }, postId: post._id },
+          { $set: { postId: null } }
+        ).catch(() => {});
+      }
+      throw err;
+    }
+
+    if (removedMedia.length) {
+      // Delete removed images only after the post saved without them.
+      // Cloudinary objects are destroyed only when no surviving PostMedia
+      // row references the same providerFileId; failures are logged and
+      // never fail the already-saved edit. Rows are deleted scoped to
+      // this post so a concurrently re-attached image is never removed.
+      const removedIds = removedMedia.map((d) => d._id);
+      await Promise.allSettled(
+        removedMedia
+          .filter((d) => d.provider === 'cloudinary' && d.providerFileId)
+          .map(async (d) => {
+            const shared = await PostMedia.countDocuments({
+              providerFileId: d.providerFileId,
+              _id: { $nin: removedIds },
+            });
+            if (!shared) {
+              await cloudinaryProvider.deleteFile({ publicId: d.providerFileId });
+            }
+          })
+      ).then((results) => {
+        for (const r of results) {
+          if (r.status === 'rejected') {
+            logger.warn('Removed post media cleanup failed:', r.reason?.message);
+          }
+        }
+      });
+      await PostMedia.deleteMany({ _id: { $in: removedIds }, postId: post._id });
+    }
 
     // Keep author postsCount in sync across draft <-> published moves.
     if (prevStatus !== post.status) {

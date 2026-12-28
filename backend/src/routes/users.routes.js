@@ -5,10 +5,12 @@ import { ADMIN_ROLES } from '../constants/index.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { Follow } from '../models/Follow.js';
 import { UserBlock } from '../models/UserBlock.js';
+import { commentService } from '../services/comment.service.js';
 import { userService } from '../services/user.service.js';
 import { ApiError } from '../utils/ApiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
+  commentsQuerySchema,
   updateProfileSchema,
   updateUserSettingsSchema,
 } from '../validators/social.validator.js';
@@ -52,6 +54,23 @@ router.patch(
   asyncHandler(async (req, res) => {
     const privacy = await userService.updateSettings(req.user.id, req.body);
     res.json({ privacy });
+  })
+);
+
+// One author's comments, newest first; visibility/block rules live in
+// commentService.listByAuthor. :id may be a username, like the profile.
+router.get(
+  '/:id/comments',
+  optionalAuth,
+  validate(commentsQuerySchema, 'query'),
+  asyncHandler(async (req, res) => {
+    const result = await commentService.listByAuthor(req.params.id, {
+      page: req.query.page,
+      limit: req.query.limit,
+      cursor: req.query.cursor || null,
+      viewer: req.user || null,
+    });
+    res.json(result);
   })
 );
 

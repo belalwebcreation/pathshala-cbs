@@ -5,7 +5,8 @@ import { useFeedStore } from '@/store/useFeedStore';
 /**
  * Live post room subscription: post:join on mount, post:leave on
  * unmount, with post:reaction / post:share / post:comment /
- * post:comment_deleted / post:deleted applied to the feed store.
+ * post:comment_updated / post:comment_deleted / post:deleted
+ * applied to the feed store.
  *
  * Used by PostDetail (always) and by a PostCard while its comments
  * are open — joining a room for every card in a feed would mean a
@@ -27,6 +28,10 @@ function bindListeners(socket) {
   socket.on('post:reaction', (payload) => store().applyPostReaction(payload));
   socket.on('post:share', (payload) => store().applyPostShare(payload));
   socket.on('post:comment', (payload) => store().applyPostComment(payload));
+  // Edited comment/reply. Listen to both the post:-prefixed room
+  // event and the bare name; applyPostCommentUpdated is idempotent.
+  socket.on('post:comment_updated', (payload) => store().applyPostCommentUpdated(payload));
+  socket.on('comment_updated', (payload) => store().applyPostCommentUpdated(payload));
   socket.on('post:comment_deleted', (payload) => store().applyPostCommentDeleted(payload));
   socket.on('post:deleted', (payload) => store().applyPostDeleted(payload));
   socket.on('connect', () => {
