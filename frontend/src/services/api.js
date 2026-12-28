@@ -574,7 +574,12 @@ export const authApi = {
     return normalizeUser(data.user);
   },
   async sessions() {
-    const data = await get('/auth/sessions');
+    // Send stored refresh token as header so backend can mark isCurrent
+    // even when mobile browser blocks the cross-site cookie.
+    const refreshToken = getRefreshToken();
+    const { data } = await apiClient.get('/auth/sessions', {
+      headers: refreshToken ? { 'X-Refresh-Token': refreshToken } : {},
+    });
     return data.sessions || [];
   },
   async logoutAll() {

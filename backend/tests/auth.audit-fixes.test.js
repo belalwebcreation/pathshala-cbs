@@ -333,3 +333,46 @@ test('logoutAll revokes all sessions; listSessions hides hashes, marks current',
     }
   );
 });
+
+test('sessions isCurrent: refresh token accepted from header/body fallback', async () => {
+  const { getRawRefreshToken } = await import('../src/controllers/auth.controller.js');
+  const { COOKIE_NAMES } = await import('../src/constants/index.js');
+  assert.equal(getRawRefreshToken({ headers: { 'x-refresh-token': 'hdr' }, cookies: {} }), 'hdr');
+  assert.equal(getRawRefreshToken({ body: { refreshToken: 'body' }, headers: {}, cookies: {} }), 'body');
+  assert.equal(
+    getRawRefreshToken({ headers: {}, cookies: { [COOKIE_NAMES.REFRESH_TOKEN]: 'cookie' } }),
+    'cookie'
+  );
+  assert.equal(getRawRefreshToken({ headers: {}, cookies: {} }), '');
+});
+
+test('rotate micro-race: successor appearing on retry prevents family revoke', async () => {
+  const oldSession = {
+    _id: 's1', userId: baseUser._id, tokenFamily: 'fam-race',
+    isRevoked: true, revokeReason: 'rotated',
+    revokedAt: new Date(Date.now() - 500),
+    expiresAt: new Date(Date.now() + 86400000),
+  };
+  let lookups = 0;
+  let familyRevoked = false;
+  await withPatched(
+    [
+      [sessionRepository, {
+        claimActiveByTokenHash: async () => null,
+        findAnyByTokenHash: async () => oldSession,
+        findActiveByFamily: async () => (++lookups >= 3 ? { _id: 's2', tokenFamily: 'fam-race' } : null),
+        revokeFamily: async () => { familyRevoked = true; },
+        create: async () => ({}),
+      }],
+      [userRepository, { findByIdPublic: async () => ({ ...baseUser }) }],
+    ],
+    async () => {
+      const result = await authService.rotateRefreshToken({
+        rawRefreshToken: 'race-token', userAgent: 'tab2', ipAddress: '',
+      });
+      assert.ok(result.tokens.refreshToken);
+      assert.equal(familyRevoked, false);
+      assert.ok(lookups >= 3);
+    }
+  );
+});

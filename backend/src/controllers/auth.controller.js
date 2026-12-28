@@ -3,6 +3,13 @@ import { authService } from '../services/auth.service.js';
 import { clearAuthCookies, setAuthCookies } from '../services/token.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
+// Refresh token may arrive via body (mobile cross-site cookie fallback),
+// X-Refresh-Token header (GET /auth/sessions, so isCurrent works when the
+// cookie is blocked), or the httpOnly cookie. Never via query string.
+export function getRawRefreshToken(req) {
+  return req.body?.refreshToken || req.headers?.['x-refresh-token'] || req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN] || '';
+}
+
 function getSessionMeta(req) {
   return {
     userAgent: req.headers['user-agent'] || '',
@@ -62,7 +69,7 @@ export const authController = {
   }),
 
   refresh: asyncHandler(async (req, res) => {
-    const rawRefreshToken = req.body?.refreshToken || req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
+    const rawRefreshToken = getRawRefreshToken(req);
     const { user, tokens } = await authService.rotateRefreshToken({
       rawRefreshToken,
       ...getSessionMeta(req),
@@ -72,14 +79,14 @@ export const authController = {
   }),
 
   logout: asyncHandler(async (req, res) => {
-    const rawRefreshToken = req.body?.refreshToken || req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN];
+    const rawRefreshToken = getRawRefreshToken(req);
     await authService.logout({ rawRefreshToken });
     clearAuthCookies(res);
     res.status(200).json({ message: 'Logged out successfully' });
   }),
 
   sessions: asyncHandler(async (req, res) => {
-    const rawRefreshToken = req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN] || '';
+    const rawRefreshToken = getRawRefreshToken(req);
     const sessions = await authService.listSessions(req.user.id, rawRefreshToken);
     res.status(200).json({ sessions });
   }),

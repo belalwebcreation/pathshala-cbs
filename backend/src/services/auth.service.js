@@ -20,6 +20,19 @@ const DUMMY_PASSWORD_HASH =
 // may still rotate if the token was rotated (not logged out / reused)
 // within this window and the family still has a live successor.
 export const REFRESH_GRACE_MS = 15_000;
+// Micro-race: winner claimed old token but successor create() may not have
+// landed yet when loser looks. Retry briefly before declaring reuse.
+export const SUCCESSOR_LOOKUP_DELAYS_MS = [20, 40, 80, 160];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function findSuccessorWithRetry(tokenFamily) {
+  let successor = await sessionRepository.findActiveByFamily(tokenFamily);
+  for (const delay of SUCCESSOR_LOOKUP_DELAYS_MS) {
+    if (successor) break;
+    await sleep(delay);
+    successor = await sessionRepository.findActiveByFamily(tokenFamily);
+  }
+  return successor;
+}
 
 async function generateUniqueUsername(seed) {
   const cleaned = String(seed || 'reader')
@@ -326,7 +339,7 @@ export const authService = {
       if (rotatedRecently) {
         // Concurrent tab lost the claim race — not token theft. Allow
         // rotation while the family still has a live successor.
-        const successor = await sessionRepository.findActiveByFamily(oldSession.tokenFamily);
+        const successor = await findSuccessorWithRetry(oldSession.tokenFamily);
         if (successor) session = oldSession;
       }
       if (!session) {
