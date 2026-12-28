@@ -1,7 +1,18 @@
+import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
 import { ApiError } from '../../utils/ApiError.js';
 
 const GRAPH_BASE = 'https://graph.facebook.com/v21.0';
+const GRAPH_TIMEOUT_MS = 8000;
+
+function graphFetch(fetchImpl, url) {
+  return fetchImpl(url, { signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS) });
+}
+
+/** appsecret_proof: HMAC-SHA256 of the user token keyed by the app secret. */
+export function facebookAppSecretProof(accessToken, appSecret) {
+  return crypto.createHmac('sha256', String(appSecret)).update(String(accessToken)).digest('hex');
+}
 
 export function isFacebookAuthConfigured(config = env) {
   return Boolean(config.FACEBOOK_APP_ID && config.FACEBOOK_APP_SECRET);
@@ -27,7 +38,7 @@ export async function verifyFacebookAccessToken(accessToken, { fetchImpl = fetch
   let debug;
   try {
     const url = `${GRAPH_BASE}/debug_token?input_token=${encodeURIComponent(accessToken)}&access_token=${encodeURIComponent(appToken)}`;
-    const res = await fetchImpl(url);
+    const res = await graphFetch(fetchImpl, url);
     debug = await res.json().catch(() => null);
     if (!res.ok) throw new Error('debug_token failed');
   } catch {
@@ -45,8 +56,9 @@ export async function verifyFacebookAccessToken(accessToken, { fetchImpl = fetch
 
   let me;
   try {
-    const url = `${GRAPH_BASE}/me?fields=id,name,email,picture.type(large)&access_token=${encodeURIComponent(accessToken)}`;
-    const res = await fetchImpl(url);
+    const proof = facebookAppSecretProof(accessToken, config.FACEBOOK_APP_SECRET);
+    const url = `${GRAPH_BASE}/me?fields=id,name,email,picture.type(large)&access_token=${encodeURIComponent(accessToken)}&appsecret_proof=${proof}`;
+    const res = await graphFetch(fetchImpl, url);
     me = await res.json().catch(() => null);
     if (!res.ok || !me?.id) throw new Error('/me failed');
   } catch {
@@ -95,7 +107,7 @@ export function assertFacebookRedirectUri(redirectUri, config = env) {
     url.pathname !== '/auth/facebook/callback' ||
     url.search ||
     url.hash ||
-    (origins.length > 0 && !origins.includes(url.origin))
+    (origins.length === 0 || !origins.includes(url.origin))
   ) {
     throw ApiError.badRequest('Invalid Facebook redirect URI', null, 'INVALID_FACEBOOK_REDIRECT');
   }
@@ -118,7 +130,7 @@ export async function exchangeFacebookCode(code, redirectUri, { fetchImpl = fetc
   });
   let body;
   try {
-    const res = await fetchImpl(`${GRAPH_BASE}/oauth/access_token?${params.toString()}`);
+    const res = await graphFetch(fetchImpl, `${GRAPH_BASE}/oauth/access_token?${params.toString()}`);
     body = await res.json().catch(() => null);
     if (!res.ok || !body?.access_token) throw new Error('code exchange failed');
   } catch {

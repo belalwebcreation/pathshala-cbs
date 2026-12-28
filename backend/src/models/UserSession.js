@@ -38,6 +38,14 @@ const userSessionSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Why the session ended. 'rotated' (replaced by a refresh) is what
+    // enables the short concurrent-refresh grace window; a logout or
+    // reuse revocation must never be grace-replayed.
+    revokeReason: {
+      type: String,
+      enum: ['rotated', 'logout', 'logout_all', 'reuse', 'inactive', null],
+      default: null,
+    },
     expiresAt: {
       type: Date,
       required: true,

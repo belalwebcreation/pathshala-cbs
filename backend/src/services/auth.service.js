@@ -11,6 +11,16 @@ import { createRefreshTokenPair, signAccessToken } from './token.service.js';
 
 const BCRYPT_ROUNDS = 12;
 
+// Compared against when the account does not exist / has no password, so
+// login response time does not reveal whether an email is registered.
+const DUMMY_PASSWORD_HASH =
+  '$2b$12$nbxNdCfLzTNZaqD04IDizOw6BM9VU/PD7LjbCZpAYMP0NQsJ5FkG.';
+
+// Two tabs refreshing at the same moment: the loser of the atomic claim
+// may still rotate if the token was rotated (not logged out / reused)
+// within this window and the family still has a live successor.
+export const REFRESH_GRACE_MS = 15_000;
+
 async function generateUniqueUsername(seed) {
   const cleaned = String(seed || 'reader')
     .toLowerCase()
@@ -55,6 +65,11 @@ function toSafeAuthUser(user) {
     fullName: user.fullName,
     username: user.username,
     emailVerified: user.emailVerified,
+    // Legacy placeholder accounts predate the flag; derive from the
+    // placeholder domain when the email happens to be selected.
+    hasRealEmail:
+      user.hasRealEmail ??
+      !(typeof user.email === 'string' && user.email.endsWith('@facebook.pathshala.local')),
     authProvider: user.authProvider,
     avatarUrl: user.avatarUrl || '',
     coverUrl: user.coverUrl || '',
@@ -66,6 +81,39 @@ function toSafeAuthUser(user) {
     favoriteGenres: user.favoriteGenres || [],
     stats: user.stats || {},
   };
+}
+
+/**
+ * Pre-account-takeover guard for OAuth-by-email linking.
+ *
+ * Local registration has no email verification, so an attacker can
+ * pre-register victim@example.com with their own password. When the real
+ * owner later signs in with Google/Facebook (provider-verified email),
+ * linking must NOT leave the attacker's password (or sessions) alive:
+ * clear passwordHash, mark the email verified, revoke every existing
+ * session, and make the OAuth provider the account's authProvider.
+ * An already-verified account keeps its password — linking is then a
+ * legitimate second sign-in method.
+ */
+export async function linkOAuthToExistingAccount(existing, provider, providerId) {
+  const providerField = provider === 'google' ? 'googleId' : 'facebookId';
+  const isUnverifiedLocal = !existing.emailVerified && Boolean(existing.passwordHash);
+  await userRepository.linkOAuthAccount(existing._id, {
+    providerField,
+    providerId,
+    emailVerified: true,
+    authProvider: isUnverifiedLocal ? provider : undefined,
+    clearPassword: isUnverifiedLocal,
+  });
+  if (isUnverifiedLocal) {
+    await sessionRepository.revokeAllForUser(existing._id, 'inactive');
+    delete existing.passwordHash;
+    existing.authProvider = provider;
+  }
+  existing[providerField] = providerId;
+  existing.emailVerified = true;
+  existing.hasRealEmail = true;
+  return existing;
 }
 
 export const authService = {
@@ -81,7 +129,17 @@ export const authService = {
         if (existingByEmail.googleId && existingByEmail.googleId !== googleProfile.googleId) {
           throw ApiError.conflict('This email is already linked to another Google account');
         }
-        user = existingByEmail;
+        // Only auto-link on a provider-verified email; an unverified
+        // Google email must not claim an existing account.
+        if (!googleProfile.emailVerified && !existingByEmail.googleId) {
+          throw ApiError.conflict(
+            'An account with this email already exists. Sign in with your password first.',
+            'EMAIL_EXISTS'
+          );
+        }
+        user = existingByEmail.googleId
+          ? existingByEmail
+          : await linkOAuthToExistingAccount(existingByEmail, 'google', googleProfile.googleId);
       } else {
         const username = await generateUniqueUsername(googleProfile.email.split('@')[0]);
         const created = await userRepository.createUser({
@@ -89,6 +147,7 @@ export const authService = {
           username,
           email: googleProfile.email,
           emailVerified: googleProfile.emailVerified,
+          hasRealEmail: true,
           authProvider: 'google',
           googleId: googleProfile.googleId,
           avatarUrl: googleProfile.avatarUrl,
@@ -143,11 +202,11 @@ export const authService = {
         if (existingByEmail.facebookId && existingByEmail.facebookId !== fbProfile.facebookId) {
           throw ApiError.conflict('This email is already linked to another Facebook account');
         }
-        // Link Facebook to the existing (verified-email) account.
-        if (!existingByEmail.facebookId) {
-          await userRepository.linkFacebookId(existingByEmail._id, fbProfile.facebookId);
-        }
-        user = existingByEmail;
+        // Graph only returns a confirmed email, so linking is safe —
+        // with the pre-account-takeover guard for unverified locals.
+        user = existingByEmail.facebookId
+          ? existingByEmail
+          : await linkOAuthToExistingAccount(existingByEmail, 'facebook', fbProfile.facebookId);
       } else {
         const email = fbProfile.email || `fb_${fbProfile.facebookId}@facebook.pathshala.local`;
         const username = await generateUniqueUsername(
@@ -158,6 +217,7 @@ export const authService = {
           username,
           email,
           emailVerified: fbProfile.email ? fbProfile.emailVerified : false,
+          hasRealEmail: Boolean(fbProfile.email),
           authProvider: 'facebook',
           facebookId: fbProfile.facebookId,
           avatarUrl: fbProfile.avatarUrl,
@@ -202,6 +262,7 @@ export const authService = {
       username,
       email: normalizedEmail,
       emailVerified: false,
+      hasRealEmail: true,
       authProvider: 'local',
       passwordHash,
       role: ROLES.MEMBER,
@@ -221,12 +282,10 @@ export const authService = {
 
   async loginWithPassword({ email, password, userAgent, ipAddress }) {
     const user = await userRepository.findByEmailForLogin(email);
-    if (!user || !user.passwordHash) {
-      throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
-    }
-
-    const match = await bcrypt.compare(password, user.passwordHash);
-    if (!match) {
+    // Always run a bcrypt compare (dummy hash when there is no usable
+    // credential) so timing does not reveal registered emails.
+    const match = await bcrypt.compare(password, user?.passwordHash || DUMMY_PASSWORD_HASH);
+    if (!user || !user.passwordHash || !match) {
       throw ApiError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
     }
 
@@ -252,26 +311,40 @@ export const authService = {
     }
 
     const tokenHash = sha256(rawRefreshToken);
-    const activeSession = await sessionRepository.findActiveByTokenHash(tokenHash);
+    // Atomic claim: exactly one concurrent refresh wins rotation.
+    const claimedSession = await sessionRepository.claimActiveByTokenHash(tokenHash);
 
-    if (!activeSession) {
-      // Reuse detection: if a previously revoked token is replayed, revoke entire family
+    let session = claimedSession;
+    if (!session) {
       const oldSession = await sessionRepository.findAnyByTokenHash(tokenHash);
-      if (oldSession?.tokenFamily) {
-        await sessionRepository.revokeFamily(oldSession.tokenFamily);
+      const rotatedRecently =
+        oldSession?.isRevoked &&
+        oldSession.revokeReason === 'rotated' &&
+        oldSession.revokedAt &&
+        Date.now() - new Date(oldSession.revokedAt).getTime() <= REFRESH_GRACE_MS &&
+        new Date(oldSession.expiresAt).getTime() > Date.now();
+      if (rotatedRecently) {
+        // Concurrent tab lost the claim race — not token theft. Allow
+        // rotation while the family still has a live successor.
+        const successor = await sessionRepository.findActiveByFamily(oldSession.tokenFamily);
+        if (successor) session = oldSession;
       }
-      throw ApiError.unauthorized('Invalid or expired refresh session', 'REFRESH_INVALID');
+      if (!session) {
+        // Genuine reuse of a revoked/expired token: kill the family.
+        if (oldSession?.tokenFamily) {
+          await sessionRepository.revokeFamily(oldSession.tokenFamily, 'reuse');
+        }
+        throw ApiError.unauthorized('Invalid or expired refresh session', 'REFRESH_INVALID');
+      }
     }
 
-    const user = await userRepository.findByIdPublic(activeSession.userId);
+    const user = await userRepository.findByIdPublic(session.userId);
     if (!user || user.status === MEMBER_STATUS.BANNED || user.status === MEMBER_STATUS.SUSPENDED) {
-      await sessionRepository.revokeFamily(activeSession.tokenFamily);
+      await sessionRepository.revokeFamily(session.tokenFamily, 'inactive');
       throw ApiError.unauthorized('Account is no longer active', 'ACCOUNT_INACTIVE');
     }
 
-    // Revoke current token and issue a new rotated token in the same family
-    await sessionRepository.revokeById(activeSession._id);
-    const tokens = await issueSession(user, { userAgent, ipAddress }, activeSession.tokenFamily);
+    const tokens = await issueSession(user, { userAgent, ipAddress }, session.tokenFamily);
 
     return {
       user: toSafeAuthUser(user),
@@ -283,9 +356,29 @@ export const authService = {
     if (!rawRefreshToken) return;
     const tokenHash = sha256(rawRefreshToken);
     const existing = await sessionRepository.findAnyByTokenHash(tokenHash);
-    if (existing) {
-      await sessionRepository.revokeById(existing._id);
+    if (existing && !existing.isRevoked) {
+      await sessionRepository.revokeById(existing._id, 'logout');
     }
+  },
+
+  /** Revoke every session of the user (all devices, including this one). */
+  async logoutAll(userId) {
+    const result = await sessionRepository.revokeAllForUser(userId, 'logout_all');
+    return { revokedCount: result?.modifiedCount ?? 0 };
+  },
+
+  /** Active sessions for Settings; token hashes never leave the server. */
+  async listSessions(userId, rawRefreshToken = '') {
+    const sessions = await sessionRepository.listActiveForUser(userId);
+    const currentHash = rawRefreshToken ? sha256(rawRefreshToken) : null;
+    return sessions.map((session) => ({
+      id: String(session._id),
+      userAgent: session.userAgent || '',
+      ipAddress: session.ipAddress || '',
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt,
+      isCurrent: Boolean(currentHash && session.refreshTokenHash === currentHash),
+    }));
   },
 
   async getCurrentUser(userId) {

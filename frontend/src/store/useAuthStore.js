@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { authApi } from '@/services/api';
 import { clearAuthTokens, registerTokenRefreshHandler } from '@/services/apiClient';
 import { disconnectSocket } from '@/services/socketClient';
+import { useUiStore } from '@/store/useUiStore';
 
 /**
  * Auth store. Primary session = HTTP-only cookies; because the frontend
@@ -73,7 +74,13 @@ export const useAuthStore = create((set, get) => ({
   verifyAndSetUser: async () => {
     const verified = await authApi.me();
     if (!verified?.id) {
-      throw { status: 401, message: 'লগইন সেশন তৈরি হয়নি। আবার চেষ্টা করুন।' };
+      throw {
+        status: 401,
+        message:
+          useUiStore.getState().lang === 'bn'
+            ? 'লগইন সেশন তৈরি হয়নি। আবার চেষ্টা করুন।'
+            : 'Login session could not be created. Please try again.',
+      };
     }
     get().setUser(verified);
     return verified;
@@ -126,6 +133,16 @@ export const useAuthStore = create((set, get) => ({
         });
     }
     return refreshPromise;
+  },
+
+  /** Revoke every session on every device, then clear this one. */
+  logoutAll: async () => {
+    try {
+      await authApi.logoutAll();
+    } finally {
+      disconnectSocket();
+      get().clearSession();
+    }
   },
 
   logout: async () => {

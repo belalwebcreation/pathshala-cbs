@@ -39,6 +39,13 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    // False only for placeholder emails (Facebook login without email
+    // permission, e.g. fb_<id>@facebook.pathshala.local). Any future
+    // verification/notification mail must skip hasRealEmail === false.
+    hasRealEmail: {
+      type: Boolean,
+      default: true,
+    },
     authProvider: {
       type: String,
       enum: ['google', 'facebook', 'local'],

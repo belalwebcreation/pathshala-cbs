@@ -43,11 +43,66 @@ export const searchRateLimiter = rateLimit({
 
 export const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: 20, // keep in sync with AUTH_LIMITS.auth (declared below)
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     error: 'Too many authentication attempts, please try again later.',
+    code: 'AUTH_RATE_LIMITED',
+  },
+});
+
+export const AUTH_LIMITS = {
+  auth: { windowMs: 15 * 60 * 1000, max: 20 },
+  // Refresh is hit on every reload / token expiry by every signed-in
+  // user; on shared WiFi / mobile NAT many users share one IP, so the
+  // ceiling must be far above the credential-attempt limit.
+  refresh: { windowMs: 15 * 60 * 1000, max: 300 },
+  // Failed password logins per IP+email: one account under attack does
+  // not lock out everyone behind the same NAT, and vice versa.
+  login: { windowMs: 15 * 60 * 1000, max: 15 },
+};
+
+/**
+ * IPv6-safe IP key: mask IPv6 addresses to their /64 prefix so rotating
+ * host bits cannot evade the limit (express-rate-limit 7.5 has no
+ * ipKeyGenerator export). IPv4-mapped IPv6 collapses to the IPv4 form.
+ */
+export function normalizeIpForRateLimit(ip) {
+  const value = String(ip || '').trim().toLowerCase();
+  if (!value) return 'unknown';
+  if (value.startsWith('::ffff:') && value.includes('.')) return value.slice(7);
+  if (!value.includes(':')) return value;
+  const [head, tail = ''] = value.split('::');
+  const headParts = head ? head.split(':') : [];
+  const tailParts = tail ? tail.split(':') : [];
+  const parts = [...headParts, ...Array(Math.max(0, 8 - headParts.length - tailParts.length)).fill('0'), ...tailParts];
+  return `${parts.slice(0, 4).join(':')}::/64`;
+}
+
+export function loginRateLimitKey(req) {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  return `${normalizeIpForRateLimit(req.ip)}:${email}`;
+}
+
+export const refreshRateLimiter = rateLimit({
+  ...AUTH_LIMITS.refresh,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'Too many session refresh requests, please try again later.',
+    code: 'AUTH_RATE_LIMITED',
+  },
+});
+
+export const loginRateLimiter = rateLimit({
+  ...AUTH_LIMITS.login,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: loginRateLimitKey,
+  skipSuccessfulRequests: true,
+  message: {
+    error: 'Too many login attempts, please try again later.',
     code: 'AUTH_RATE_LIMITED',
   },
 });

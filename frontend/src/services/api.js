@@ -573,6 +573,17 @@ export const authApi = {
     setAuthTokens(data);
     return normalizeUser(data.user);
   },
+  async sessions() {
+    const data = await get('/auth/sessions');
+    return data.sessions || [];
+  },
+  async logoutAll() {
+    try {
+      return await post('/auth/logout-all', {});
+    } finally {
+      clearAuthTokens();
+    }
+  },
   async logout() {
     try {
       return await post('/auth/logout', { refreshToken: getRefreshToken() || undefined });

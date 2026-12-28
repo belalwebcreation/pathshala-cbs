@@ -78,6 +78,18 @@ export const authController = {
     res.status(200).json({ message: 'Logged out successfully' });
   }),
 
+  sessions: asyncHandler(async (req, res) => {
+    const rawRefreshToken = req.cookies?.[COOKIE_NAMES.REFRESH_TOKEN] || '';
+    const sessions = await authService.listSessions(req.user.id, rawRefreshToken);
+    res.status(200).json({ sessions });
+  }),
+
+  logoutAll: asyncHandler(async (req, res) => {
+    const { revokedCount } = await authService.logoutAll(req.user.id);
+    clearAuthCookies(res);
+    res.status(200).json({ message: 'Logged out from all devices', revokedCount });
+  }),
+
   me: asyncHandler(async (req, res) => {
     const user = await authService.getCurrentUser(req.user.id);
     res.status(200).json({ user });

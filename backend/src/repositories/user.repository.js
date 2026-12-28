@@ -33,6 +33,26 @@ export const userRepository = {
     return User.updateOne({ _id: id }, { $set: { facebookId } });
   },
 
+  /**
+   * Link a verified OAuth identity (googleId/facebookId) to an existing
+   * account found by email. When clearPassword is set (pre-account
+   * takeover guard: unverified local account), the password credential
+   * is removed in the same atomic update so whoever registered the
+   * unverified account cannot keep logging in with that password.
+   */
+  linkOAuthAccount(id, { providerField, providerId, emailVerified, authProvider, clearPassword }) {
+    const update = {
+      $set: {
+        [providerField]: providerId,
+        ...(emailVerified !== undefined ? { emailVerified } : {}),
+        ...(authProvider ? { authProvider } : {}),
+        hasRealEmail: true,
+      },
+    };
+    if (clearPassword) update.$unset = { passwordHash: '' };
+    return User.updateOne({ _id: id }, update);
+  },
+
   async isUsernameTaken(username) {
     const existing = await User.exists({ username: username.toLowerCase() });
     return Boolean(existing);

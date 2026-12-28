@@ -1,7 +1,11 @@
 import { Router } from 'express';
 import { authController } from '../controllers/auth.controller.js';
 import { requireAuth } from '../middlewares/auth.middleware.js';
-import { authRateLimiter } from '../middlewares/rateLimit.middleware.js';
+import {
+  authRateLimiter,
+  loginRateLimiter,
+  refreshRateLimiter,
+} from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import {
   facebookAuthSchema,
@@ -17,9 +21,11 @@ router.post('/google', authRateLimiter, validate(googleAuthSchema), authControll
 router.post('/facebook', authRateLimiter, validate(facebookAuthSchema), authController.facebookLogin);
 router.post('/facebook/code', authRateLimiter, validate(facebookCodeAuthSchema), authController.facebookCodeLogin);
 router.post('/register', authRateLimiter, validate(registerSchema), authController.register);
-router.post('/login', authRateLimiter, validate(loginSchema), authController.login);
-router.post('/refresh', authRateLimiter, authController.refresh);
+router.post('/login', loginRateLimiter, validate(loginSchema), authController.login);
+router.post('/refresh', refreshRateLimiter, authController.refresh);
 router.post('/logout', authController.logout);
 router.get('/me', requireAuth, authController.me);
+router.get('/sessions', requireAuth, authController.sessions);
+router.post('/logout-all', requireAuth, authController.logoutAll);
 
 export default router;

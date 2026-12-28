@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link, useNavigate } from 'react-router-dom';
-import { HardDrive, Languages, LogOut, Moon, Sun, Trash2, User } from 'lucide-react';
+import { HardDrive, Languages, LogOut, MonitorSmartphone, Moon, Sun, Trash2, User } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card } from '@/components/common/Card';
 import { Button } from '@/components/common/Button';
@@ -9,6 +10,7 @@ import { useUiStore } from '@/store/useUiStore';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
+import { authApi } from '@/services/api';
 
 export function AccountSettingsPage() {
   const { isBangla } = useTranslation();
@@ -17,7 +19,30 @@ export function AccountSettingsPage() {
   const toggleLang = useUiStore((s) => s.toggleLang);
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
+  const logoutAll = useAuthStore((s) => s.logoutAll);
   const navigate = useNavigate();
+  const [sessions, setSessions] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    authApi
+      .sessions()
+      .then((list) => { if (!cancelled) setSessions(list); })
+      .catch(() => { if (!cancelled) setSessions([]); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleLogoutAll = async () => {
+    const confirmed = window.confirm(
+      isBangla
+        ? 'সব ডিভাইস থেকে লগআউট করবেন? এই ডিভাইস থেকেও লগআউট হয়ে যাবেন।'
+        : 'Log out from all devices? You will be signed out here too.'
+    );
+    if (!confirmed) return;
+    await logoutAll().catch(() => {});
+    toast.success(isBangla ? 'সব ডিভাইস থেকে লগআউট করা হয়েছে।' : 'Signed out from all devices.');
+    navigate(ROUTES.HOME, { replace: true });
+  };
 
   const handleLogout = async () => {
     await logout().catch(() => {});
@@ -151,9 +176,51 @@ export function AccountSettingsPage() {
                   : 'Not signed in.'}
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={handleLogout}>
-            {isBangla ? 'লগআউট করুন' : 'Sign Out'}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={handleLogout}>
+              {isBangla ? 'লগআউট করুন' : 'Sign Out'}
+            </Button>
+            <Button variant="danger" size="sm" onClick={handleLogoutAll}>
+              {isBangla ? 'সব ডিভাইস থেকে লগআউট' : 'Log Out From All Devices'}
+            </Button>
+          </div>
+        </Card>
+
+        <Card className="p-6 space-y-3">
+          <h2 className="text-sm font-bold text-ink flex items-center gap-2">
+            <MonitorSmartphone className="h-4 w-4 text-secondary" />
+            {isBangla ? 'সক্রিয় সেশন' : 'Active Sessions'}
+          </h2>
+          {sessions === null ? (
+            <p className="text-xs text-ink-muted">{isBangla ? 'লোড হচ্ছে…' : 'Loading…'}</p>
+          ) : sessions.length === 0 ? (
+            <p className="text-xs text-ink-muted">
+              {isBangla ? 'কোনো সক্রিয় সেশন পাওয়া যায়নি।' : 'No active sessions found.'}
+            </p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {sessions.map((session) => (
+                <li key={session.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-ink truncate">
+                      {session.userAgent || (isBangla ? 'অজানা ডিভাইস' : 'Unknown device')}
+                    </p>
+                    <p className="text-[11px] text-ink-muted">
+                      {session.createdAt
+                        ? new Date(session.createdAt).toLocaleString(isBangla ? 'bn-BD' : 'en-GB')
+                        : ''}
+                      {session.ipAddress ? ` · ${session.ipAddress}` : ''}
+                    </p>
+                  </div>
+                  {session.isCurrent && (
+                    <span className="shrink-0 rounded-full bg-primary/10 text-primary dark:text-accent px-2 py-0.5 text-[11px] font-semibold">
+                      {isBangla ? 'এই ডিভাইস' : 'This device'}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </Card>
 
         <Card className="p-6 border-danger/30 bg-danger/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

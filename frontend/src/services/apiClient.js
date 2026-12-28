@@ -9,13 +9,22 @@ import { env } from '@/config/env';
 /**
  * Token fallback for cross-site deployments (pages.dev -> onrender.com):
  * mobile Chrome may block/drop the third-party auth cookies, so the login
- * response also returns tokens which we keep in memory + localStorage and
- * send as a Bearer header. Cookies remain the primary path where allowed.
+ * response also returns tokens sent as a Bearer header. Cookies remain
+ * the primary path where allowed.
+ *
+ * XSS hardening: the short-lived access token is MEMORY-ONLY (never
+ * localStorage); on reload the first 401 transparently refreshes it from
+ * the refresh token. The refresh token stays in localStorage because the
+ * cross-site cookie cannot be relied on on mobile — that is the accepted
+ * tradeoff until frontend/API share a custom domain (first-party
+ * httpOnly cookies), at which point both can leave localStorage.
  */
 const ACCESS_KEY = 'pcbs_access_token';
 const REFRESH_KEY = 'pcbs_refresh_token';
+const SESSION_HINT_KEY = 'pcbs_has_session';
 let memoryAccessToken = '';
 let memoryRefreshToken = '';
+try { window.localStorage.removeItem(ACCESS_KEY); } catch { /* private mode */ }
 
 function readStored(key) {
   try { return window.localStorage.getItem(key) || ''; } catch { return ''; }
@@ -28,11 +37,21 @@ function writeStored(key, value) {
 }
 
 export function setAuthTokens({ accessToken, refreshToken } = {}) {
-  if (accessToken) { memoryAccessToken = accessToken; writeStored(ACCESS_KEY, accessToken); }
+  if (accessToken) {
+    memoryAccessToken = accessToken;
+    writeStored(ACCESS_KEY, ''); // purge any legacy persisted access token
+  }
   if (refreshToken) { memoryRefreshToken = refreshToken; writeStored(REFRESH_KEY, refreshToken); }
+  if (accessToken || refreshToken) writeStored(SESSION_HINT_KEY, '1');
+}
+
+/** True when a refresh attempt is worthwhile (stored refresh token, or a
+ *  cookie session from a previous login on this browser). Guests skip
+ *  the doomed /auth/refresh call entirely. */
+export function hasStoredSession() {
+  return Boolean(getRefreshToken() || readStored(SESSION_HINT_KEY));
 }
 export function getAccessToken() {
-  if (!memoryAccessToken) memoryAccessToken = readStored(ACCESS_KEY);
   return memoryAccessToken;
 }
 export function getRefreshToken() {
@@ -44,6 +63,7 @@ export function clearAuthTokens() {
   memoryRefreshToken = '';
   writeStored(ACCESS_KEY, '');
   writeStored(REFRESH_KEY, '');
+  writeStored(SESSION_HINT_KEY, '');
 }
 
 export const apiClient = axios.create({
@@ -55,7 +75,31 @@ export const apiClient = axios.create({
   },
 });
 
+function currentLang() {
+  try {
+    const raw = window.localStorage.getItem('pathshala-cbs-ui');
+    const lang = raw ? JSON.parse(raw)?.state?.lang : null;
+    return lang === 'bn' ? 'bn' : 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+const FALLBACK_MESSAGES = {
+  en: {
+    timeout: 'The request timed out. Please try again.',
+    network: 'Could not connect to the server.',
+    unknown: 'An unknown error occurred.',
+  },
+  bn: {
+    timeout: 'অনুরোধের সময়সীমা শেষ হয়ে গেছে। আবার চেষ্টা করুন।',
+    network: 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।',
+    unknown: 'অজানা একটি ত্রুটি ঘটেছে।',
+  },
+};
+
 export function normalizeApiError(error) {
+  const fallback = FALLBACK_MESSAGES[currentLang()];
   if (error && typeof error === 'object' && 'status' in error && 'message' in error && !axios.isAxiosError(error)) {
     return error;
   }
@@ -66,16 +110,14 @@ export function normalizeApiError(error) {
       message:
         data?.error ||
         data?.message ||
-        (error.code === 'ECONNABORTED'
-          ? 'অনুরোধের সময়সীমা শেষ হয়ে গেছে। আবার চেষ্টা করুন।'
-          : 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।'),
+        (error.code === 'ECONNABORTED' ? fallback.timeout : fallback.network),
       code: data?.code || error.code || 'NETWORK_ERROR',
       details: data?.details || null,
     };
   }
   return {
     status: 0,
-    message: error?.message || 'অজানা একটি ত্রুটি ঘটেছে।',
+    message: error?.message || fallback.unknown,
     code: 'UNKNOWN_ERROR',
     details: null,
   };
@@ -84,7 +126,9 @@ export function normalizeApiError(error) {
 // Let the browser set the multipart boundary for FormData uploads.
 apiClient.interceptors.request.use((config) => {
   const token = getAccessToken();
-  if (token && !config.headers.Authorization) {
+  if (token) {
+    // Always overwrite: a retried request may still carry the expired
+    // token from before the refresh.
     config.headers.Authorization = `Bearer ${token}`;
   }
   if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
@@ -107,14 +151,19 @@ apiClient.interceptors.response.use(
     const isAuthRoute =
       originalRequest?.url?.includes('/auth/refresh') ||
       originalRequest?.url?.includes('/auth/google') ||
+      originalRequest?.url?.includes('/auth/facebook') ||
       originalRequest?.url?.includes('/auth/login') ||
       originalRequest?.url?.includes('/auth/register') ||
       originalRequest?.url?.includes('/auth/logout');
 
-    if (isUnauthorized && !isAuthRoute && originalRequest && !originalRequest._retry && refreshHandler) {
+    if (isUnauthorized && !isAuthRoute && originalRequest && !originalRequest._retry && refreshHandler && hasStoredSession()) {
       originalRequest._retry = true;
       try {
         await refreshHandler();
+        const freshToken = getAccessToken();
+        originalRequest.headers = originalRequest.headers || {};
+        if (freshToken) originalRequest.headers.Authorization = `Bearer ${freshToken}`;
+        else delete originalRequest.headers.Authorization;
         return apiClient(originalRequest);
       } catch (refreshError) {
         return Promise.reject(normalizeApiError(refreshError));
