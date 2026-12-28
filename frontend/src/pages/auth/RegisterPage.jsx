@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Eye, EyeOff, ShieldCheck } from 'lucide-react';
@@ -11,13 +11,15 @@ import { GoogleSignInButton } from '@/components/auth/GoogleSignInButton';
 import { Input } from '@/components/forms/Input';
 import { Button } from '@/components/common/Button';
 import { useTranslation } from '@/hooks/useTranslation';
-import { registerSchema } from '@/schemas/auth';
+import { getRegisterSchema } from '@/schemas/auth';
 import { ROUTES } from '@/constants/routes';
 import { useAuthStore } from '@/store/useAuthStore';
 
 export function RegisterPage() {
   const { isBangla } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [apiError, setApiError] = useState('');
   const registerAccount = useAuthStore((s) => s.register);
   const googleLogin = useAuthStore((s) => s.googleLogin);
   const [showPassword, setShowPassword] = useState(false);
@@ -28,7 +30,7 @@ export function RegisterPage() {
     handleSubmit,
     formState: { errors },
   } = useForm({
-    resolver: zodResolver(registerSchema),
+    resolver: zodResolver(useMemo(() => getRegisterSchema(isBangla), [isBangla])),
     defaultValues: {
       fullName: '',
       email: '',
@@ -48,7 +50,8 @@ export function RegisterPage() {
         { replace: true }
       );
     } catch (error) {
-      toast.error(error?.message || (isBangla ? 'Google লগইন ব্যর্থ হয়েছে।' : 'Google sign-in failed.'));
+      const msg = error?.message || (isBangla ? 'Google লগইন ব্যর্থ হয়েছে।' : 'Google sign-in failed.');
+      setApiError(msg); toast.error(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -56,6 +59,7 @@ export function RegisterPage() {
 
 
   const onSubmit = async (values) => {
+    setApiError('');
     setIsSubmitting(true);
     try {
       await registerAccount({
@@ -67,13 +71,10 @@ export function RegisterPage() {
       toast.success(isBangla ? 'অ্যাকাউন্ট তৈরি হয়েছে! স্বাগতম।' : 'Account created! Welcome.');
       navigate(ROUTES.ONBOARDING, { replace: true });
     } catch (error) {
-      toast.error(
-        error?.status === 409
-          ? isBangla
-            ? 'এই ইমেইল দিয়ে আগে থেকেই অ্যাকাউন্ট আছে। লগইন করুন।'
-            : 'An account with this email already exists. Sign in instead.'
-          : error?.message || (isBangla ? 'নিবন্ধন ব্যর্থ হয়েছে।' : 'Registration failed.')
-      );
+      const msg = error?.status === 409
+        ? (isBangla ? 'এই ইমেইল দিয়ে আগে থেকেই অ্যাকাউন্ট আছে। লগইন করুন।' : 'An account with this email already exists. Sign in instead.')
+        : error?.message || (isBangla ? 'নিবন্ধন ব্যর্থ হয়েছে।' : 'Registration failed.');
+      setApiError(msg); toast.error(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -109,6 +110,7 @@ export function RegisterPage() {
           />
           <FacebookSignInButton
             label={isBangla ? 'Facebook দিয়ে নিবন্ধন করুন' : 'Continue with Facebook'}
+            returnTo={location.state?.from || ''}
             onError={(e) => toast.error(e?.message || (isBangla ? 'Facebook লগইন ব্যর্থ হয়েছে।' : 'Facebook sign-in failed.'))}
             isLoading={isSubmitting}
           />
@@ -117,8 +119,8 @@ export function RegisterPage() {
             <ShieldCheck className="h-4 w-4 text-success shrink-0" aria-hidden="true" />
             <span>
               {isBangla
-                ? 'সর্বোচ্চ নিরাপত্তার জন্য Google দিয়ে নিবন্ধনের পরামর্শ দেওয়া হয়।'
-                : 'Google sign-in is recommended for fastest and safest onboarding.'}
+                ? 'সর্বোচ্চ নিরাপত্তার জন্য Google বা Facebook দিয়ে নিবন্ধনের পরামর্শ দেওয়া হয়।'
+                : 'Google or Facebook sign-in is recommended for fastest and safest onboarding.'}
             </span>
           </div>
 
@@ -130,9 +132,13 @@ export function RegisterPage() {
             <div className="flex-1 border-t border-line" />
           </div>
 
+          {apiError && (
+            <div role="alert" className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm font-medium text-danger">{apiError}</div>
+          )}
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
             <Input
               id="reg-name"
+              autoComplete="name"
               label={isBangla ? 'পূর্ণ নাম' : 'Full name'}
               placeholder={isBangla ? 'যেমন: রফিকুল ইসলাম' : 'e.g., Rafiqul Islam'}
               error={errors.fullName?.message}
@@ -161,21 +167,26 @@ export function RegisterPage() {
                     autoComplete="new-password"
                     placeholder="••••••••"
                     aria-invalid={Boolean(errors.password)}
-                    className="w-full h-11 pl-3.5 pr-10 rounded-xl border border-line bg-surface text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/25 focus:border-secondary"
+                    aria-describedby={errors.password ? 'reg-password-error' : 'reg-password-hint'}
+                    className={`w-full h-11 pl-3.5 pr-10 rounded-xl border bg-surface text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 ${errors.password ? 'border-danger focus:ring-danger/25 focus:border-danger' : 'border-line focus:ring-secondary/25 focus:border-secondary'}`}
                     {...register('password')}
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-label={showPassword ? (isBangla ? 'পাসওয়ার্ড লুকান' : 'Hide password') : (isBangla ? 'পাসওয়ার্ড দেখান' : 'Show password')}
                     className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 inline-flex items-center justify-center rounded-lg text-ink-muted hover:text-ink cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
-                {errors.password && (
-                  <p role="alert" className="text-xs font-medium text-danger">
+                {errors.password ? (
+                  <p id="reg-password-error" role="alert" className="text-xs font-medium text-danger">
                     {errors.password.message}
+                  </p>
+                ) : (
+                  <p id="reg-password-hint" className="text-xs text-ink-muted">
+                    {isBangla ? 'কমপক্ষে ৮ অক্ষর, ১টি ইংরেজি অক্ষর ও ১টি সংখ্যা।' : 'At least 8 characters, 1 letter and 1 number.'}
                   </p>
                 )}
               </div>

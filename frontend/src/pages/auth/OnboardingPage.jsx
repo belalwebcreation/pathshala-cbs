@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
@@ -20,7 +20,7 @@ import { Button } from '@/components/common/Button';
 import { Input, Textarea } from '@/components/forms/Input';
 import { Avatar } from '@/components/common/Avatar';
 import { useTranslation } from '@/hooks/useTranslation';
-import { fullOnboardingSchema } from '@/schemas/auth';
+import { getFullOnboardingSchema } from '@/schemas/auth';
 import { BOOK_GENRES, READING_INTERESTS } from '@/constants/onboarding';
 import { ROUTES } from '@/constants/routes';
 import { usersApi } from '@/services/api';
@@ -52,7 +52,7 @@ export function OnboardingPage() {
     trigger,
     formState: { errors },
   } = useForm({
-    resolver: zodResolver(fullOnboardingSchema),
+    resolver: zodResolver(useMemo(() => getFullOnboardingSchema(isBangla), [isBangla])),
     mode: 'onTouched',
     defaultValues: {
       fullName: authUser?.fullName || '',

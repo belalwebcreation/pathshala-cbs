@@ -46,7 +46,7 @@ export function InAppBrowserBanner() {
   return (
     <div
       role="banner"
-      className="sticky top-0 z-[60] bg-[#1877F2] text-white px-4 py-2.5 flex items-center gap-3 text-sm"
+      className="relative z-[60] bg-[#1877F2] text-white px-4 py-2.5 flex items-center gap-3 text-sm"
     >
       <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
       <p className="flex-1 leading-snug">

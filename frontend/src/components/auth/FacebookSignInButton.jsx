@@ -19,7 +19,7 @@ export function FacebookSignInButton({ label, returnTo = '', onError, isLoading 
 
   if (!appId) {
     return (
-      <div className={cn('space-y-2', className)}>
+      <div className={cn('space-y-2 w-full max-w-[400px] mx-auto', className)}>
         <button
           type="button"
           disabled
@@ -31,8 +31,8 @@ export function FacebookSignInButton({ label, returnTo = '', onError, isLoading 
         </button>
         <p className="text-xs text-ink-muted text-center">
           {isBangla
-            ? 'Facebook লগইন এখনো কনফিগার করা হয়নি (VITE_FACEBOOK_APP_ID সেট করা নেই)। Google বা ইমেইল দিয়ে লগইন করুন।'
-            : 'Facebook sign-in is not configured yet (VITE_FACEBOOK_APP_ID is not set). Use Google or email sign-in.'}
+            ? 'Facebook লগইন এখনো চালু হয়নি। Google বা ইমেইল দিয়ে লগইন করুন।'
+            : 'Facebook sign-in is not available yet. Use Google or email sign-in.'}
         </p>
       </div>
     );
@@ -55,7 +55,7 @@ export function FacebookSignInButton({ label, returnTo = '', onError, isLoading 
       onClick={handleClick}
       disabled={disabled || loading}
       className={cn(
-        'w-full h-11 px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold inline-flex items-center justify-center gap-3 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed',
+        'w-full max-w-[400px] mx-auto h-11 px-4 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-sm font-semibold inline-flex items-center justify-center gap-3 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed',
         className
       )}
     >

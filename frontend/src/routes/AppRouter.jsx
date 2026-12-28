@@ -37,6 +37,14 @@ function RequireAdmin() {
   return <Outlet />;
 }
 
+function GuestOnly() {
+  const user = useAuthStore((s) => s.user);
+  const isCheckingAuth = useAuthStore((s) => s.isCheckingAuth);
+  if (isCheckingAuth) return <PageLoader />;
+  if (user) return <Navigate to={user.onboardingCompleted ? ROUTES.FEED : ROUTES.ONBOARDING} replace />;
+  return <Outlet />;
+}
+
 const AboutPage = lazy(() =>
   import('@/pages/public/AboutPage').then((m) => ({ default: m.AboutPage }))
 );
@@ -170,8 +178,10 @@ export function AppRouter() {
           <Route path={ROUTES.GUIDELINES} element={<GuidelinesPage />} />
           <Route path={ROUTES.PRIVACY} element={<PrivacyPolicyPage />} />
           <Route path={ROUTES.TERMS} element={<TermsPage />} />
-          <Route path={ROUTES.LOGIN} element={<LoginPage />} />
-          <Route path={ROUTES.REGISTER} element={<RegisterPage />} />
+          <Route element={<GuestOnly />}>
+            <Route path={ROUTES.LOGIN} element={<LoginPage />} />
+            <Route path={ROUTES.REGISTER} element={<RegisterPage />} />
+          </Route>
           <Route path={ROUTES.FACEBOOK_CALLBACK} element={<FacebookCallbackPage />} />
           <Route element={<RequireAuth />}>
             <Route path={ROUTES.ONBOARDING} element={<OnboardingPage />} />

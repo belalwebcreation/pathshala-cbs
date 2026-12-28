@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { env } from '@/config/env';
 import { useTranslation } from '@/hooks/useTranslation';
+import { useUiStore } from '@/store/useUiStore';
 
 let gisScriptPromise = null;
 
@@ -41,8 +42,10 @@ export function GoogleSignInButton({
   className,
 }) {
   const { isBangla } = useTranslation();
+  const theme = useUiStore((st) => st.theme);
   const containerRef = useRef(null);
   const callbackRef = useRef(onCredential);
+  const cleanupRef = useRef(null);
   callbackRef.current = onCredential;
   const [gisReady, setGisReady] = useState(false);
   const [gisError, setGisError] = useState(false);
@@ -60,27 +63,40 @@ export function GoogleSignInButton({
             if (response?.credential) callbackRef.current?.(response.credential);
           },
         });
-        containerRef.current.innerHTML = '';
-        window.google.accounts.id.renderButton(containerRef.current, {
-          theme: 'outline',
-          size: 'large',
-          width: containerRef.current.offsetWidth || 320,
-          text: 'continue_with',
-          locale: isBangla ? 'bn' : 'en',
-        });
+        const render = () => {
+          if (!containerRef.current) return;
+          containerRef.current.innerHTML = '';
+          window.google.accounts.id.renderButton(containerRef.current, {
+            theme: theme === 'dark' ? 'filled_black' : 'outline',
+            size: 'large',
+            shape: 'rectangular',
+            width: Math.min(containerRef.current.offsetWidth || 320, 400),
+            text: 'continue_with',
+            locale: isBangla ? 'bn' : 'en',
+          });
+        };
+        render();
         setGisReady(true);
+        let lastWidth = containerRef.current.offsetWidth;
+        const ro = new ResizeObserver(() => {
+          const w = containerRef.current?.offsetWidth || 0;
+          if (Math.abs(w - lastWidth) > 8) { lastWidth = w; render(); }
+        });
+        ro.observe(containerRef.current);
+        cleanupRef.current = () => ro.disconnect();
       })
       .catch(() => {
         if (!cancelled) setGisError(true);
       });
     return () => {
       cancelled = true;
+      cleanupRef.current?.();
     };
-  }, [clientId, isBangla]);
+  }, [clientId, isBangla, theme]);
 
   if (!clientId) {
     return (
-      <div className={cn('space-y-2', className)}>
+      <div className={cn('space-y-2 w-full max-w-[400px] mx-auto', className)}>
         <button
           type="button"
           disabled
@@ -92,15 +108,15 @@ export function GoogleSignInButton({
         </button>
         <p className="text-xs text-ink-muted text-center">
           {isBangla
-            ? 'Google সাইন-ইন এখনো কনফিগার করা হয়নি (VITE_GOOGLE_CLIENT_ID সেট করা নেই)। ইমেইল দিয়ে লগইন করুন।'
-            : 'Google sign-in is not configured yet (VITE_GOOGLE_CLIENT_ID is not set). Use email sign-in.'}
+            ? 'Google সাইন-ইন এখনো চালু হয়নি। Facebook বা ইমেইল দিয়ে লগইন করুন।'
+            : 'Google sign-in is not available yet. Use Facebook or email sign-in.'}
         </p>
       </div>
     );
   }
 
   return (
-    <div className={cn('space-y-2', className)}>
+    <div className={cn('space-y-2 w-full max-w-[400px] mx-auto', className)}>
       <div
         ref={containerRef}
         className={cn(
@@ -118,7 +134,7 @@ export function GoogleSignInButton({
       {gisError && (
         <button
           type="button"
-          onClick={onClick}
+          onClick={() => { if (onClick) onClick(); else window.location.reload(); }}
           className="w-full text-xs font-semibold text-secondary hover:underline cursor-pointer"
         >
           {isBangla

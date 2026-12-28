@@ -20,8 +20,8 @@ export function AuthShell({ title, subtitle, children, footer }) {
     },
     {
       icon: ShieldCheck,
-      textBn: 'Google OAuth নিরাপত্তা ও সম্পূর্ণ বিনামূল্যে সদস্যপদ',
-      textEn: 'Google OAuth security & completely free membership',
+      textBn: 'Google ও Facebook লগইন নিরাপত্তা ও সম্পূর্ণ বিনামূল্যে সদস্যপদ',
+      textEn: 'Google & Facebook sign-in security & completely free membership',
     },
   ];
 
@@ -40,8 +40,8 @@ export function AuthShell({ title, subtitle, children, footer }) {
           </h2>
           <p className="text-sm text-ink-muted leading-relaxed">
             {isBangla
-              ? 'আমরা কখনোই আপনার Google পাসওয়ার্ড সংগ্রহ বা সংরক্ষণ করি না। আপনার অ্যাকাউন্ট সবসময় নিরাপদ ও নিয়ন্ত্রণে থাকবে।'
-              : 'We never collect or store your Google password. Your account identity stays protected and under your control.'}
+              ? 'আমরা কখনোই আপনার Google বা Facebook পাসওয়ার্ড সংগ্রহ বা সংরক্ষণ করি না। আপনার অ্যাকাউন্ট সবসময় নিরাপদ ও নিয়ন্ত্রণে থাকবে।'
+              : 'We never collect or store your Google or Facebook password. Your account identity stays protected and under your control.'}
           </p>
           <ul className="space-y-3.5 pt-2">
             {highlights.map((item) => {

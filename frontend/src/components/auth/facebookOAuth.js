@@ -32,7 +32,7 @@ export function buildFacebookOAuthUrl({ appId, redirectUri, state }) {
     client_id: appId,
     redirect_uri: redirectUri,
     state,
-    scope: 'public_profile,email',
+    scope: 'public_profile',
     response_type: 'code',
   });
   return `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`;
