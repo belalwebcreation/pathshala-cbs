@@ -70,8 +70,14 @@ const postSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-postSchema.index({ status: 1, deletedAt: 1, isPinned: -1, createdAt: -1 });
-postSchema.index({ category: 1, status: 1, deletedAt: 1, createdAt: -1 });
+postSchema.index({ status: 1, deletedAt: 1, isPinned: -1, createdAt: -1, _id: -1 });
+// Feed visibility branches + keyset pagination (isPinned, createdAt, _id)
+postSchema.index({ status: 1, deletedAt: 1, visibility: 1, isPinned: -1, createdAt: -1, _id: -1 });
+// Author feeds (mine / drafts / authorId filter / following)
+postSchema.index({ authorId: 1, status: 1, deletedAt: 1, createdAt: -1, _id: -1 });
+// Popular feed keyset pagination (totalReactions, createdAt, _id)
+postSchema.index({ status: 1, deletedAt: 1, totalReactions: -1, createdAt: -1, _id: -1 });
+postSchema.index({ category: 1, status: 1, deletedAt: 1, isPinned: -1, createdAt: -1, _id: -1 });
 postSchema.index({ content: 'text', 'bookMeta.title': 'text', 'bookMeta.bookAuthor': 'text' });
 
 export const Post = mongoose.model('Post', postSchema);

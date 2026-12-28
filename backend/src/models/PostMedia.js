@@ -5,6 +5,7 @@ const postMediaSchema = new mongoose.Schema(
     postId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Post',
+      default: null, // null = uploaded but not yet attached to a post
       index: true,
     },
     ownerId: {
@@ -29,5 +30,10 @@ const postMediaSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Orphan sweep (postId: null, older than 24h) + ownership lookups
+postMediaSchema.index({ postId: 1, createdAt: 1 });
+postMediaSchema.index({ ownerId: 1, postId: 1 });
+postMediaSchema.index({ providerFileId: 1 });
 
 export const PostMedia = mongoose.model('PostMedia', postMediaSchema);

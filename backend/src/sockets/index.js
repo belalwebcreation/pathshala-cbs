@@ -8,6 +8,7 @@ import { Message } from '../models/Message.js';
 import { MessageReceipt } from '../models/MessageReceipt.js';
 import { User } from '../models/User.js';
 import { userRepository } from '../repositories/user.repository.js';
+import { loadViewablePost } from '../services/feedAccess.service.js';
 import { verifyAccessToken } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
 
@@ -250,6 +251,31 @@ export function initSocketServer(httpServer) {
       });
     };
 
+    // Live post room: join only if the viewer may see the post (same
+    // visibility/block/banned rules as GET /posts/:id). Receives
+    // post:comment, post:comment_deleted, post:reaction, post:share.
+    socket.on('post:join', async (postId, ack) => {
+      try {
+        if (!postId || !mongoose.isValidObjectId(postId)) {
+          ack?.({ ok: false, error: 'Invalid post' });
+          return;
+        }
+        await loadViewablePost(postId, { id: userId, role: socket.userRole }, {
+          select: 'authorId status visibility',
+        });
+        socket.join(`post:${postId}`);
+        ack?.({ ok: true });
+      } catch {
+        ack?.({ ok: false, error: 'Not authorized for this post' });
+      }
+    });
+
+    socket.on('post:leave', (postId) => {
+      if (postId && mongoose.isValidObjectId(postId)) {
+        socket.leave(`post:${postId}`);
+      }
+    });
+
     socket.on('conversation:leave', (conversationId) => {
       if (conversationId && mongoose.isValidObjectId(conversationId)) {
         if (socket.typingState.delete(String(conversationId))) {
@@ -331,6 +357,16 @@ export function initSocketServer(httpServer) {
 export function emitToConversation(conversationId, event, payload) {
   if (!io) return;
   io.to(`conv:${conversationId}`).emit(event, payload);
+}
+
+export function emitToPost(postId, event, payload) {
+  if (!io) return;
+  io.to(`post:${postId}`).emit(event, payload);
+}
+
+export function emitToFeed(event, payload) {
+  if (!io) return;
+  io.emit(event, payload);
 }
 
 export function emitToUser(userId, event, payload) {

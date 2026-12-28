@@ -84,7 +84,6 @@ export function ProfilePage() {
     loadProfile(targetUsername)
       .catch(setError)
       .finally(() => setIsLoading(false));
-    loadFeed().catch(() => {});
     loadReviews().catch(() => {});
     if (!username || username === currentUsername) {
       loadReadingLists().catch(() => {});
@@ -93,6 +92,11 @@ export function ProfilePage() {
   const isOwn = targetUsername === currentUsername;
   const isFollowing = followingUsernames.includes(targetUsername);
   const isBlocked = blockedUsernames.includes(targetUsername);
+
+  const memberId = member?.id;
+  useEffect(() => {
+    if (memberId) loadFeed({ authorId: memberId }).catch(() => {});
+  }, [memberId, loadFeed]);
 
   const memberPosts = useMemo(
     () => posts.filter((p) => p.author.username === targetUsername),

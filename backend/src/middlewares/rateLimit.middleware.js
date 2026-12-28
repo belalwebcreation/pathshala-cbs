@@ -106,3 +106,21 @@ export const loginRateLimiter = rateLimit({
     code: 'AUTH_RATE_LIMITED',
   },
 });
+
+// Feed write limiters. Keyed by signed-in user when available (these run
+// after requireAuth) so shared NAT/mobile IPs do not throttle each other;
+// falls back to the IPv6-normalized IP.
+function userOrIpKey(req) {
+  return req.user?.id ? `user:${req.user.id}` : `ip:${normalizeIpForRateLimit(req.ip)}`;
+}
+
+export const postCreateRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Posting too fast, please slow down.', code: 'RATE_LIMITED' },
+});
+export const commentRateLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Commenting too fast, please slow down.', code: 'RATE_LIMITED' },
+});

@@ -27,5 +27,6 @@ const reactionSchema = new mongoose.Schema(
 
 // Enforces one active reaction per user per post at the database level
 reactionSchema.index({ postId: 1, userId: 1 }, { unique: true });
+reactionSchema.index({ postId: 1, createdAt: -1, _id: -1 });
 
 export const Reaction = mongoose.model('Reaction', reactionSchema);

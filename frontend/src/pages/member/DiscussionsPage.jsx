@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link, useSearchParams } from 'react-router-dom';
 import { MessagesSquare, PenSquare } from 'lucide-react';
@@ -6,7 +6,8 @@ import { Card } from '@/components/common/Card';
 import { Button } from '@/components/common/Button';
 import { Badge } from '@/components/common/Badge';
 import { EmptyState } from '@/components/common/EmptyState';
-import { ErrorState, LoadingState } from '@/components/common/QueryState';
+import { ErrorState } from '@/components/common/QueryState';
+import { PostCardSkeleton } from '@/components/common/Skeleton';
 import { useCategoriesQuery } from '@/hooks/useApiQueries';
 import { PostCard } from '@/components/posts/PostCard';
 import { useFeedStore } from '@/store/useFeedStore';
@@ -22,14 +23,32 @@ export function DiscussionsPage() {
   const isLoading = useFeedStore((s) => s.isLoading);
   const error = useFeedStore((s) => s.error);
   const loadFeed = useFeedStore((s) => s.loadFeed);
+  const loadMoreFeed = useFeedStore((s) => s.loadMoreFeed);
+  const feedHasMore = useFeedStore((s) => s.feedHasMore);
+  const isLoadingMore = useFeedStore((s) => s.isLoadingMore);
+  const sentinelRef = useRef(null);
   const { data: apiCategories } = useCategoriesQuery();
   const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
 
   const selectedSlug = searchParams.get('category') || 'all';
 
   useEffect(() => {
-    loadFeed(selectedSlug === 'all' ? {} : { category: selectedSlug }).catch(() => {});
+    loadFeed(selectedSlug === 'all' ? { feed: 'all' } : { category: selectedSlug }).catch(() => {});
   }, [selectedSlug, loadFeed]);
+
+  // Same cursor infinite scroll as the feed.
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMoreFeed().catch(() => {});
+      },
+      { rootMargin: '600px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loadMoreFeed, feedHasMore, posts.length, isLoading, isLoadingMore]);
 
   const filteredPosts =
     selectedSlug === 'all'
@@ -88,7 +107,6 @@ export function DiscussionsPage() {
           </button>
 
           {categories.map((cat) => {
-            const count = posts.filter((p) => p.category === cat.slug).length;
             const active = selectedSlug === cat.slug;
             return (
               <button
@@ -103,23 +121,23 @@ export function DiscussionsPage() {
                 )}
               >
                 <span>{isBangla ? cat.nameBn : cat.nameEn}</span>
-                {count > 0 && (
-                  <Badge
-                    tone={active ? 'accent' : 'neutral'}
-                    className="px-1.5 py-0 text-[10px]"
-                  >
-                    {count}
-                  </Badge>
-                )}
               </button>
             );
           })}
         </Card>
 
         {isLoading && posts.length === 0 ? (
-          <LoadingState />
+          <div className="space-y-4" aria-busy="true">
+            <PostCardSkeleton />
+            <PostCardSkeleton />
+          </div>
         ) : error && posts.length === 0 ? (
-          <ErrorState error={error} onRetry={() => loadFeed().catch(() => {})} />
+          <ErrorState
+            error={error}
+            onRetry={() =>
+              loadFeed(selectedSlug === 'all' ? { feed: 'all' } : { category: selectedSlug }).catch(() => {})
+            }
+          />
         ) : filteredPosts.length === 0 ? (
           <EmptyState
             icon={MessagesSquare}
@@ -146,6 +164,8 @@ export function DiscussionsPage() {
             {filteredPosts.map((post) => (
               <PostCard key={post.id} post={post} />
             ))}
+            <div ref={sentinelRef} aria-hidden="true" className="h-1" />
+            {isLoadingMore && <PostCardSkeleton />}
           </div>
         )}
       </div>

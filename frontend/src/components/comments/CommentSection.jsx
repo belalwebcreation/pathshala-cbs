@@ -10,6 +10,7 @@ import {
 import { toast } from 'sonner';
 import { Avatar } from '@/components/common/Avatar';
 import { Button } from '@/components/common/Button';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useFeedStore } from '@/store/useFeedStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { cn, formatRelativeDate } from '@/utils/cn';
@@ -36,6 +37,8 @@ function CommentItem({ postId, item, parentId = null, onReplyClick }) {
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.content);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const isOwner = currentUser?.id === item.author.id;
 
@@ -53,7 +56,7 @@ function CommentItem({ postId, item, parentId = null, onReplyClick }) {
 
   return (
     <div className={cn('flex gap-2.5', parentId && 'pl-8 sm:pl-10')}>
-      <Avatar name={item.author.fullName} size="sm" className="mt-0.5" />
+      <Avatar name={item.author.fullName} src={item.author.avatarUrl} size="sm" className="mt-0.5" />
       <div className="flex-1 min-w-0 space-y-1">
         <div className="rounded-2xl bg-bg px-3.5 py-2.5 border border-line/60">
           <div className="flex items-center justify-between gap-2">
@@ -128,14 +131,7 @@ function CommentItem({ postId, item, parentId = null, onReplyClick }) {
               </button>
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    await deleteComment(postId, item.id, parentId);
-                    toast.success(isBangla ? 'মন্তব্য মুছে ফেলা হয়েছে।' : 'Comment deleted.');
-                  } catch (error) {
-                    toast.error(error?.message || 'Delete failed.');
-                  }
-                }}
+                onClick={() => setConfirmDelete(true)}
                 className="inline-flex items-center gap-1 font-medium hover:text-danger cursor-pointer"
               >
                 <Trash2 className="h-3 w-3" />
@@ -173,6 +169,31 @@ function CommentItem({ postId, item, parentId = null, onReplyClick }) {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={isBangla ? 'মন্তব্যটি মুছে ফেলবেন?' : 'Delete this comment?'}
+        description={
+          isBangla
+            ? 'মুছে ফেললে মন্তব্যটি আর ফিরে পাওয়া যাবে না।'
+            : 'This comment will be permanently deleted.'
+        }
+        confirmLabel={isBangla ? 'মুছে ফেলুন' : 'Delete'}
+        isLoading={isDeleting}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={async () => {
+          setIsDeleting(true);
+          try {
+            await deleteComment(postId, item.id, parentId);
+            setConfirmDelete(false);
+            toast.success(isBangla ? 'মন্তব্য মুছে ফেলা হয়েছে।' : 'Comment deleted.');
+          } catch (error) {
+            toast.error(error?.message || 'Delete failed.');
+          } finally {
+            setIsDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 }
@@ -182,6 +203,8 @@ export function CommentSection({ post }) {
   const currentUser = useFeedStore((s) => s.currentUser);
   const addComment = useFeedStore((s) => s.addComment);
   const addReply = useFeedStore((s) => s.addReply);
+  const loadMoreComments = useFeedStore((s) => s.loadMoreComments);
+  const commentsMeta = useFeedStore((s) => s.commentsMeta[post.id]);
 
   const [commentText, setCommentText] = useState('');
   const [replyTarget, setReplyTarget] = useState(null);
@@ -290,6 +313,24 @@ export function CommentSection({ post }) {
               )}
             </div>
           ))}
+
+          {commentsMeta?.hasMore && (
+            <div className="flex justify-center pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                isLoading={commentsMeta.isLoadingMore}
+                onClick={() =>
+                  loadMoreComments(post.id).catch((error) =>
+                    toast.error(error?.message || (isBangla ? 'আরও মন্তব্য লোড করা যায়নি।' : 'Could not load more comments.'))
+                  )
+                }
+              >
+                {isBangla ? 'আরও মন্তব্য দেখুন' : 'Load more comments'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,19 +1,26 @@
+import mongoose from 'mongoose';
 import { Bookmark } from '../models/Bookmark.js';
-import { Follow } from '../models/Follow.js';
 import { Post } from '../models/Post.js';
 import { PostMedia } from '../models/PostMedia.js';
 import { cloudinaryProvider } from '../integrations/storage/CloudinaryStorageProvider.js';
 import { Reaction } from '../models/Reaction.js';
 import { User } from '../models/User.js';
-import { ROLES } from '../constants/index.js';
 import { ApiError } from '../utils/ApiError.js';
-
-const MODERATOR_ROLES = new Set([
-  ROLES.SUPER_ADMIN,
-  ROLES.ADMIN,
-  ROLES.MODERATOR,
-  ROLES.CONTENT_MODERATOR,
-]);
+import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
+import {
+  MODERATOR_ROLES,
+  assertCanViewPost,
+  assertImageCountAllowed,
+  assertPostingAllowed,
+  getFollowingIds,
+  hiddenAuthorConditions,
+  loadInteractablePost,
+  loadViewablePost,
+  normalizeViewer,
+  visibilityCondition,
+} from './feedAccess.service.js';
+import { createNotification } from './notification.service.js';
+import { emitToPost, emitToFeed } from '../sockets/index.js';
 
 async function withViewerState(posts, viewerId) {
   const list = Array.isArray(posts) ? posts : [posts];
@@ -35,8 +42,57 @@ function withMedia(post) {
   return { ...post, media, mediaIds: (post.mediaIds || []).map((m) => (m && m._id ? m._id : m)) };
 }
 
+function mediaShape(doc) {
+  return {
+    id: doc._id, url: doc.url, publicId: doc.providerFileId,
+    alt: doc.alt || '', width: doc.width, height: doc.height,
+  };
+}
+
+// Sort keys per feed. _id is the tiebreaker so keyset pagination is stable
+// even when many posts share a createdAt millisecond.
+const FEED_SORTS = {
+  popular: ['totalReactions', 'createdAt', '_id'],
+  default: ['isPinned', 'createdAt', '_id'],
+};
+
+function cursorKeyOf(post, feed) {
+  const createdAt = new Date(post.createdAt).toISOString();
+  return feed === 'popular'
+    ? [post.totalReactions || 0, createdAt, String(post._id)]
+    : [Boolean(post.isPinned), createdAt, String(post._id)];
+}
+
+function decodeFeedCursor(cursor, feed) {
+  const [first, createdAt, id] = decodeCursor(cursor, 3);
+  const date = new Date(createdAt);
+  const firstOk = feed === 'popular'
+    ? typeof first === 'number' && Number.isFinite(first)
+    : typeof first === 'boolean';
+  if (!firstOk || Number.isNaN(date.getTime()) || !mongoose.isValidObjectId(id)) {
+    throw ApiError.badRequest('Invalid pagination cursor', null, 'INVALID_CURSOR');
+  }
+  return [first, date, new mongoose.Types.ObjectId(id)];
+}
+
+const AUTH_FEEDS = new Set(['mine', 'following', 'saved', 'drafts']);
+
+/** category param: single value or comma-separated list -> Mongo condition. */
+function categoryCondition(category) {
+  const values = String(category || '').split(',').map((c) => c.trim()).filter(Boolean);
+  if (!values.length) return null;
+  return values.length === 1 ? { category: values[0] } : { category: { $in: values } };
+}
+
 export const postService = {
-  async uploadPostMedia(files) {
+  /**
+   * Upload post photos to Cloudinary and record them as unattached
+   * PostMedia owned by the uploader (postId: null). createPost only
+   * accepts media the author owns; unattached media older than 24h is
+   * removed by the orphan-media job.
+   */
+  async uploadPostMedia(files, ownerId) {
+    if (!ownerId) throw ApiError.unauthorized('Authentication required', 'AUTH_REQUIRED');
     if (!cloudinaryProvider.isConfigured()) {
       throw ApiError.serviceUnavailable(
         'Cloudinary is not configured on the server. Post photos are unavailable; text posts still work.',
@@ -44,6 +100,8 @@ export const postService = {
       );
     }
     if (!files?.length) throw ApiError.badRequest('No images uploaded', null, 'NO_IMAGES');
+    await assertImageCountAllowed(files.length);
+
     const uploaded = [];
     try {
       for (const file of files) {
@@ -53,49 +111,208 @@ export const postService = {
       await Promise.allSettled(uploaded.map((u) => cloudinaryProvider.deleteFile(u)));
       throw error;
     }
-    return uploaded;
+
+    let docs;
+    try {
+      docs = await PostMedia.insertMany(
+        uploaded.map((u) => ({
+          postId: null,
+          ownerId,
+          provider: 'cloudinary',
+          providerFileId: u.publicId,
+          url: u.url,
+          mimeType: u.mimeType || 'image/jpeg',
+          sizeBytes: u.sizeBytes || 1,
+          width: u.width,
+          height: u.height,
+          alt: '',
+          isPublic: true,
+        }))
+      );
+    } catch (error) {
+      await Promise.allSettled(uploaded.map((u) => cloudinaryProvider.deleteFile(u)));
+      throw error;
+    }
+
+    return uploaded.map((u, i) => ({ ...u, id: docs[i]._id, mediaId: docs[i]._id }));
   },
 
-  async listFeed({ viewerId = null, category = '', postType = '', feed = 'all', page = 1, limit = 12 }) {
-    const filter = { deletedAt: null, status: 'published' };
-
-    if (!viewerId) {
-      filter.visibility = 'public';
-    }
-    if (category) filter.category = category;
-    if (postType) filter.postType = postType;
-
-    if (feed === 'mine' && viewerId) {
-      filter.authorId = viewerId;
-    } else if (feed === 'following' && viewerId) {
-      const follows = await Follow.find({ followerId: viewerId }).select('followingId').lean();
-      filter.authorId = { $in: follows.map((f) => f.followingId) };
-    } else if (feed === 'saved' && viewerId) {
-      const saved = await Bookmark.find({ userId: viewerId }).select('postId').lean();
-      filter._id = { $in: saved.map((b) => b.postId) };
+  /**
+   * Feed listing with visibility/block/banned enforcement and keyset
+   * (cursor) pagination. `page` still works when no cursor is sent
+   * (offset mode); the response always carries nextCursor + hasMore so
+   * clients can switch to cursor mode at any point.
+   */
+  async listFeed({
+    viewer = null, viewerId = null, category = '', postType = '',
+    feed = 'all', authorId = '', cursor = null, page = 1, limit = 12,
+  }) {
+    const v = normalizeViewer(viewer || viewerId);
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 12));
+    const safePage = Math.max(1, Number(page) || 1);
+    if (AUTH_FEEDS.has(feed) && !v) {
+      throw ApiError.unauthorized('Authentication required', 'AUTH_REQUIRED');
     }
 
-    const sortSpec =
-      feed === 'popular'
-        ? { totalReactions: -1, createdAt: -1 }
-        : { isPinned: -1, createdAt: -1 };
+    if (feed === 'saved') {
+      return this.listSavedFeed({ v, category, postType, cursor, page: safePage, limit: safeLimit });
+    }
 
-    const skip = (page - 1) * limit;
-    const [items, total] = await Promise.all([
-      Post.find(filter)
-        .populate('authorId', 'fullName username avatarUrl role')
-        .populate('mediaIds', 'url providerFileId alt width height')
-        .sort(sortSpec)
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-      Post.countDocuments(filter),
+    const conditions = [{ deletedAt: null, status: feed === 'drafts' ? 'draft' : 'published' }];
+    const isOwnAuthorFilter = Boolean(authorId && v && String(authorId) === v.id);
+
+    if (feed === 'mine' || feed === 'drafts') {
+      conditions.push({ authorId: v.id });
+    } else {
+      const followingIds = v ? await getFollowingIds(v.id) : [];
+      if (feed === 'following') {
+        // Bounded: getFollowingIds caps the id list (MAX_FOLLOWING_IDS).
+        conditions.push({ authorId: { $in: followingIds } });
+      } else if (authorId) {
+        conditions.push({ authorId });
+      }
+      if (!isOwnAuthorFilter) {
+        conditions.push(visibilityCondition(v, followingIds));
+        conditions.push(...(await hiddenAuthorConditions(v)));
+      }
+    }
+    const categoryCond = categoryCondition(category);
+    if (categoryCond) conditions.push(categoryCond);
+    if (postType) conditions.push({ postType });
+
+    const sortFields = feed === 'popular' ? FEED_SORTS.popular : FEED_SORTS.default;
+    const sortSpec = Object.fromEntries(sortFields.map((f) => [f, -1]));
+    const baseFilter = { $and: conditions };
+
+    let filter = baseFilter;
+    if (cursor) {
+      filter = { $and: [...conditions, keysetCondition(sortFields, decodeFeedCursor(cursor, feed))] };
+    }
+
+    let query = Post.find(filter)
+      .populate('authorId', 'fullName username avatarUrl role')
+      .populate('mediaIds', 'url providerFileId alt width height')
+      .sort(sortSpec);
+    // Fetch one extra row in cursor mode to know hasMore without a count.
+    query = cursor
+      ? query.limit(safeLimit + 1)
+      : query.skip((safePage - 1) * safeLimit).limit(safeLimit);
+
+    const [fetched, total] = await Promise.all([query.lean(), Post.countDocuments(baseFilter)]);
+    const items = cursor ? fetched.slice(0, safeLimit) : fetched;
+    const hasMore = cursor
+      ? fetched.length > safeLimit
+      : (safePage - 1) * safeLimit + items.length < total;
+    const nextCursor = hasMore && items.length
+      ? encodeCursor(cursorKeyOf(items[items.length - 1], feed))
+      : null;
+
+    return {
+      items: await withViewerState(items, v?.id || null),
+      page: safePage, limit: safeLimit, total, hasMore, nextCursor,
+    };
+  },
+
+  /** Saved feed: paginate Bookmark rows (newest saved first), then load
+   *  the posts with the same visibility/block/banned rules as the feed.
+   *  A page may contain fewer than `limit` items when saved posts have
+   *  become invisible/deleted; nextCursor still advances past them. */
+  async listSavedFeed({ v, category, postType, cursor, page, limit }) {
+    let bookmarkQuery;
+    if (cursor) {
+      const [createdAt, id] = decodeCursor(cursor, 2);
+      const date = new Date(createdAt);
+      if (Number.isNaN(date.getTime()) || !mongoose.isValidObjectId(id)) {
+        throw ApiError.badRequest('Invalid pagination cursor', null, 'INVALID_CURSOR');
+      }
+      bookmarkQuery = Bookmark.find({
+        userId: v.id,
+        ...keysetCondition(['createdAt', '_id'], [date, new mongoose.Types.ObjectId(id)]),
+      }).sort({ createdAt: -1, _id: -1 }).limit(limit + 1);
+    } else {
+      bookmarkQuery = Bookmark.find({ userId: v.id })
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit);
+    }
+
+    const [fetched, total] = await Promise.all([
+      bookmarkQuery.select('postId createdAt').lean(),
+      Bookmark.countDocuments({ userId: v.id }),
     ]);
+    const bookmarks = cursor ? fetched.slice(0, limit) : fetched;
+    const hasMore = cursor ? fetched.length > limit : (page - 1) * limit + bookmarks.length < total;
+    const nextCursor = hasMore && bookmarks.length
+      ? encodeCursor([
+          new Date(bookmarks[bookmarks.length - 1].createdAt).toISOString(),
+          String(bookmarks[bookmarks.length - 1]._id),
+        ])
+      : null;
 
-    return { items: await withViewerState(items, viewerId), page, limit, total, hasMore: skip + items.length < total };
+    const followingIds = await getFollowingIds(v.id);
+    const conditions = [
+      { deletedAt: null, status: 'published' },
+      visibilityCondition(v, followingIds),
+      ...(await hiddenAuthorConditions(v)),
+    ];
+    const savedCategoryCond = categoryCondition(category);
+    if (savedCategoryCond) conditions.push(savedCategoryCond);
+    if (postType) conditions.push({ postType });
+
+    const postIds = bookmarks.map((b) => b.postId);
+    const posts = postIds.length
+      ? await Post.find({ _id: { $in: postIds }, $and: conditions })
+          .populate('authorId', 'fullName username avatarUrl role')
+          .populate('mediaIds', 'url providerFileId alt width height')
+          .lean()
+      : [];
+    const byId = new Map(posts.map((p) => [String(p._id), p]));
+    const items = postIds.map((id) => byId.get(String(id))).filter(Boolean);
+
+    return {
+      items: await withViewerState(items, v.id),
+      page, limit, total, hasMore, nextCursor,
+    };
   },
 
-  async createPost(authorId, data) {
+  async createPost(authorId, data, viewer = null) {
+    const v = normalizeViewer(viewer) || { id: String(authorId), role: null };
+    await assertPostingAllowed(v, data.status);
+
+    // Media ownership: every referenced image must be an unattached
+    // PostMedia owned by the author (uploaded via POST /posts/media).
+    // Both the new mediaIds form and the legacy media[] form (matched by
+    // Cloudinary publicId) are validated the same way.
+    const mediaIds = [...new Set((data.mediaIds || []).map(String))];
+    const legacyMedia = data.media || [];
+    const legacyPublicIds = [...new Set(legacyMedia.map((m) => m.publicId))];
+    await assertImageCountAllowed(mediaIds.length + legacyPublicIds.length);
+
+    const ownDraftIds = mediaIds.length || legacyPublicIds.length ? (await Post.find({ authorId, status: 'draft', deletedAt: null }).select('_id').lean()).map((d) => d._id) : [];
+    const ownedFilter = { ownerId: authorId, $or: [{ postId: null }, { postId: { $in: ownDraftIds } }] };
+    const [docsById, docsByPublicId] = await Promise.all([
+      mediaIds.length
+        ? PostMedia.find({ ...ownedFilter, _id: { $in: mediaIds } }).lean()
+        : Promise.resolve([]),
+      legacyPublicIds.length
+        ? PostMedia.find({ ...ownedFilter, providerFileId: { $in: legacyPublicIds } }).lean()
+        : Promise.resolve([]),
+    ]);
+    if (docsById.length !== mediaIds.length || docsByPublicId.length !== legacyPublicIds.length) {
+      throw ApiError.forbidden(
+        'One or more images do not belong to you or are already attached to a post. Upload images first via POST /posts/media.',
+        'MEDIA_NOT_OWNED'
+      );
+    }
+    const idOrder = new Map(mediaIds.map((id, i) => [id, i]));
+    const publicOrder = new Map(legacyPublicIds.map((id, i) => [id, i]));
+    const mediaDocs = [
+      ...docsById.sort((a, b) => idOrder.get(String(a._id)) - idOrder.get(String(b._id))),
+      ...docsByPublicId.sort(
+        (a, b) => publicOrder.get(a.providerFileId) - publicOrder.get(b.providerFileId)
+      ),
+    ].filter((doc, i, arr) => arr.findIndex((d) => String(d._id) === String(doc._id)) === i);
+
     const post = await Post.create({
       authorId,
       content: data.content,
@@ -103,54 +320,56 @@ export const postService = {
       category: data.category,
       visibility: data.visibility,
       status: data.status,
-      mediaIds: data.mediaIds || [],
+      mediaIds: mediaDocs.map((d) => d._id),
       ...(data.bookMeta ? { bookMeta: data.bookMeta } : {}),
     });
 
-    let media = [];
-    if (data.media?.length) {
-      const docs = await PostMedia.insertMany(
-        data.media.map((m) => ({
-          postId: post._id,
-          ownerId: authorId,
-          provider: 'cloudinary',
-          providerFileId: m.publicId,
-          url: m.url,
-          mimeType: m.mimeType || 'image/jpeg',
-          sizeBytes: m.sizeBytes || 1,
-          width: m.width,
-          height: m.height,
-          alt: m.alt || '',
-          isPublic: true,
-        }))
+    if (mediaDocs.length) {
+      const altByPublicId = new Map(legacyMedia.map((m) => [m.publicId, m.alt || '']));
+      const attached = await PostMedia.updateMany(
+        { _id: { $in: mediaDocs.map((d) => d._id) }, ownerId: authorId, $or: [{ postId: null }, { postId: { $in: ownDraftIds } }] },
+        { $set: { postId: post._id } }
       );
-      post.mediaIds = docs.map((d) => d._id);
-      await post.save();
-      media = docs.map((d) => ({
-        id: d._id, url: d.url, publicId: d.providerFileId, alt: d.alt, width: d.width, height: d.height,
-      }));
+      if (attached.modifiedCount !== mediaDocs.length) {
+        // Lost a race with another create using the same media: roll back.
+        await Post.deleteOne({ _id: post._id });
+        await PostMedia.updateMany(
+          { _id: { $in: mediaDocs.map((d) => d._id) }, postId: post._id },
+          { $set: { postId: null } }
+        );
+        throw ApiError.conflict('Images were already attached to another post', 'MEDIA_ALREADY_ATTACHED');
+      }
+      await Promise.all(
+        mediaDocs
+          .filter((d) => altByPublicId.get(d.providerFileId))
+          .map((d) => PostMedia.updateOne({ _id: d._id }, { $set: { alt: altByPublicId.get(d.providerFileId) } }))
+      );
     }
 
     if (data.status === 'published') {
       await User.updateOne({ _id: authorId }, { $inc: { 'stats.postsCount': 1 } });
+      if (data.visibility !== 'followers') {
+        emitToFeed('feed:new-post', { postId: String(post._id), authorId: String(authorId) });
+      }
     }
 
-    return { ...post.toObject(), media };
+    return { ...post.toObject(), media: mediaDocs.map(mediaShape) };
   },
 
-  async getPostById(postId, viewerId = null) {
+  async getPostById(postId, viewer = null) {
+    if (!mongoose.isValidObjectId(postId)) {
+      throw ApiError.badRequest('Invalid identifier format', null, 'INVALID_OBJECT_ID');
+    }
     const post = await Post.findOne({ _id: postId, deletedAt: null })
       .populate('authorId', 'fullName username avatarUrl role')
       .populate('mediaIds', 'url providerFileId alt width height')
       .lean();
 
     if (!post) throw ApiError.notFound('Post not found', 'POST_NOT_FOUND');
+    await assertCanViewPost(post, viewer);
 
-    if (post.status === 'draft' && String(post.authorId._id) !== String(viewerId)) {
-      throw ApiError.forbidden('You do not have access to this draft');
-    }
-
-    return (await withViewerState(post, viewerId))[0];
+    const v = normalizeViewer(viewer);
+    return (await withViewerState(post, v?.id || null))[0];
   },
 
   async updatePost(postId, user, updates) {
@@ -161,12 +380,23 @@ export const postService = {
       throw ApiError.forbidden('Only the author or a moderator can edit this post');
     }
 
+    const prevStatus = post.status;
+    if (updates.status && updates.status !== prevStatus) {
+      await assertPostingAllowed(user, updates.status);
+    }
+
     const allowed = ['content', 'category', 'visibility', 'status'];
     for (const key of allowed) {
       if (updates[key] !== undefined) post[key] = updates[key];
     }
 
     await post.save();
+
+    // Keep author postsCount in sync across draft <-> published moves.
+    if (prevStatus !== post.status) {
+      const delta = post.status === 'published' ? 1 : -1;
+      await User.updateOne({ _id: post.authorId }, { $inc: { 'stats.postsCount': delta } });
+    }
     return post;
   },
 
@@ -203,50 +433,171 @@ export const postService = {
   },
 
   /**
-   * Atomic reaction toggle/change/remove.
+   * Atomic reaction toggle/change/remove. Each branch is a single atomic
+   * write and counters are $inc-ed only when that write actually changed
+   * state, so concurrent toggles cannot double-count or leak E11000.
    * Enforces 1 active reaction per (postId, userId) via unique index.
    */
-  async toggleReaction(postId, userId, type) {
-    const post = await Post.exists({ _id: postId, deletedAt: null });
-    if (!post) throw ApiError.notFound('Post not found');
+  async toggleReaction(postId, viewer, type) {
+    const v = normalizeViewer(viewer);
+    const post = await loadInteractablePost(postId, v, {
+      select: 'authorId status visibility reactionCounts totalReactions',
+    });
+    const userId = v.id;
 
-    const existing = await Reaction.findOne({ postId, userId });
-    if (existing) {
-      if (existing.type === type) {
-        await existing.deleteOne();
-        await Post.updateOne(
-          { _id: postId },
-          { $inc: { [`reactionCounts.${type}`]: -1, totalReactions: -1 } }
-        );
-        return { reaction: null };
-      }
+    let reaction = null;
+    let isNewReaction = false;
 
-      const prevType = existing.type;
-      existing.type = type;
-      await existing.save();
+    const removed = await Reaction.findOneAndDelete({ postId, userId, type });
+    if (removed) {
       await Post.updateOne(
         { _id: postId },
-        { $inc: { [`reactionCounts.${prevType}`]: -1, [`reactionCounts.${type}`]: 1 } }
+        { $inc: { [`reactionCounts.${type}`]: -1, totalReactions: -1 } }
       );
-      return { reaction: type };
+      reaction = null;
+    } else {
+      const previous = await Reaction.findOneAndUpdate(
+        { postId, userId, type: { $ne: type } },
+        { $set: { type } },
+        { new: false }
+      ).lean();
+      if (previous) {
+        await Post.updateOne(
+          { _id: postId },
+          { $inc: { [`reactionCounts.${previous.type}`]: -1, [`reactionCounts.${type}`]: 1 } }
+        );
+        reaction = type;
+      } else {
+        try {
+          const upserted = await Reaction.updateOne(
+            { postId, userId },
+            { $setOnInsert: { postId, userId, type } },
+            { upsert: true }
+          );
+          if (upserted.upsertedCount > 0) {
+            await Post.updateOne(
+              { _id: postId },
+              { $inc: { [`reactionCounts.${type}`]: 1, totalReactions: 1 } }
+            );
+            reaction = type;
+            isNewReaction = true;
+          } else {
+            // Concurrent insert won the race; report the stored reaction
+            // without touching counters (the winner already counted it).
+            const current = await Reaction.findOne({ postId, userId }).select('type').lean();
+            reaction = current?.type || null;
+          }
+        } catch (err) {
+          if (err?.code !== 11000) throw err;
+          const current = await Reaction.findOne({ postId, userId }).select('type').lean();
+          reaction = current?.type || null;
+        }
+      }
     }
 
-    await Reaction.create({ postId, userId, type });
-    await Post.updateOne(
-      { _id: postId },
-      { $inc: { [`reactionCounts.${type}`]: 1, totalReactions: 1 } }
-    );
-    return { reaction: type };
+    const fresh = await Post.findById(postId).select('reactionCounts totalReactions').lean();
+    const result = {
+      reaction,
+      reactionCounts: fresh?.reactionCounts || post.reactionCounts,
+      totalReactions: fresh?.totalReactions ?? post.totalReactions,
+    };
+
+    emitToPost(postId, 'post:reaction', { postId: String(postId), actorId: userId, ...result });
+    if (isNewReaction) {
+      await createNotification({
+        recipientId: post.authorId,
+        actorId: userId,
+        type: 'reaction',
+        title: 'আপনার পোস্টে প্রতিক্রিয়া / New reaction on your post',
+        body: `${v.username ? `@${v.username}` : 'Someone'} reacted ${type} to your post`,
+        link: `/posts/${postId}`,
+        prefKey: 'inAppReactions',
+      });
+    }
+    return result;
   },
 
-  async toggleBookmark(postId, userId) {
-    const postExists = await Post.exists({ _id: postId, deletedAt: null });
-    if (!postExists) throw ApiError.notFound('Post not found');
+  /** Who reacted to a post, newest first, cursor paginated. Reactors in a
+   *  block relationship with the viewer, and banned/suspended reactors,
+   *  are hidden from regular viewers. */
+  async listReactions(postId, viewer, { cursor = null, limit = 20, type = '' } = {}) {
+    const v = normalizeViewer(viewer);
+    const post = await loadViewablePost(postId, v, {
+      select: 'authorId status visibility reactionCounts totalReactions',
+    });
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 20));
+
+    const conditions = [{ postId }];
+    if (type) conditions.push({ type });
+    const hidden = await hiddenAuthorConditions(v);
+    // hiddenAuthorConditions targets authorId; reactions key the user as userId.
+    for (const cond of hidden) {
+      if (cond.authorId?.$nin) conditions.push({ userId: { $nin: cond.authorId.$nin } });
+    }
+    if (cursor) {
+      const [createdAt, id] = decodeCursor(cursor, 2);
+      const date = new Date(createdAt);
+      if (Number.isNaN(date.getTime()) || !mongoose.isValidObjectId(id)) {
+        throw ApiError.badRequest('Invalid pagination cursor', null, 'INVALID_CURSOR');
+      }
+      conditions.push(keysetCondition(['createdAt', '_id'], [date, new mongoose.Types.ObjectId(id)]));
+    }
+
+    const fetched = await Reaction.find({ $and: conditions })
+      .populate('userId', 'fullName username avatarUrl')
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(safeLimit + 1)
+      .lean();
+    const rows = fetched.slice(0, safeLimit);
+    const hasMore = fetched.length > safeLimit;
+    const items = rows.map((r) => ({
+      id: r._id,
+      type: r.type,
+      createdAt: r.createdAt,
+      user: r.userId && typeof r.userId === 'object'
+        ? { id: r.userId._id, fullName: r.userId.fullName, username: r.userId.username, avatarUrl: r.userId.avatarUrl }
+        : { id: r.userId },
+    }));
+    return {
+      items,
+      limit: safeLimit,
+      hasMore,
+      nextCursor: hasMore && rows.length
+        ? encodeCursor([new Date(rows[rows.length - 1].createdAt).toISOString(), String(rows[rows.length - 1]._id)])
+        : null,
+      reactionCounts: post.reactionCounts,
+      totalReactions: post.totalReactions,
+    };
+  },
+
+  async sharePost(postId, viewer) {
+    const v = normalizeViewer(viewer);
+    await loadInteractablePost(postId, v, { select: 'authorId status visibility shareCount' });
+    const updated = await Post.findOneAndUpdate(
+      { _id: postId, deletedAt: null },
+      { $inc: { shareCount: 1 } },
+      { new: true }
+    ).select('shareCount').lean();
+    if (!updated) throw ApiError.notFound('Post not found', 'POST_NOT_FOUND');
+    emitToPost(postId, 'post:share', {
+      postId: String(postId), actorId: v.id, shareCount: updated.shareCount,
+    });
+    return { shareCount: updated.shareCount };
+  },
+
+  async toggleBookmark(postId, viewer) {
+    const v = normalizeViewer(viewer);
+    await loadInteractablePost(postId, v, { select: 'authorId status visibility' });
+    const userId = v.id;
 
     const removed = await Bookmark.findOneAndDelete({ postId, userId });
     if (removed) return { bookmarked: false };
 
-    await Bookmark.create({ postId, userId });
+    try {
+      await Bookmark.create({ postId, userId });
+    } catch (err) {
+      if (err?.code !== 11000) throw err; // concurrent bookmark: already saved
+    }
     return { bookmarked: true };
   },
 };

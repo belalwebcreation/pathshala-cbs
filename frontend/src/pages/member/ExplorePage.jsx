@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { BookOpen, Clock, Compass, Search, Users, X } from 'lucide-react';
 import { Card } from '@/components/common/Card';
 import { Badge } from '@/components/common/Badge';
@@ -42,8 +42,15 @@ export function ExplorePage() {
   const { data: apiCategories } = useCategoriesQuery();
   const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
 
-  const [query, setQuery] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Header search lands here as /explore?q=... — seed and follow it.
+  const [query, setQuery] = useState(() => searchParams.get('q') || '');
   const [scope, setScope] = useState('all');
+
+  useEffect(() => {
+    const urlQuery = searchParams.get('q') || '';
+    setQuery((prev) => (prev === urlQuery ? prev : urlQuery));
+  }, [searchParams]);
   const debouncedQuery = useDebounce(query, 350);
   const q = debouncedQuery.trim();
   const search = useSearchQuery(q);
@@ -73,7 +80,12 @@ export function ExplorePage() {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (query.trim()) addSearchHistory(query);
+    if (query.trim()) {
+      addSearchHistory(query);
+      setSearchParams({ q: query.trim() }, { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
+    }
   };
 
   return (
@@ -193,7 +205,7 @@ export function ExplorePage() {
               {results.matchedMembers.map((m) => (
                 <Link key={m.id} to={`/members/${m.username}`}>
                   <Card className="p-4 flex items-center gap-3 hover:border-secondary/40 transition-colors">
-                    <Avatar name={m.fullName} size="md" />
+                    <Avatar name={m.fullName} src={m.avatarUrl} size="md" />
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-ink truncate">{m.fullName}</p>
                       <p className="text-xs text-ink-muted truncate">@{m.username}</p>

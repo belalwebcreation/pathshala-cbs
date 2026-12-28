@@ -96,7 +96,7 @@ export function normalizeComment(comment) {
     id: idOf(comment),
     postId: idOf(comment.postId),
     parentCommentId: comment.parentCommentId ? idOf(comment.parentCommentId) : null,
-    author: authorOf(comment.authorId),
+    author: authorOf(comment.authorId || comment.author),
     content: comment.deletedAt ? '' : comment.content || '',
     createdAt: comment.createdAt,
     editedAt: comment.editedAt || null,
@@ -108,12 +108,26 @@ export function normalizeComment(comment) {
   };
 }
 
+/** One row of GET /posts/:id/reactions — user may arrive populated under
+ *  userId / user / authorId, or the row itself may be the user. */
+export function normalizeReactor(row) {
+  if (!row) return null;
+  const user = row.userId || row.user || row.authorId || row.author || row;
+  return {
+    id: idOf(row) || idOf(user),
+    type: row.type || row.reaction || 'like',
+    createdAt: row.createdAt || null,
+    user: authorOf(user),
+  };
+}
+
 export function normalizePost(post) {
   if (!post) return null;
-  const counts = post.reactionCounts || {};
+  const counts = post.reactionCounts || post.reactions || {};
+  const reactions = Object.fromEntries(REACTION_KEYS.map((k) => [k, counts[k] || 0]));
   return {
     id: idOf(post),
-    author: authorOf(post.authorId),
+    author: authorOf(post.authorId || post.author),
     postType: post.postType || 'general',
     category: post.category || '',
     visibility: post.visibility || 'public',
@@ -129,18 +143,27 @@ export function normalizePost(post) {
           }
         : undefined,
     content: post.deletedAt ? '' : post.content || '',
-    // Backend returns media: [{ url, publicId, alt }] (Cloudinary feed photos).
-    media: (post.media || []).filter((m) => m && m.url),
+    // Backend returns media: [{ url, publicId, alt, width?, height? }]
+    // (Cloudinary feed photos). Keep dimensions for aspect-ratio layout.
+    media: (post.media || [])
+      .filter((m) => m && m.url)
+      .map((m) => ({
+        ...m,
+        id: idOf(m) || m.publicId || m.url,
+        width: m.width || null,
+        height: m.height || null,
+      })),
     mediaIds: (post.mediaIds || []).map((m) => idOf(m)),
     createdAt: post.createdAt,
     updatedAt: post.updatedAt,
-    reactions: Object.fromEntries(REACTION_KEYS.map((k) => [k, counts[k] || 0])),
-    totalReactions: post.totalReactions || 0,
+    reactions,
+    totalReactions:
+      post.totalReactions ?? Object.values(reactions).reduce((sum, n) => sum + n, 0),
     myReaction: post.myReaction || null,
     isBookmarked: Boolean(post.isBookmarked),
-    reactors: [],
+    reactors: (post.reactors || []).map(normalizeReactor),
     shareCount: post.shareCount || 0,
-    commentCount: post.commentCount || 0,
+    commentCount: post.commentCount ?? (post.comments || []).length,
     comments: (post.comments || []).map(normalizeComment),
     deletedAt: post.deletedAt || null,
   };
@@ -501,8 +524,8 @@ export function normalizeStorageStatus(status) {
   };
 }
 
-async function get(path, params) {
-  const { data } = await apiClient.get(path, { params });
+async function get(path, params, { signal } = {}) {
+  const { data } = await apiClient.get(path, { params, signal });
   return data;
 }
 async function post(path, body) {
@@ -518,15 +541,25 @@ async function del(path, params) {
   return data;
 }
 
+/**
+ * Defensive list normalizer. Legacy shape: { items, page, limit, total,
+ * hasMore }. Cursor contract: { posts|data, nextCursor, hasMore } (also
+ * comments/reactions keys). All collapse to { items, nextCursor, hasMore }.
+ */
 function pageOf(data, normalize) {
+  const raw = Array.isArray(data)
+    ? data
+    : data?.items || data?.posts || data?.data || data?.comments || data?.reactions || [];
+  const list = Array.isArray(raw) ? raw : [];
+  const nextCursor = (!Array.isArray(data) && data?.nextCursor) || null;
   return {
-    items: (data.items || []).map(normalize),
-    page: data.page || 1,
-    limit: data.limit || (data.items || []).length,
-    total: data.total ?? (data.items || []).length,
-    hasMore: Boolean(data.hasMore),
-    nextCursor: data.nextCursor || null,
-    ...(data.unreadCount != null ? { unreadCount: data.unreadCount } : {}),
+    items: list.map(normalize).filter(Boolean),
+    page: data?.page || 1,
+    limit: data?.limit || list.length,
+    total: data?.total ?? list.length,
+    hasMore: data?.hasMore != null ? Boolean(data.hasMore) : Boolean(nextCursor),
+    nextCursor,
+    ...(data?.unreadCount != null ? { unreadCount: data.unreadCount } : {}),
   };
 }
 
@@ -625,8 +658,19 @@ export const usersApi = {
 
 /* ---------------- Posts & comments ---------------- */
 export const postsApi = {
-  async list(params = {}) {
-    return pageOf(await get('/posts', params), normalizePost);
+  /**
+   * Cursor feed: params { cursor, limit, feed, postType, category,
+   * authorId }. Returns { items, nextCursor, hasMore } regardless of
+   * whether the backend keys the list as items/posts/data.
+   */
+  async list(params = {}, options = {}) {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    return pageOf(await get('/posts', clean, options), normalizePost);
+  },
+  async listDrafts(params = {}, options = {}) {
+    return postsApi.list({ feed: 'drafts', limit: 50, ...params }, options);
   },
   async getById(id) {
     const data = await get(`/posts/${id}`);
@@ -661,11 +705,26 @@ export const postsApi = {
   async toggleReaction(id, type) {
     return post(`/posts/${id}/reactions`, { type });
   },
+  /** GET /posts/:id/reactions -> { items: [{id,type,user}], nextCursor, hasMore } */
+  async listReactions(id, params = {}, options = {}) {
+    return pageOf(await get(`/posts/${id}/reactions`, params, options), normalizeReactor);
+  },
+  /** POST /posts/:id/share -> { shareCount } (or { post }); normalized here. */
+  async share(id) {
+    const data = await post(`/posts/${id}/share`);
+    return {
+      shareCount: data?.shareCount ?? data?.post?.shareCount ?? null,
+      post: data?.post ? normalizePost(data.post) : null,
+    };
+  },
   async toggleBookmark(id) {
     return post(`/posts/${id}/bookmark`);
   },
-  async listComments(postId, params = {}) {
-    return pageOf(await get(`/posts/${postId}/comments`, params), normalizeComment);
+  async listComments(postId, params = {}, options = {}) {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    return pageOf(await get(`/posts/${postId}/comments`, clean, options), normalizeComment);
   },
   async createComment(postId, content) {
     const data = await post(`/posts/${postId}/comments`, { content });

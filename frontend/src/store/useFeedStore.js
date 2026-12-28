@@ -8,83 +8,260 @@ import { useAuthStore } from '@/store/useAuthStore';
  * Skeleton / EmptyState / error from isLoading + error. Mutations call
  * the API first (reactions/bookmarks are optimistic with rollback) and
  * throw normalized { status, message } errors for the UI to toast.
+ *
+ * Pagination is server-side cursor based: loadFeed(params) replaces the
+ * list with page 1 for that query, loadMoreFeed() appends the next page
+ * using the stored params + nextCursor. A monotonically increasing
+ * request id plus an AbortController guarantee a slow earlier response
+ * (e.g. previous tab) can never overwrite a newer one.
  */
+export const FEED_PAGE_SIZE = 10;
+export const COMMENTS_PAGE_SIZE = 20;
+
+let feedRequestSeq = 0;
+let feedAbortController = null;
+const commentsRequestSeq = new Map();
+
+function isAbortError(error) {
+  return error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError' || error?.name === 'AbortError';
+}
+
+/** Fold viewer-relative myReaction/isBookmarked from a page into state. */
+function viewerStateFor(state, items) {
+  const userReactions = { ...state.userReactions };
+  const bookmarked = new Set(state.bookmarkedIds);
+  items.forEach((post) => {
+    if (post.myReaction) userReactions[post.id] = post.myReaction;
+    else delete userReactions[post.id];
+    if (post.isBookmarked) bookmarked.add(post.id);
+    else bookmarked.delete(post.id);
+  });
+  return { userReactions, bookmarkedIds: [...bookmarked] };
+}
+
+/** Keep already-loaded comment threads when a post row is refreshed. */
+function withPreservedComments(state, items) {
+  const known = new Map(state.posts.map((p) => [p.id, p]));
+  return items.map((post) => ({
+    ...post,
+    comments: known.get(post.id)?.comments?.length ? known.get(post.id).comments : post.comments,
+  }));
+}
+
 export const useFeedStore = create((set, get) => ({
   currentUser: useAuthStore.getState().user,
   posts: [],
   drafts: [],
+  draftsLoaded: false,
+  isLoadingDrafts: false,
   userReactions: {}, // hydrated from API myReaction per viewer
   bookmarkedIds: [],
   savedPosts: [],
+  savedLoaded: false,
   isLoading: false,
+  isLoadingMore: false,
+  loadMoreError: null,
   error: null,
   hasLoaded: false,
+  feedParams: {},
+  feedNextCursor: null,
+  feedHasMore: false,
+  commentsMeta: {}, // postId -> { nextCursor, hasMore, isLoadingMore }
+  reactorsByPost: {}, // postId -> { items, isLoading, error }
 
   setCurrentUser: (user) => set({ currentUser: user }),
 
-  loadFeed: async (params = {}) => {
-    set({ isLoading: true, error: null });
+  loadFeed: async (params = {}, { append = false } = {}) => {
+    const state = get();
+    if (append && (state.isLoadingMore || state.isLoading || !state.feedHasMore)) return [];
+    const requestId = ++feedRequestSeq;
+    feedAbortController?.abort();
+    const controller = new AbortController();
+    feedAbortController = controller;
+
+    const { cursor: _ignored, ...baseParams } = append ? state.feedParams : params;
+    const requestParams = {
+      limit: FEED_PAGE_SIZE,
+      ...baseParams,
+      ...(append && state.feedNextCursor ? { cursor: state.feedNextCursor } : {}),
+    };
+
+    if (append) set({ isLoadingMore: true, loadMoreError: null });
+    else set({ isLoading: true, error: null, loadMoreError: null });
+
     try {
-      const { items } = await postsApi.list({ page: 1, limit: 50, ...params });
-      set((state) => {
-        const known = new Map(state.posts.map((p) => [p.id, p]));
-        const merged = items.map((post) => ({
-          ...post,
-          comments: known.get(post.id)?.comments?.length
-            ? known.get(post.id).comments
-            : post.comments,
-        }));
-        // Replace (not merge) so switching tabs/categories never shows
-        // stale posts from the previous query.
-        const userReactions = { ...state.userReactions };
-        const bookmarked = new Set(state.bookmarkedIds);
-        merged.forEach((post) => {
-          if (post.myReaction) userReactions[post.id] = post.myReaction;
-          else delete userReactions[post.id];
-          if (post.isBookmarked) bookmarked.add(post.id); else bookmarked.delete(post.id);
-        });
-        return { posts: merged, userReactions, bookmarkedIds: [...bookmarked], isLoading: false, hasLoaded: true };
+      const { items, nextCursor, hasMore } = await postsApi.list(requestParams, {
+        signal: controller.signal,
+      });
+      if (requestId !== feedRequestSeq) return []; // superseded by a newer query
+      set((current) => {
+        const page = withPreservedComments(current, items);
+        let posts;
+        if (append) {
+          const seen = new Set(current.posts.map((p) => p.id));
+          posts = [...current.posts, ...page.filter((p) => !seen.has(p.id))];
+        } else {
+          // Replace (not merge) so switching tabs/categories never shows
+          // stale posts from the previous query.
+          posts = page;
+        }
+        return {
+          posts,
+          ...viewerStateFor(current, items),
+          isLoading: false,
+          isLoadingMore: false,
+          hasLoaded: true,
+          feedParams: append ? current.feedParams : { ...params },
+          feedNextCursor: nextCursor,
+          feedHasMore: hasMore,
+        };
       });
       return items;
     } catch (error) {
-      set({ isLoading: false, error });
+      if (requestId !== feedRequestSeq || isAbortError(error)) return [];
+      if (append) set({ isLoadingMore: false, loadMoreError: error });
+      else set({ isLoading: false, error });
       throw error;
     }
   },
 
-  loadSaved: async () => {
-    const { items } = await postsApi.list({ feed: 'saved', page: 1, limit: 50 });
+  loadMoreFeed: async () => get().loadFeed({}, { append: true }),
+
+  /** Saved list is fetched once (or on demand), never per feed-tab change. */
+  loadSaved: async ({ force = false } = {}) => {
+    if (get().savedLoaded && !force) return get().savedPosts;
+    const { items } = await postsApi.list({ feed: 'saved', limit: 50 });
     // Kept separate from `posts` so saved items never leak into a
     // following/category feed list.
-    set({ savedPosts: items, bookmarkedIds: items.map((p) => p.id) });
+    set({ savedPosts: items, bookmarkedIds: items.map((p) => p.id), savedLoaded: true });
     return items;
+  },
+
+  loadDrafts: async () => {
+    set({ isLoadingDrafts: true });
+    try {
+      const { items } = await postsApi.listDrafts();
+      const me = get().currentUser;
+      const drafts = items.map((draft) =>
+        me && !draft.author?.fullName
+          ? {
+              ...draft,
+              author: {
+                id: me.id,
+                fullName: me.fullName,
+                username: me.username,
+                avatarUrl: me.avatarUrl || '',
+                role: me.role,
+              },
+            }
+          : draft
+      );
+      set({ drafts, draftsLoaded: true, isLoadingDrafts: false });
+      return drafts;
+    } catch (error) {
+      set({ isLoadingDrafts: false });
+      throw error;
+    }
   },
 
   loadPost: async (postId) => {
     const post = await postsApi.getById(postId);
-    set((state) => {
-      const userReactions = { ...state.userReactions };
-      if (post.myReaction) userReactions[post.id] = post.myReaction;
-      else delete userReactions[post.id];
-      const bookmarked = new Set(state.bookmarkedIds);
-      if (post.isBookmarked) bookmarked.add(post.id); else bookmarked.delete(post.id);
-      return {
-        userReactions,
-        bookmarkedIds: [...bookmarked],
-        posts: state.posts.some((p) => p.id === post.id)
-          ? state.posts.map((p) => (p.id === post.id ? { ...post, comments: p.comments } : p))
-          : [post, ...state.posts],
-      };
-    });
+    set((state) => ({
+      ...viewerStateFor(state, [post]),
+      posts: state.posts.some((p) => p.id === post.id)
+        ? state.posts.map((p) => (p.id === post.id ? { ...post, comments: p.comments } : p))
+        : [post, ...state.posts],
+    }));
     return post;
   },
 
-  loadComments: async (postId) => {
-    const { items } = await postsApi.listComments(postId, { page: 1, limit: 50 });
+  loadComments: async (postId, { append = false } = {}) => {
+    const meta = get().commentsMeta[postId];
+    if (append && (meta?.isLoadingMore || !meta?.hasMore)) return [];
+    const requestId = (commentsRequestSeq.get(postId) || 0) + 1;
+    commentsRequestSeq.set(postId, requestId);
+    if (append) {
+      set((state) => ({
+        commentsMeta: {
+          ...state.commentsMeta,
+          [postId]: { ...state.commentsMeta[postId], isLoadingMore: true },
+        },
+      }));
+    }
+    try {
+      const { items, nextCursor, hasMore } = await postsApi.listComments(postId, {
+        limit: COMMENTS_PAGE_SIZE,
+        ...(append && meta?.nextCursor ? { cursor: meta.nextCursor } : {}),
+      });
+      if (commentsRequestSeq.get(postId) !== requestId) return [];
+      set((state) => ({
+        commentsMeta: {
+          ...state.commentsMeta,
+          [postId]: { nextCursor, hasMore, isLoadingMore: false },
+        },
+        posts: state.posts.map((p) => {
+          if (p.id !== postId) return p;
+          if (!append) return { ...p, comments: items };
+          const seen = new Set((p.comments || []).map((c) => c.id));
+          return { ...p, comments: [...(p.comments || []), ...items.filter((c) => !seen.has(c.id))] };
+        }),
+      }));
+      return items;
+    } catch (error) {
+      if (append) {
+        set((state) => ({
+          commentsMeta: {
+            ...state.commentsMeta,
+            [postId]: { ...state.commentsMeta[postId], isLoadingMore: false },
+          },
+        }));
+      }
+      throw error;
+    }
+  },
+
+  loadMoreComments: async (postId) => get().loadComments(postId, { append: true }),
+
+  loadReactors: async (postId) => {
     set((state) => ({
-      posts: state.posts.map((p) => (p.id === postId ? { ...p, comments: items } : p)),
+      reactorsByPost: {
+        ...state.reactorsByPost,
+        [postId]: { items: state.reactorsByPost[postId]?.items || [], isLoading: true, error: null },
+      },
     }));
-    return items;
+    try {
+      const { items } = await postsApi.listReactions(postId, { limit: 50 });
+      set((state) => ({
+        reactorsByPost: { ...state.reactorsByPost, [postId]: { items, isLoading: false, error: null } },
+      }));
+      return items;
+    } catch (error) {
+      set((state) => ({
+        reactorsByPost: {
+          ...state.reactorsByPost,
+          [postId]: { items: state.reactorsByPost[postId]?.items || [], isLoading: false, error },
+        },
+      }));
+      throw error;
+    }
+  },
+
+  /** POST /posts/:id/share; adopts the server count when it returns one. */
+  sharePost: async (postId) => {
+    const { shareCount } = await postsApi.share(postId);
+    set((state) => ({
+      posts: state.posts.map((p) =>
+        p.id === postId
+          ? { ...p, shareCount: shareCount != null ? shareCount : (p.shareCount || 0) + 1 }
+          : p
+      ),
+      savedPosts: state.savedPosts.map((p) =>
+        p.id === postId
+          ? { ...p, shareCount: shareCount != null ? shareCount : (p.shareCount || 0) + 1 }
+          : p
+      ),
+    }));
+    return shareCount;
   },
 
   createPost: async ({ content, postType, category, visibility, bookMeta, media }) => {
@@ -115,15 +292,17 @@ export const useFeedStore = create((set, get) => ({
     return withAuthor;
   },
 
-  saveDraft: async ({ content, postType, category, visibility }) => {
+  saveDraft: async ({ content, postType, category, visibility, bookMeta, media }) => {
     const draft = await postsApi.create({
       content,
       postType: postType || 'general',
       category,
       visibility: visibility || 'public',
       status: 'draft',
+      ...(bookMeta?.title ? { bookMeta } : {}),
+      ...(media?.length ? { media } : {}),
     });
-    set((state) => ({ drafts: [draft, ...state.drafts] }));
+    set((state) => ({ drafts: [draft, ...state.drafts], draftsLoaded: true }));
     return draft;
   },
 
@@ -169,6 +348,7 @@ export const useFeedStore = create((set, get) => ({
     await postsApi.remove(postId);
     set((state) => ({
       posts: state.posts.filter((p) => p.id !== postId),
+      savedPosts: state.savedPosts.filter((p) => p.id !== postId),
       bookmarkedIds: state.bookmarkedIds.filter((id) => id !== postId),
     }));
   },
@@ -181,9 +361,6 @@ export const useFeedStore = create((set, get) => ({
     return isPinned;
   },
 
-  // No share-count endpoint exists; sharing only copies the link.
-  incrementShare: () => false,
-
   toggleBookmark: async (postId) => {
     const wasBookmarked = get().bookmarkedIds.includes(postId);
     set((state) => ({
@@ -193,11 +370,21 @@ export const useFeedStore = create((set, get) => ({
     }));
     try {
       const { bookmarked } = await postsApi.toggleBookmark(postId);
-      set((state) => ({
-        bookmarkedIds: bookmarked
-          ? [...new Set([postId, ...state.bookmarkedIds])]
-          : state.bookmarkedIds.filter((id) => id !== postId),
-      }));
+      set((state) => {
+        // Keep the cached saved list in sync so it never needs a refetch
+        // just because a bookmark toggled in the feed.
+        const known = state.posts.find((p) => p.id === postId);
+        return {
+          bookmarkedIds: bookmarked
+            ? [...new Set([postId, ...state.bookmarkedIds])]
+            : state.bookmarkedIds.filter((id) => id !== postId),
+          savedPosts: bookmarked
+            ? known && !state.savedPosts.some((p) => p.id === postId)
+              ? [known, ...state.savedPosts]
+              : state.savedPosts
+            : state.savedPosts.filter((p) => p.id !== postId),
+        };
+      });
       return bookmarked;
     } catch (error) {
       set((state) => ({
@@ -216,15 +403,17 @@ export const useFeedStore = create((set, get) => ({
         const userReactions = { ...state.userReactions };
         if (next) userReactions[postId] = next;
         else delete userReactions[postId];
+        const adjust = (post) => {
+          if (post.id !== postId) return post;
+          const reactions = { ...post.reactions };
+          if (prev && reactions[prev] > 0) reactions[prev] -= 1;
+          if (next) reactions[next] = (reactions[next] || 0) + 1;
+          return { ...post, reactions };
+        };
         return {
           userReactions,
-          posts: state.posts.map((post) => {
-            if (post.id !== postId) return post;
-            const reactions = { ...post.reactions };
-            if (prev && reactions[prev] > 0) reactions[prev] -= 1;
-            if (next) reactions[next] = (reactions[next] || 0) + 1;
-            return { ...post, reactions };
-          }),
+          posts: state.posts.map(adjust),
+          savedPosts: state.savedPosts.map(adjust),
         };
       });
     applyLocal(prev === reactionKey ? null : reactionKey);
@@ -279,6 +468,7 @@ export const useFeedStore = create((set, get) => ({
         p.id === postId
           ? {
               ...p,
+              commentCount: (p.commentCount || 0) + 1,
               comments: (p.comments || []).map((c) =>
                 c.id === parentCommentId
                   ? { ...c, replies: [...(c.replies || []), withAuthor] }
@@ -321,10 +511,17 @@ export const useFeedStore = create((set, get) => ({
       posts: state.posts.map((p) => {
         if (p.id !== postId) return p;
         if (!parentCommentId) {
-          return { ...p, comments: (p.comments || []).filter((c) => c.id !== commentId) };
+          const removed = (p.comments || []).find((c) => c.id === commentId);
+          const removedCount = 1 + (removed?.replies?.length || 0);
+          return {
+            ...p,
+            commentCount: Math.max(0, (p.commentCount || 0) - removedCount),
+            comments: (p.comments || []).filter((c) => c.id !== commentId),
+          };
         }
         return {
           ...p,
+          commentCount: Math.max(0, (p.commentCount || 0) - 1),
           comments: (p.comments || []).map((c) =>
             c.id === parentCommentId
               ? { ...c, replies: (c.replies || []).filter((r) => r.id !== commentId) }
@@ -373,7 +570,25 @@ useAuthStore.subscribe((state) => {
   if (prev !== state.user) {
     // Account switch/logout: never carry another user's saved/reaction state.
     if ((prev?.id || null) !== (state.user?.id || null)) {
-      useFeedStore.setState({ currentUser: state.user, posts: [], savedPosts: [], bookmarkedIds: [], userReactions: {}, drafts: [] });
+      feedRequestSeq += 1;
+      feedAbortController?.abort();
+      useFeedStore.setState({
+        currentUser: state.user,
+        posts: [],
+        savedPosts: [],
+        savedLoaded: false,
+        bookmarkedIds: [],
+        userReactions: {},
+        drafts: [],
+        draftsLoaded: false,
+        feedParams: {},
+        feedNextCursor: null,
+        feedHasMore: false,
+        commentsMeta: {},
+        reactorsByPost: {},
+        hasLoaded: false,
+        error: null,
+      });
     } else {
       useFeedStore.setState({ currentUser: state.user });
     }

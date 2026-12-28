@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   FileText,
@@ -27,23 +27,35 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
   const [postType, setPostType] = useState(initialDraft?.postType || 'general');
   const [category, setCategory] = useState(initialDraft?.category || 'bangla-sahitya');
   const [visibility, setVisibility] = useState(initialDraft?.visibility || 'public');
-  const [bookTitle, setBookTitle] = useState('');
-  const [bookAuthor, setBookAuthor] = useState('');
-  const [rating, setRating] = useState(5);
-  const [mediaItems, setMediaItems] = useState([]);
+  const [bookTitle, setBookTitle] = useState(initialDraft?.bookMeta?.title || '');
+  const [bookAuthor, setBookAuthor] = useState(initialDraft?.bookMeta?.bookAuthor || '');
+  const [rating, setRating] = useState(initialDraft?.bookMeta?.rating || 5);
+  // Each item: { id, url (blob preview or remote), file?, alt, uploaded? }.
+  // `uploaded` caches the Cloudinary result so a retry after a failed
+  // publish/draft-save never re-uploads the same file.
+  const [mediaItems, setMediaItems] = useState(() =>
+    (initialDraft?.media || []).map((m) => ({
+      id: m.id || m.publicId || m.url,
+      url: m.url,
+      alt: m.alt || '',
+      uploaded: m,
+    }))
+  );
+  const blobUrlsRef = useRef(new Set());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(null);
   const { data: apiCategories } = useCategoriesQuery();
   const categories = apiCategories?.length ? apiCategories : DISCUSSION_CATEGORIES;
 
+  // Revoke every blob preview URL this composer created, on unmount.
+  // Ref-tracked: the old closure over initial `mediaItems` (always [])
+  // leaked every URL created after mount.
   useEffect(() => {
+    const urls = blobUrlsRef.current;
     return () => {
-      mediaItems.forEach((item) => {
-        if (item.url.startsWith('blob:')) URL.revokeObjectURL(item.url);
-      });
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
     };
-    // Only revoke created blob URLs on unmount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleFilesSelected = (event) => {
@@ -64,11 +76,14 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
         toast.error(isBangla ? 'প্রতিটি ছবি ১০ মেগাবাইটের কম হতে হবে।' : 'Each image must be under 10 MB.');
         continue;
       }
+      const url = URL.createObjectURL(file);
+      blobUrlsRef.current.add(url);
       nextItems.push({
         id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        url: URL.createObjectURL(file),
+        url,
         file,
         alt: file.name,
+        uploaded: null,
       });
     }
     setMediaItems((prev) => [...prev, ...nextItems]);
@@ -78,7 +93,10 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
   const removeMedia = (id) => {
     setMediaItems((prev) => {
       const target = prev.find((m) => m.id === id);
-      if (target?.url.startsWith('blob:')) URL.revokeObjectURL(target.url);
+      if (target?.url.startsWith('blob:')) {
+        URL.revokeObjectURL(target.url);
+        blobUrlsRef.current.delete(target.url);
+      }
       return prev.filter((m) => m.id !== id);
     });
   };
@@ -88,8 +106,47 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
     setBookTitle('');
     setBookAuthor('');
     setRating(5);
+    blobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    blobUrlsRef.current.clear();
     setMediaItems([]);
   };
+
+  /**
+   * Upload only files that have no cached Cloudinary result yet, cache
+   * the results on the items, and return the full media array. A retry
+   * after createPost/saveDraft fails reuses the cache — no re-upload.
+   */
+  const ensureUploadedMedia = async () => {
+    if (mediaItems.length === 0) return undefined;
+    const pending = mediaItems.filter((m) => !m.uploaded && m.file);
+    const freshById = {};
+    if (pending.length > 0) {
+      setUploadProgress(0);
+      const uploaded = await postsApi.uploadMedia(
+        pending.map((m) => m.file),
+        setUploadProgress
+      );
+      pending.forEach((item, i) => {
+        if (uploaded[i]) freshById[item.id] = { ...uploaded[i], alt: item.alt || '' };
+      });
+      setMediaItems((prev) =>
+        prev.map((m) => (freshById[m.id] ? { ...m, uploaded: freshById[m.id] } : m))
+      );
+    }
+    const media = mediaItems
+      .map((m) => m.uploaded || freshById[m.id])
+      .filter(Boolean);
+    return media.length ? media : undefined;
+  };
+
+  const buildBookMeta = () =>
+    postType === 'review' && bookTitle.trim()
+      ? {
+          title: bookTitle.trim(),
+          bookAuthor: bookAuthor.trim() || (isBangla ? 'অজানা লেখক' : 'Unknown author'),
+          rating: Number(rating),
+        }
+      : undefined;
 
   const handlePublish = async (e) => {
     e.preventDefault();
@@ -99,27 +156,12 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
       return;
     }
 
-    const bookMeta =
-      postType === 'review' && bookTitle.trim()
-        ? {
-            title: bookTitle.trim(),
-            bookAuthor: bookAuthor.trim() || (isBangla ? 'অজানা লেখক' : 'Unknown author'),
-            rating: Number(rating),
-          }
-        : undefined;
+    const bookMeta = buildBookMeta();
 
     setIsSubmitting(true);
     try {
       // Feed photos go to Cloudinary first; messaging files stay on Google Drive.
-      let media;
-      if (mediaItems.length > 0) {
-        setUploadProgress(0);
-        const uploaded = await postsApi.uploadMedia(
-          mediaItems.map((m) => m.file).filter(Boolean),
-          setUploadProgress
-        );
-        media = uploaded.map((u, i) => ({ ...u, alt: mediaItems[i]?.alt || '' }));
-      }
+      const media = await ensureUploadedMedia();
       const created = await createPost({
         content: trimmed,
         postType,
@@ -153,13 +195,15 @@ export function PostComposer({ onPublished, initialDraft = null, compact = false
     }
     setIsSubmitting(true);
     try {
-      await saveDraft({ content: trimmed, postType, category, visibility });
+      const media = await ensureUploadedMedia();
+      await saveDraft({ content: trimmed, postType, category, visibility, bookMeta: buildBookMeta(), media });
       toast.success(isBangla ? 'পোস্টটি ড্রাফট হিসেবে সংরক্ষিত হয়েছে।' : 'Saved to drafts.');
       resetForm();
     } catch (error) {
       toast.error(error?.message || (isBangla ? 'ড্রাফট সংরক্ষণ করা যায়নি।' : 'Could not save the draft.'));
     } finally {
       setIsSubmitting(false);
+      setUploadProgress(null);
     }
   };
 

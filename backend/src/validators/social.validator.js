@@ -119,3 +119,37 @@ export const moveReadingListItemSchema = z.object({
 export const updateChallengeProgressSchema = z.object({
   progress: z.coerce.number().int().min(0).max(365),
 });
+
+export const FEED_TYPES = ['all', 'latest', 'popular', 'mine', 'following', 'saved', 'drafts'];
+
+export const feedQuerySchema = z.object({
+  feed: z.enum(FEED_TYPES).default('all'),
+  // Single category or comma-separated list (category=a,b,c)
+  category: z.string().trim().toLowerCase().max(300).optional().default(''),
+  postType: z.enum(POST_TYPES).optional(),
+  authorId: objectIdSchema.optional(),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+});
+
+export const postIdParamsSchema = z.object({
+  id: objectIdSchema,
+});
+
+export const commentsQuerySchema = z.object({
+  cursor: z.string().trim().min(1).max(512).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const reactionsQuerySchema = z.object({
+  cursor: z.string().trim().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+  type: z.enum(REACTION_TYPES).optional(),
+});
+
+export const searchQuerySchema = z.object({
+  q: z.string().trim().max(100).optional().default(''),
+  limit: z.coerce.number().int().min(1).max(20).default(8),
+});

@@ -49,7 +49,7 @@ export function SavedPostsPage() {
         {isLoading ? (
           <LoadingState rows={2} />
         ) : error ? (
-          <ErrorState error={error} onRetry={() => loadSaved().catch(setError)} />
+          <ErrorState error={error} onRetry={() => loadSaved({ force: true }).catch(setError)} />
         ) : savedPosts.length === 0 ? (
           <EmptyState
             icon={Bookmark}

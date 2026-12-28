@@ -1,11 +1,14 @@
+import { useEffect, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useNavigate } from 'react-router-dom';
-import { FileText, Send, Trash2 } from 'lucide-react';
+import { FileText, Pencil, Send, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { PostComposer } from '@/components/posts/PostComposer';
 import { Card } from '@/components/common/Card';
 import { Button } from '@/components/common/Button';
 import { Badge } from '@/components/common/Badge';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { LoadingState } from '@/components/common/QueryState';
 import { useFeedStore } from '@/store/useFeedStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
@@ -15,8 +18,18 @@ export function CreatePostPage() {
   const { isBangla, lang } = useTranslation();
   const navigate = useNavigate();
   const drafts = useFeedStore((s) => s.drafts);
+  const isLoadingDrafts = useFeedStore((s) => s.isLoadingDrafts);
+  const loadDrafts = useFeedStore((s) => s.loadDrafts);
   const publishDraft = useFeedStore((s) => s.publishDraft);
   const deleteDraft = useFeedStore((s) => s.deleteDraft);
+  const [editingDraft, setEditingDraft] = useState(null);
+  const [draftToDelete, setDraftToDelete] = useState(null);
+  const [isDeletingDraft, setIsDeletingDraft] = useState(false);
+
+  // Drafts live on the backend (GET /posts?feed=drafts), not just in memory.
+  useEffect(() => {
+    loadDrafts().catch(() => {});
+  }, [loadDrafts]);
 
   return (
     <>
@@ -38,7 +51,23 @@ export function CreatePostPage() {
           </p>
         </div>
 
-        <PostComposer onPublished={() => navigate(ROUTES.FEED)} />
+        <PostComposer
+          key={editingDraft?.id || 'new'}
+          initialDraft={editingDraft}
+          onPublished={async () => {
+            // Publishing an edited draft consumes the draft itself.
+            if (editingDraft) await deleteDraft(editingDraft.id).catch(() => {});
+            navigate(ROUTES.FEED);
+          }}
+        />
+        {editingDraft && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent/10 px-3.5 py-2.5 text-sm text-ink">
+            <span>{isBangla ? 'ড্রাফট সম্পাদনা করছেন — প্রকাশ করলে ড্রাফটটি সরিয়ে দেওয়া হবে।' : 'Editing a draft — publishing will remove the draft.'}</span>
+            <Button size="sm" variant="ghost" onClick={() => setEditingDraft(null)}>
+              {isBangla ? 'বাতিল' : 'Cancel'}
+            </Button>
+          </div>
+        )}
 
         {/* Drafts section */}
         <section className="space-y-3">
@@ -50,7 +79,9 @@ export function CreatePostPage() {
             <Badge tone="neutral">{drafts.length}</Badge>
           </div>
 
-          {drafts.length === 0 ? (
+          {isLoadingDrafts && drafts.length === 0 ? (
+            <LoadingState rows={1} />
+          ) : drafts.length === 0 ? (
             <Card className="p-6 text-center text-sm text-ink-muted">
               {isBangla
                 ? 'কোনো ড্রাফট নেই। “ড্রাফট” বাটনে ক্লিক করে লেখা পরে প্রকাশের জন্য রাখতে পারেন।'
@@ -67,6 +98,17 @@ export function CreatePostPage() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setEditingDraft(draft);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>{isBangla ? 'সম্পাদনা' : 'Edit'}</span>
+                    </Button>
                     <Button
                       size="sm"
                       variant="primary"
@@ -86,14 +128,7 @@ export function CreatePostPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={async () => {
-                        try {
-                          await deleteDraft(draft.id);
-                          toast.success(isBangla ? 'ড্রাফট মুছে ফেলা হয়েছে।' : 'Draft deleted.');
-                        } catch (error) {
-                          toast.error(error?.message || 'Delete failed.');
-                        }
-                      }}
+                      onClick={() => setDraftToDelete(draft)}
                       aria-label="Delete draft"
                     >
                       <Trash2 className="h-3.5 w-3.5 text-danger" />
@@ -105,6 +140,33 @@ export function CreatePostPage() {
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(draftToDelete)}
+        title={isBangla ? 'ড্রাফটটি মুছে ফেলবেন?' : 'Delete this draft?'}
+        description={
+          isBangla
+            ? 'মুছে ফেললে ড্রাফটটি আর ফিরে পাওয়া যাবে না।'
+            : 'This draft will be permanently deleted.'
+        }
+        confirmLabel={isBangla ? 'মুছে ফেলুন' : 'Delete'}
+        isLoading={isDeletingDraft}
+        onCancel={() => setDraftToDelete(null)}
+        onConfirm={async () => {
+          if (!draftToDelete) return;
+          setIsDeletingDraft(true);
+          try {
+            await deleteDraft(draftToDelete.id);
+            if (editingDraft?.id === draftToDelete.id) setEditingDraft(null);
+            setDraftToDelete(null);
+            toast.success(isBangla ? 'ড্রাফট মুছে ফেলা হয়েছে।' : 'Draft deleted.');
+          } catch (error) {
+            toast.error(error?.message || 'Delete failed.');
+          } finally {
+            setIsDeletingDraft(false);
+          }
+        }}
+      />
     </>
   );
 }

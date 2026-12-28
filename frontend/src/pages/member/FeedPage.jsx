@@ -1,16 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
-import { Bookmark, PenSquare } from 'lucide-react';
+import { ArrowUp, Bookmark, PenSquare } from 'lucide-react';
 import { PostComposer } from '@/components/posts/PostComposer';
 import { PostCard } from '@/components/posts/PostCard';
 import { Button } from '@/components/common/Button';
 import { Avatar } from '@/components/common/Avatar';
 import { EmptyState } from '@/components/common/EmptyState';
-import { ErrorState, LoadingState } from '@/components/common/QueryState';
+import { ErrorState } from '@/components/common/QueryState';
+import { PostCardSkeleton } from '@/components/common/Skeleton';
 import { useFeedStore } from '@/store/useFeedStore';
 import { useTranslation } from '@/hooks/useTranslation';
-import { getReactionTotal } from '@/utils/reactions';
+import { getSocket } from '@/services/socketClient';
 import { ROUTES } from '@/constants/routes';
 import { cn } from '@/utils/cn';
 
@@ -27,7 +28,42 @@ const FEED_TABS = [
   { key: 'following', bn: 'অনুসরণকৃত', en: 'Following' },
 ];
 
-const PAGE_SIZE = 3;
+const LITERATURE_CATEGORIES = [
+  'bangla-sahitya',
+  'english-literature',
+  'world-literature',
+  'poetry',
+  'novel',
+  'short-story',
+];
+
+/** Every tab is a server query now — no client-side filtering/slicing. */
+function paramsForTab(tab, currentUserId) {
+  switch (tab) {
+    case 'latest':
+      return { feed: 'latest' };
+    case 'popular':
+      return { feed: 'popular' };
+    case 'discussion':
+      return { postType: 'discussion' };
+    case 'review':
+      return { postType: 'review' };
+    case 'literature':
+      // Contract takes a single category; comma list lets the backend
+      // match any of them. Sent as-is, defensively.
+      return { category: LITERATURE_CATEGORIES.join(',') };
+    case 'question':
+      return { postType: 'question' };
+    case 'announcement':
+      return { postType: 'announcement' };
+    case 'mine':
+      return currentUserId ? { feed: 'mine', authorId: currentUserId } : { feed: 'mine' };
+    case 'following':
+      return { feed: 'following' };
+    default:
+      return { feed: 'all' };
+  }
+}
 
 export function FeedPage() {
   const { isBangla } = useTranslation();
@@ -35,79 +71,73 @@ export function FeedPage() {
   const currentUser = useFeedStore((s) => s.currentUser);
   const bookmarkedCount = useFeedStore((s) => s.bookmarkedIds.length);
   const isLoading = useFeedStore((s) => s.isLoading);
+  const isLoadingMore = useFeedStore((s) => s.isLoadingMore);
+  const loadMoreError = useFeedStore((s) => s.loadMoreError);
+  const feedHasMore = useFeedStore((s) => s.feedHasMore);
   const error = useFeedStore((s) => s.error);
   const loadFeed = useFeedStore((s) => s.loadFeed);
+  const loadMoreFeed = useFeedStore((s) => s.loadMoreFeed);
   const loadSaved = useFeedStore((s) => s.loadSaved);
 
   const [activeTab, setActiveTab] = useState('all');
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [newPostsAvailable, setNewPostsAvailable] = useState(false);
+  const sentinelRef = useRef(null);
+  const topRef = useRef(null);
+
+  const reloadTop = useCallback(() => {
+    setNewPostsAvailable(false);
+    return loadFeed(paramsForTab(activeTab, currentUser?.id)).catch(() => {});
+  }, [activeTab, currentUser?.id, loadFeed]);
 
   useEffect(() => {
-    const feed =
-      activeTab === 'mine'
-        ? 'mine'
-        : activeTab === 'following'
-          ? 'following'
-          : activeTab === 'popular'
-            ? 'popular'
-            : 'all';
-    loadFeed({ feed }).catch(() => {});
+    loadFeed(paramsForTab(activeTab, currentUser?.id)).catch(() => {});
+    // Saved/bookmark state loads once (cached in store); tab switches
+    // must not refetch it.
     loadSaved().catch(() => {});
-  }, [activeTab, loadFeed, loadSaved]);
+  }, [activeTab, currentUser?.id, loadFeed, loadSaved]);
 
-  const filteredPosts = useMemo(() => {
-    let list = [...posts];
+  // Infinite scroll: fetch the next cursor page as the sentinel nears.
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMoreFeed().catch(() => {});
+        }
+      },
+      { rootMargin: '600px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loadMoreFeed, feedHasMore, posts.length, isLoading, isLoadingMore]);
 
-    switch (activeTab) {
-      case 'discussion':
-        list = list.filter((p) => p.postType === 'discussion');
-        break;
-      case 'review':
-        list = list.filter((p) => p.postType === 'review' || p.category === 'book-reviews');
-        break;
-      case 'literature':
-        list = list.filter((p) =>
-          ['bangla-sahitya', 'english-literature', 'world-literature', 'poetry', 'novel', 'short-story'].includes(
-            p.category
-          )
-        );
-        break;
-      case 'question':
-        list = list.filter((p) => p.postType === 'question');
-        break;
-      case 'announcement':
-        list = list.filter((p) => p.postType === 'announcement');
-        break;
-      case 'mine':
-        list = list.filter((p) => p.author.id === currentUser?.id);
-        break;
-      case 'following':
-        break; // server-side feed=following already applied
-      default:
-        break;
-    }
-
-    if (activeTab === 'popular') {
-      list.sort((a, b) => getReactionTotal(b.reactions) - getReactionTotal(a.reactions));
-    } else if (activeTab === 'latest') {
-      list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-    } else {
-      list.sort((a, b) => {
-        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
-        return new Date(b.createdAt) - new Date(a.createdAt);
-      });
-    }
-
-    return list;
-  }, [posts, activeTab, currentUser?.id]);
+  // "New posts available" pill — defensive: listen for either event name
+  // the backend may emit; ignore our own posts (already prepended).
+  useEffect(() => {
+    const socket = getSocket();
+    const onNewPost = (payload) => {
+      const authorId = payload?.authorId?._id || payload?.authorId?.id || payload?.authorId || payload?.post?.authorId;
+      const postId = payload?.postId || payload?.post?.id || payload?.post?._id || payload?.id;
+      if (authorId && currentUser?.id && String(authorId) === String(currentUser.id)) return;
+      if (postId && useFeedStore.getState().posts.some((p) => p.id === String(postId))) return;
+      setNewPostsAvailable(true);
+    };
+    socket.on('feed:new-post', onNewPost);
+    socket.on('post:new', onNewPost);
+    return () => {
+      socket.off('feed:new-post', onNewPost);
+      socket.off('post:new', onNewPost);
+    };
+  }, [currentUser?.id]);
 
   const activeAuthors = useMemo(() => {
     const seen = new Map();
     posts.forEach((post) => { if (post.author?.id && !seen.has(post.author.id)) seen.set(post.author.id, post.author); });
     return [...seen.values()].slice(0, 10);
   }, [posts]);
-  const visiblePosts = filteredPosts.slice(0, visibleCount);
-  const hasMore = visibleCount < filteredPosts.length;
+
+  const showSkeletons = isLoading && posts.length === 0;
 
   return (
     <>
@@ -117,7 +147,7 @@ export function FeedPage() {
         </title>
       </Helmet>
 
-      <div className="space-y-4 max-w-[680px] mx-auto w-full">
+      <div ref={topRef} className="space-y-4 max-w-[680px] mx-auto w-full">
         {activeAuthors.length > 0 && (
           <div className="flex gap-3 overflow-x-auto pb-1 px-0.5" aria-label={isBangla ? 'সক্রিয় সদস্য' : 'Active members'}>
             {activeAuthors.map((author) => (
@@ -146,10 +176,7 @@ export function FeedPage() {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => {
-                  setActiveTab(tab.key);
-                  setVisibleCount(PAGE_SIZE);
-                }}
+                onClick={() => setActiveTab(tab.key)}
                 className={cn(
                   'px-3 py-1.5 rounded-full text-xs sm:text-[13px] font-semibold whitespace-nowrap transition-colors cursor-pointer shrink-0',
                   active
@@ -166,12 +193,32 @@ export function FeedPage() {
           </Link>
         </div>
 
+        {newPostsAvailable && (
+          <div className="sticky top-20 z-30 flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                reloadTop();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-lg hover:bg-primary-hover cursor-pointer"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+              {isBangla ? 'নতুন পোস্ট এসেছে — দেখুন' : 'New posts available'}
+            </button>
+          </div>
+        )}
+
         {/* Posts stream */}
-        {isLoading && posts.length === 0 ? (
-          <LoadingState />
+        {showSkeletons ? (
+          <div className="space-y-4" aria-busy="true">
+            <PostCardSkeleton />
+            <PostCardSkeleton />
+            <PostCardSkeleton />
+          </div>
         ) : error && posts.length === 0 ? (
-          <ErrorState error={error} onRetry={() => loadFeed().catch(() => {})} />
-        ) : visiblePosts.length === 0 ? (
+          <ErrorState error={error} onRetry={reloadTop} />
+        ) : posts.length === 0 && !isLoading ? (
           <EmptyState
             icon={PenSquare}
             title={isBangla ? 'এই বিভাগে এখনো কোনো পোস্ট নেই' : 'No posts in this view yet'}
@@ -189,22 +236,25 @@ export function FeedPage() {
             }
           />
         ) : (
-          <div className="space-y-4">
-            {visiblePosts.map((post) => (
+          <div className={cn('space-y-4', isLoading && 'opacity-60 pointer-events-none')} aria-busy={isLoading}>
+            {posts.map((post) => (
               <PostCard key={post.id} post={post} />
             ))}
 
-            {hasMore && (
-              <div className="flex justify-center pt-2">
-                <Button
-                  variant="outline"
-                  onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
-                >
-                  {isBangla
-                    ? `আরও পোস্ট দেখুন (${filteredPosts.length - visiblePosts.length}টি বাকি)`
-                    : `Load more posts (${filteredPosts.length - visiblePosts.length} remaining)`}
+            {/* Infinite-scroll sentinel + fallbacks */}
+            <div ref={sentinelRef} aria-hidden="true" className="h-1" />
+            {isLoadingMore && <PostCardSkeleton />}
+            {loadMoreError && !isLoadingMore && (
+              <div className="flex justify-center pt-1">
+                <Button variant="outline" size="sm" onClick={() => loadMoreFeed().catch(() => {})}>
+                  {isBangla ? 'আরও পোস্ট লোড করা যায়নি — আবার চেষ্টা করুন' : 'Could not load more — retry'}
                 </Button>
               </div>
+            )}
+            {!feedHasMore && posts.length > 0 && !isLoading && (
+              <p className="text-center text-xs text-ink-muted py-2">
+                {isBangla ? 'সব পোস্ট দেখা শেষ।' : 'You are all caught up.'}
+              </p>
             )}
           </div>
         )}

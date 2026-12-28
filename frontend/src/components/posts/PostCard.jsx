@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Bookmark,
@@ -20,6 +20,8 @@ import { Badge } from '@/components/common/Badge';
 import { Avatar } from '@/components/common/Avatar';
 import { Button } from '@/components/common/Button';
 import { ReactionPicker } from '@/components/reactions/ReactionPicker';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { cloudinarySrcSet, cloudinaryUrl } from '@/utils/media';
 import { CommentSection } from '@/components/comments/CommentSection';
 import { useFeedStore } from '@/store/useFeedStore';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -43,6 +45,9 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
   const deletePost = useFeedStore((s) => s.deletePost);
   const reportContent = useFeedStore((s) => s.reportContent);
   const loadComments = useFeedStore((s) => s.loadComments);
+  const sharePost = useFeedStore((s) => s.sharePost);
+  const loadReactors = useFeedStore((s) => s.loadReactors);
+  const reactorsState = useFeedStore((s) => s.reactorsByPost[post.id]);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(defaultCommentsOpen);
@@ -51,6 +56,39 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
   const [editDraft, setEditDraft] = useState(post.content);
   const [showReactors, setShowReactors] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState('');
+  const [confirmDeletePost, setConfirmDeletePost] = useState(false);
+  const [isDeletingPost, setIsDeletingPost] = useState(false);
+  const menuRef = useRef(null);
+
+  // Dropdown: close on outside click / Escape (mouse-leave alone left it
+  // stuck open on touch devices).
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (menuRef.current && !menuRef.current.contains(event.target)) setMenuOpen(false);
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
+  // Lightbox: Escape closes.
+  useEffect(() => {
+    if (!lightboxUrl) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setLightboxUrl('');
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [lightboxUrl]);
 
   const isOwner = currentUser?.id === post.author.id;
   const totalReactions = getReactionTotal(post.reactions);
@@ -76,9 +114,34 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
     }
   };
 
-  const handleShare = () => {
-    // No share-count endpoint; sharing copies the post link.
+  const handleShare = async () => {
+    // Record the share server-side, then hand over the link. A failed
+    // count call must not block sharing itself.
+    let counted = true;
+    try {
+      await sharePost(post.id);
+    } catch (error) {
+      counted = false;
+      toast.error(error?.message || (isBangla ? 'শেয়ার গণনা করা যায়নি।' : 'Could not record the share.'));
+    }
+    const url = `${window.location.origin}/posts/${post.id}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ url, title: 'Pathshala CBS' });
+        return;
+      } catch {
+        // User dismissed the sheet or share is unavailable; fall through.
+        if (counted) return;
+      }
+    }
     handleCopyLink();
+  };
+
+  const toggleReactors = () => {
+    setShowReactors((open) => {
+      if (!open && totalReactions > 0) loadReactors(post.id).catch(() => {});
+      return !open;
+    });
   };
 
   const handleSaveEdit = async () => {
@@ -143,11 +206,13 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
               {isBangla ? typeMeta.bn : typeMeta.en}
             </Badge>
 
-            <div className="relative">
+            <div className="relative" ref={menuRef}>
               <button
                 type="button"
                 onClick={() => setMenuOpen((v) => !v)}
                 aria-label="Post actions"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
                 className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-muted cursor-pointer"
               >
                 <MoreHorizontal className="h-4 w-4" />
@@ -155,8 +220,8 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
 
               {menuOpen && (
                 <div
+                  role="menu"
                   className="absolute right-0 top-full mt-1.5 z-30 w-48 rounded-2xl border border-line bg-surface shadow-lg p-1.5 space-y-0.5 text-sm"
-                  onMouseLeave={() => setMenuOpen(false)}
                 >
                   <button
                     type="button"
@@ -212,14 +277,9 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
+                        onClick={() => {
                           setMenuOpen(false);
-                          try {
-                            await deletePost(post.id);
-                            toast.success(isBangla ? 'পোস্ট মুছে ফেলা হয়েছে।' : 'Post deleted.');
-                          } catch (error) {
-                            toast.error(error?.message || 'Delete failed.');
-                          }
+                          setConfirmDeletePost(true);
                         }}
                         className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-danger hover:bg-danger/10 cursor-pointer"
                       >
@@ -332,24 +392,39 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
               post.media.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
             )}
           >
-            {post.media.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setLightboxUrl(item.url)}
-                className="block w-full overflow-hidden rounded-xl border border-line bg-surface-muted cursor-zoom-in"
-              >
-                <img
-                  src={item.url}
-                  alt={item.alt || 'Post media'}
-                  loading="lazy"
+            {post.media.map((item) => {
+              const single = post.media.length === 1;
+              const aspect =
+                single && item.width && item.height
+                  ? { aspectRatio: `${item.width} / ${item.height}` }
+                  : undefined;
+              return (
+                <button
+                  key={item.id || item.publicId || item.url}
+                  type="button"
+                  onClick={() => setLightboxUrl(item.url)}
                   className={cn(
-                    'w-full object-cover hover:scale-[1.02] transition-transform duration-200',
-                    post.media.length === 1 ? 'max-h-[420px]' : 'h-48 sm:h-56'
+                    'block w-full overflow-hidden rounded-xl border border-line bg-surface-muted cursor-zoom-in',
+                    single && 'max-h-[420px]'
                   )}
-                />
-              </button>
-            ))}
+                  style={aspect}
+                >
+                  <img
+                    src={cloudinaryUrl(item.url, 800)}
+                    srcSet={cloudinarySrcSet(item.url)}
+                    sizes={single ? '(max-width: 720px) 100vw, 680px' : '(max-width: 720px) 50vw, 340px'}
+                    alt={item.alt || 'Post media'}
+                    loading="lazy"
+                    width={item.width || undefined}
+                    height={item.height || undefined}
+                    className={cn(
+                      'w-full object-cover hover:scale-[1.02] transition-transform duration-200',
+                      single ? 'max-h-[420px] h-full' : 'h-48 sm:h-56'
+                    )}
+                  />
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -357,7 +432,7 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
           <button
             type="button"
-            onClick={() => setShowReactors((v) => !v)}
+            onClick={toggleReactors}
             className="inline-flex items-center gap-1.5 hover:text-ink cursor-pointer"
           >
             {topReactions.length > 0 && (
@@ -405,12 +480,47 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
                 );
               })}
             </div>
-            {post.reactors?.length > 0 && (
+            {reactorsState?.isLoading ? (
+              <p className="text-ink-muted" role="status">
+                {isBangla ? 'রিঅ্যাকশন লোড হচ্ছে…' : 'Loading reactions…'}
+              </p>
+            ) : reactorsState?.error ? (
               <p className="text-ink-muted">
-                {post.reactors.map((u) => u.fullName).join(', ')}
+                {isBangla ? 'কে রিঅ্যাক্ট করেছেন তা লোড করা যায়নি।' : 'Could not load who reacted.'}{' '}
+                <button
+                  type="button"
+                  onClick={() => loadReactors(post.id).catch(() => {})}
+                  className="font-semibold text-secondary hover:underline cursor-pointer"
+                >
+                  {isBangla ? 'আবার চেষ্টা করুন' : 'Retry'}
+                </button>
+              </p>
+            ) : reactorsState?.items?.length > 0 ? (
+              <ul className="space-y-1.5 max-h-56 overflow-y-auto">
+                {reactorsState.items.map((row) => {
+                  const meta = REACTIONS.find((r) => r.key === row.type);
+                  return (
+                    <li key={row.id || row.user.id} className="flex items-center gap-2">
+                      <Avatar name={row.user.fullName} src={row.user.avatarUrl} size="sm" />
+                      <Link
+                        to={`/members/${row.user.username || row.user.id}`}
+                        className="font-medium text-ink hover:text-secondary truncate"
+                      >
+                        {row.user.fullName || row.user.username}
+                      </Link>
+                      <span aria-label={meta ? (isBangla ? meta.labelBn : meta.labelEn) : row.type}>
+                        {meta?.emoji || '👍'}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : post.reactors?.length > 0 ? (
+              <p className="text-ink-muted">
+                {post.reactors.map((u) => u.user?.fullName || u.fullName).filter(Boolean).join(', ')}
                 {isBangla ? ' এবং আরও অনেকে রিঅ্যাক্ট করেছেন।' : ' and others reacted.'}
               </p>
-            )}
+            ) : null}
           </div>
         )}
 
@@ -503,13 +613,38 @@ export function PostCard({ post, defaultCommentsOpen = false }) {
             <X className="h-5 w-5" />
           </button>
           <img
-            src={lightboxUrl}
+            src={cloudinaryUrl(lightboxUrl, 1600)}
             alt="Full preview"
             className="max-h-[90vh] max-w-[92vw] rounded-2xl object-contain"
             onClick={(e) => e.stopPropagation()}
           />
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDeletePost}
+        title={isBangla ? 'পোস্টটি মুছে ফেলবেন?' : 'Delete this post?'}
+        description={
+          isBangla
+            ? 'মুছে ফেললে পোস্টটি ও এর মন্তব্যগুলো আর ফিরে পাওয়া যাবে না।'
+            : 'This post and its comments will be permanently deleted.'
+        }
+        confirmLabel={isBangla ? 'মুছে ফেলুন' : 'Delete'}
+        isLoading={isDeletingPost}
+        onCancel={() => setConfirmDeletePost(false)}
+        onConfirm={async () => {
+          setIsDeletingPost(true);
+          try {
+            await deletePost(post.id);
+            setConfirmDeletePost(false);
+            toast.success(isBangla ? 'পোস্ট মুছে ফেলা হয়েছে।' : 'Post deleted.');
+          } catch (error) {
+            toast.error(error?.message || 'Delete failed.');
+          } finally {
+            setIsDeletingPost(false);
+          }
+        }}
+      />
     </>
   );
 }

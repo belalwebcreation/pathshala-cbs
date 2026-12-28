@@ -321,6 +321,13 @@ export const adminService = {
       post.isPinned = action === 'pin';
     }
     await post.save();
+    // Keep author postsCount in sync (mirrors postService.deletePost).
+    if (post.status === 'published' && (action === 'remove' || action === 'restore')) {
+      await User.updateOne(
+        { _id: post.authorId },
+        { $inc: { 'stats.postsCount': action === 'remove' ? -1 : 1 } }
+      );
+    }
     const moderationAction = {
       remove: 'post_removed',
       restore: 'post_restored',
@@ -370,6 +377,16 @@ export const adminService = {
       comment.deletedAt = null;
     }
     await comment.save();
+    // Keep post commentCount / author commentsCount / parent replyCount
+    // in sync (mirrors commentService.deleteComment).
+    const delta = action === 'remove' ? -1 : 1;
+    await Promise.all([
+      Post.updateOne({ _id: comment.postId }, { $inc: { commentCount: delta } }),
+      User.updateOne({ _id: comment.authorId }, { $inc: { 'stats.commentsCount': delta } }),
+      ...(comment.parentCommentId
+        ? [Comment.updateOne({ _id: comment.parentCommentId }, { $inc: { replyCount: delta } })]
+        : []),
+    ]);
     await auditAndModerate(
       actor,
       `COMMENT_${action.toUpperCase()}`,

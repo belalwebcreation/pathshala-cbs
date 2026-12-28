@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell,
   Menu,
@@ -27,6 +27,21 @@ import { useFeedStore } from '@/store/useFeedStore';
 export function MemberLayout() {
   const { t, isBangla } = useTranslation();
   const location = useLocation();
+  const navigate = useNavigate();
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Keep the header box in sync when landing on /explore?q=...
+  useEffect(() => {
+    if (location.pathname === ROUTES.EXPLORE) {
+      setSearchQuery(new URLSearchParams(location.search).get('q') || '');
+    }
+  }, [location.pathname, location.search]);
+
+  const handleSearchSubmit = (event) => {
+    event.preventDefault();
+    const q = searchQuery.trim();
+    navigate(q ? `${ROUTES.EXPLORE}?q=${encodeURIComponent(q)}` : ROUTES.EXPLORE);
+  };
   const user = useAuthStore((s) => s.user);
   const unreadNotifications = useMemberStore((s) => s.unreadNotificationCount);
   const announcements = useFeedStore((s) => s.posts).filter((post) => post.postType === 'announcement').slice(0, 3);
@@ -58,7 +73,7 @@ export function MemberLayout() {
             <BrandLogo to={ROUTES.FEED} compact={false} className="shrink-0 [&>span:last-child]:hidden min-[480px]:[&>span:last-child]:flex" />
           </div>
 
-          <div className="hidden md:flex flex-1 max-w-md mx-4">
+          <form onSubmit={handleSearchSubmit} className="hidden md:flex flex-1 max-w-md mx-4" role="search">
             <label className="relative w-full">
               <span className="sr-only">{t.actions.searchPlaceholder}</span>
               <Search
@@ -67,13 +82,22 @@ export function MemberLayout() {
               />
               <input
                 type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder={t.actions.searchPlaceholder}
                 className="w-full h-10 pl-10 pr-4 rounded-xl border border-line bg-bg text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/40 focus:border-secondary transition"
               />
             </label>
-          </div>
+          </form>
 
           <div className="flex items-center gap-2">
+            <Link
+              to={ROUTES.EXPLORE}
+              aria-label={t.actions.searchPlaceholder}
+              className="md:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:text-ink hover:bg-surface-muted transition-colors"
+            >
+              <Search className="h-4 w-4" />
+            </Link>
             <Link
               to={ROUTES.NOTIFICATIONS}
               aria-label={t.nav.notifications}

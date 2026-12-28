@@ -19,5 +19,7 @@ const bookmarkSchema = new mongoose.Schema(
 );
 
 bookmarkSchema.index({ userId: 1, postId: 1 }, { unique: true });
+// Saved-feed cursor pagination, newest saved first
+bookmarkSchema.index({ userId: 1, createdAt: -1, _id: -1 });
 
 export const Bookmark = mongoose.model('Bookmark', bookmarkSchema);
