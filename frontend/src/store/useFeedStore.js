@@ -238,9 +238,17 @@ function withoutComments(comments, ids) {
  * list or null bookMeta means the editor cleared them and must win.
  */
 function mergePatchedPost(local, patched) {
+  // Editing never unpins: a PATCH response that omits the pin fields
+  // (normalized to false) must not drop a pinned group post's pin.
+  // Pin state only changes through the pin endpoints.
+  const pinned = Boolean(
+    local.isPinned || local.pinnedInGroup || patched.isPinned || patched.pinnedInGroup
+  );
   return {
     ...local,
     ...patched,
+    isPinned: pinned,
+    pinnedInGroup: pinned,
     author: local.author?.fullName ? local.author : patched.author,
     comments: local.comments,
     media: patched.media !== undefined ? patched.media : local.media,
@@ -759,7 +767,13 @@ export const useFeedStore = create((set, get) => ({
 
   togglePinPost: async (postId) => {
     const { isPinned } = await postsApi.togglePin(postId);
-    set((state) => mapPostEverywhere(state, postId, (p) => ({ ...p, isPinned })));
+    set((state) =>
+      mapPostEverywhere(state, postId, (p) => ({
+        ...p,
+        isPinned,
+        pinnedInGroup: isPinned,
+      }))
+    );
     return isPinned;
   },
 

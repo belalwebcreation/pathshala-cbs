@@ -40,7 +40,7 @@ function formatSize(bytes) {
  * file + in-browser voice recording. Files upload directly from the
  * browser to the sender's personal Google Drive (no server bandwidth).
  */
-export function AttachmentControls({ conversationId, isBangla, compact = false, caption = '', onSent }) {
+export function AttachmentControls({ conversationId, isBangla, compact = false, caption = '', onSent, disabled = false }) {
   const storage = useMessagingStore((s) => s.storage);
   const loadStorage = useMessagingStore((s) => s.loadStorage);
   const sendMediaMessage = useMessagingStore((s) => s.sendMediaMessage);
@@ -60,6 +60,12 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
   const pendingRef = useRef(null);
   pendingRef.current = pending;
   useEffect(() => { loadStorage().catch(() => {}); }, [loadStorage]);
+  useEffect(() => {
+    if (disabled) {
+      setMenuOpen(false);
+      setDrivePrompt(false);
+    }
+  }, [disabled]);
   useEffect(() => () => {
     clearInterval(timerRef.current);
     if (pendingRef.current?.previewUrl) URL.revokeObjectURL(pendingRef.current.previewUrl);
@@ -75,6 +81,7 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
   };
 
   const pick = (accept) => {
+    if (disabled) return;
     setMenuOpen(false);
     if (!requireDrive()) return;
     if (fileInputRef.current) {
@@ -106,7 +113,7 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
   };
 
   const sendPending = async () => {
-    if (!pending || !conversationId || progress !== null) return;
+    if (disabled || !pending || !conversationId || progress !== null) return;
     setProgress(0);
     try {
       await sendMediaMessage(conversationId, pending.file, pending.type, caption, {
@@ -130,6 +137,7 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
   };
 
   const startRecording = async () => {
+    if (disabled) return;
     setMenuOpen(false);
     if (!requireDrive()) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -200,7 +208,7 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
 
   return (
     <>
-      <input ref={fileInputRef} type="file" className="sr-only" aria-label="Attach file" onChange={onFile} />
+      <input ref={fileInputRef} type="file" className="sr-only" aria-label="Attach file" onChange={onFile} disabled={disabled} />
 
       {/* Pending preview + progress bar */}
       {(pending || recording) && (
@@ -255,7 +263,7 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
                     <X className="h-4 w-4" />
                   </button>
                 )}
-                <button type="button" onClick={sendPending} disabled={progress !== null}
+                <button type="button" onClick={sendPending} disabled={disabled || progress !== null}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[#0084FF] px-3.5 py-2 text-sm font-semibold text-white disabled:opacity-60 cursor-pointer">
                   <Send className="h-3.5 w-3.5" />
                   {progress !== null ? `${progress}%` : isBangla ? 'পাঠান' : 'Send'}
@@ -317,23 +325,23 @@ export function AttachmentControls({ conversationId, isBangla, compact = false, 
             </button>
           </div>
         )}
-        <button type="button" onClick={() => setMenuOpen((v) => !v)}
+        <button type="button" onClick={() => setMenuOpen((v) => !v)} disabled={disabled}
           aria-label={isBangla ? 'ছবি বা ফাইল যোগ করুন' : 'Attach photo or file'}
-          className="h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] inline-flex items-center justify-center cursor-pointer">
+          className="h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">
           <Plus className={cn('h-6 w-6 transition-transform', menuOpen && 'rotate-45')} />
         </button>
       </div>
 
       {!compact && (
         <>
-          <button type="button" onClick={() => pick('image/jpeg,image/png,image/webp,image/gif')}
+          <button type="button" onClick={() => pick('image/jpeg,image/png,image/webp,image/gif')} disabled={disabled}
             aria-label={isBangla ? 'ছবি পাঠান' : 'Send photo'}
-            className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer">
+            className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">
             <ImagePlus className="h-5 w-5" />
           </button>
-          <button type="button" onClick={startRecording}
+          <button type="button" onClick={startRecording} disabled={disabled}
             aria-label={isBangla ? 'ভয়েস রেকর্ড করুন' : 'Record voice'}
-            className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer">
+            className="hidden sm:inline-flex h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">
             <Mic className="h-5 w-5" />
           </button>
         </>

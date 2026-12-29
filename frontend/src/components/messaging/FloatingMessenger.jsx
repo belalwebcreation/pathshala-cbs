@@ -3,6 +3,11 @@ import { useLocation } from 'react-router-dom';
 import { Forward, Minus, Pencil, Reply, RotateCcw, Search, Send, Smile, SquarePen, ThumbsUp, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { AttachmentControls } from '@/components/messaging/AttachmentControls';
+import {
+  composerRoleUnknown,
+  isComposerBlocked,
+} from '@/components/messaging/composerAccess';
+import { OnlyAdminsNotice } from '@/components/messaging/OnlyAdminsNotice';
 import { InlineAttachment } from '@/components/messaging/InlineMedia';
 import { Avatar } from '@/components/common/Avatar';
 import { useMessagingStore } from '@/store/useMessagingStore';
@@ -41,6 +46,8 @@ function ChatWindow({ conversation, focused, isBangla }) {
   const [editing, setEditing] = useState(null);
   const [forwardingMessage, setForwardingMessage] = useState(null);
   const [forwardBusyId, setForwardBusyId] = useState(null);
+  const currentUserId = useMessagingStore((s) => s.currentUserId);
+  const loadConversationDetail = useMessagingStore((s) => s.loadConversationDetail);
   const allConversations = useMessagingStore((s) => s.conversations);
   const forwardMessage = useMessagingStore((s) => s.forwardMessage);
   const toggleMessageReaction = useMessagingStore((s) => s.toggleMessageReaction);
@@ -67,12 +74,24 @@ function ChatWindow({ conversation, focused, isBangla }) {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [conversation.messages?.length, conversation.typing]);
 
+  // Only-admins-can-send groups: non-admin members get a disabled
+  // composer + notice. Resolve an unknown role via the detail payload.
+  const composerBlocked = isComposerBlocked(conversation, currentUserId);
+  const detailAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (detailAttemptedRef.current) return;
+    if (!composerRoleUnknown(conversation, currentUserId)) return;
+    detailAttemptedRef.current = true;
+    loadConversationDetail(id).catch(() => {});
+  }, [conversation, currentUserId, id, loadConversationDetail]);
+
   const focus = () => {
     focusChat(id);
     setActiveConversation(id);
   };
 
   const sendContent = async (content) => {
+    if (isComposerBlocked(conversation, currentUserId)) return;
     if (editing) {
       await editMessage(id, editing.id, content);
       setEditing(null);
@@ -112,6 +131,7 @@ function ChatWindow({ conversation, focused, isBangla }) {
   };
 
   const onType = (value) => {
+    if (isComposerBlocked(conversation, currentUserId)) return;
     setText(value);
     const socket = getSocket();
     if (!socket.connected) return;
@@ -289,8 +309,11 @@ function ChatWindow({ conversation, focused, isBangla }) {
             className="h-6 w-6 rounded-full hover:bg-surface-muted inline-flex items-center justify-center cursor-pointer"><X className="h-3.5 w-3.5" /></button>
         </div>
       )}
+      {composerBlocked && (
+        <OnlyAdminsNotice className="border-t border-line bg-surface pb-0 pt-2" />
+      )}
       <div className="relative flex items-end gap-1 p-2 border-t border-line bg-surface">
-        <AttachmentControls conversationId={id} isBangla={isBangla} compact caption={text.trim()} onSent={() => setText('')} />
+        <AttachmentControls conversationId={id} isBangla={isBangla} compact caption={text.trim()} onSent={() => setText('')} disabled={composerBlocked} />
         <div className="relative flex-1">
           <input
             value={text}
@@ -298,13 +321,15 @@ function ChatWindow({ conversation, focused, isBangla }) {
             onFocus={focus}
             onKeyDown={(e) => e.key === 'Enter' && send()}
             placeholder={isBangla ? 'মেসেজ…' : 'Message…'}
-            className="w-full h-9 pl-3 pr-9 rounded-full bg-surface-muted text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-[#0084FF]/40"
+            disabled={composerBlocked}
+            aria-label={isBangla ? 'বার্তা লিখুন' : 'Write a message'}
+            className="w-full h-9 pl-3 pr-9 rounded-full bg-surface-muted text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-[#0084FF]/40 disabled:opacity-50 disabled:cursor-not-allowed"
           />
-          <button type="button" aria-label="Emoji" onClick={() => setEmojiOpen((v) => !v)}
-            className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7 rounded-full text-[#0084FF] inline-flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
+          <button type="button" aria-label="Emoji" disabled={composerBlocked} onClick={() => setEmojiOpen((v) => !v)}
+            className="absolute right-1 top-1/2 -translate-y-1/2 h-7 w-7 rounded-full text-[#0084FF] inline-flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
             <Smile className="h-5 w-5" />
           </button>
-          {emojiOpen && (
+          {emojiOpen && !composerBlocked && (
             <div className="absolute bottom-11 right-0 z-10 grid grid-cols-6 gap-0.5 rounded-2xl border border-line bg-surface p-2 shadow-2xl">
               {EMOJIS.map((e) => (
                 <button key={e} type="button" aria-label={e}
@@ -315,13 +340,13 @@ function ChatWindow({ conversation, focused, isBangla }) {
           )}
         </div>
         {text.trim() ? (
-          <button type="button" onClick={send} aria-label={isBangla ? 'পাঠান' : 'Send'}
-            className="h-9 w-9 shrink-0 rounded-full text-[#0084FF] inline-flex items-center justify-center hover:bg-surface-muted cursor-pointer">
+          <button type="button" onClick={send} disabled={composerBlocked} aria-label={isBangla ? 'পাঠান' : 'Send'}
+            className="h-9 w-9 shrink-0 rounded-full text-[#0084FF] inline-flex items-center justify-center hover:bg-surface-muted cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
             <Send className="h-5 w-5" />
           </button>
         ) : (
-          <button type="button" onClick={() => sendContent('👍').catch(() => {})} aria-label={isBangla ? 'লাইক পাঠান' : 'Send thumbs up'}
-            className="h-9 w-9 shrink-0 rounded-full text-[#0084FF] inline-flex items-center justify-center hover:bg-surface-muted cursor-pointer">
+          <button type="button" onClick={() => sendContent('👍').catch(() => {})} disabled={composerBlocked} aria-label={isBangla ? 'লাইক পাঠান' : 'Send thumbs up'}
+            className="h-9 w-9 shrink-0 rounded-full text-[#0084FF] inline-flex items-center justify-center hover:bg-surface-muted cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
             <ThumbsUp className="h-5 w-5 fill-current" />
           </button>
         )}

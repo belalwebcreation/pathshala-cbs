@@ -258,6 +258,26 @@ async function assertParticipant(conversationId, userId) {
   return participant;
 }
 
+/**
+ * Viewer fields for a conversation payload so clients can disable
+ * the composer without scanning participants: viewerRole/myRole is
+ * the viewer's participant role ('admin' | 'member'), canSend is
+ * false exactly when a group has onlyAdminsCanSend and the viewer
+ * is not a group admin (the same gate sendMessage enforces).
+ */
+export function conversationViewerFields(conversation, viewerRole) {
+  const role = viewerRole || null;
+  return {
+    viewerRole: role,
+    myRole: role,
+    canSend: !(
+      conversation?.type === 'group' &&
+      conversation?.onlyAdminsCanSend &&
+      role !== 'admin'
+    ),
+  };
+}
+
 /** Block + allowMessages gate for every private-chat action. */
 export async function assertPrivateChatAllowed(userA, userB) {
   if (!userA || !userB || String(userA) === String(userB)) return;
@@ -547,6 +567,7 @@ export const messagingService = {
     const total = result?.total?.[0]?.count || 0;
     const pageItems = (result?.items || []).map((row) => ({
       ...row.conv,
+      ...conversationViewerFields(row.conv, row.role),
       membership: {
         role: row.role,
         isPinned: row.isPinned,
@@ -595,11 +616,12 @@ export const messagingService = {
       throw followBackRequiredError();
     }
 
-    return ensureDirectConversation(userId, recipientId);
+    const conversation = await ensureDirectConversation(userId, recipientId);
+    return { ...conversation, ...conversationViewerFields(conversation, 'member') };
   },
 
   async getConversationDetail(conversationId, userId) {
-    await assertParticipant(conversationId, userId);
+    const viewerParticipant = await assertParticipant(conversationId, userId);
     const [conversation, participants] = await Promise.all([
       Conversation.findById(conversationId).lean(),
       ConversationParticipant.find({ conversationId, leftAt: null })
@@ -607,7 +629,12 @@ export const messagingService = {
         .lean(),
     ]);
     if (!conversation) throw ApiError.notFound('Conversation not found');
-    return { conversation, participants: participants.map(applyPresencePrivacy) };
+    const viewerFields = conversationViewerFields(conversation, viewerParticipant.role);
+    return {
+      conversation: { ...conversation, ...viewerFields },
+      participants: participants.map(applyPresencePrivacy),
+      ...viewerFields,
+    };
   },
 
   async listMessages(conversationId, userId, { page = 1, limit = 30, before = null } = {}) {
@@ -1125,7 +1152,8 @@ export const messagingService = {
         'group'
       );
     }
-    return group;
+    const groupObj = typeof group.toObject === 'function' ? group.toObject() : group;
+    return { ...groupObj, ...conversationViewerFields(groupObj, 'admin') };
   },
 
   async updateGroup(groupId, userId, updates) {
@@ -1144,8 +1172,9 @@ export const messagingService = {
       { new: true }
     ).lean();
     if (!updated) throw ApiError.notFound('Group not found');
-    emitToConversation(groupId, 'group:updated', { group: updated });
-    return updated;
+    const shaped = { ...updated, ...conversationViewerFields(updated, member.role) };
+    emitToConversation(groupId, 'group:updated', { group: shaped });
+    return shaped;
   },
 
   /**

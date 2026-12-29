@@ -22,6 +22,11 @@ import { ConversationSidebar } from '@/components/messaging/ConversationSidebar'
 import { MessageBubble } from '@/components/messaging/MessageBubble';
 import { ChatInfoDrawer } from '@/components/messaging/ChatInfoDrawer';
 import { AttachmentControls } from '@/components/messaging/AttachmentControls';
+import {
+  composerRoleUnknown,
+  isComposerBlocked,
+} from '@/components/messaging/composerAccess';
+import { OnlyAdminsNotice } from '@/components/messaging/OnlyAdminsNotice';
 import { useMessagingStore } from '@/store/useMessagingStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
@@ -219,7 +224,7 @@ export function MessagingPage() {
 
   const handleSend = async (e) => {
     e?.preventDefault();
-    if (!activeConversation) return;
+    if (!activeConversation || isComposerBlocked(activeConversation, currentUserId)) return;
     const trimmed = messageText.trim();
     if (!trimmed) return;
 
@@ -258,13 +263,14 @@ export function MessagingPage() {
   };
 
   const handleQuickLike = () => {
-    if (!activeConversation) return;
+    if (!activeConversation || isComposerBlocked(activeConversation, currentUserId)) return;
     sendMessage(activeConversation.id, { content: '👍', type: 'text' }).catch(
       (error) => reportSendError(error, 'Failed.')
     );
   };
 
   const handleTyping = (value) => {
+    if (isComposerBlocked(activeConversation, currentUserId)) return;
     setMessageText(value);
     if (activeConversation) setDraft(activeConversation.id, value);
     if (!activeConversation) return;
@@ -276,6 +282,17 @@ export function MessagingPage() {
       socket.emit('typing:stop', { conversationId: activeConversation.id });
     }, 2000);
   };
+
+  // Only-admins-can-send groups: non-admin members get a disabled
+  // composer + notice instead of a send that errors.
+  const composerBlocked = isComposerBlocked(activeConversation, currentUserId);
+  const detailAttemptedRef = useRef('');
+  useEffect(() => {
+    if (!activeConversation || !composerRoleUnknown(activeConversation, currentUserId)) return;
+    if (detailAttemptedRef.current === activeConversation.id) return;
+    detailAttemptedRef.current = activeConversation.id;
+    loadConversationDetail(activeConversation.id).catch(() => {});
+  }, [activeConversation, currentUserId, loadConversationDetail]);
 
   const activeTitle = activeConversation
     ? activeConversation.type === 'group'
@@ -709,12 +726,14 @@ export function MessagingPage() {
 
               {/* Rounded Messenger-style composer */}
               <div className="px-2 sm:px-3 py-2 bg-surface relative shrink-0">
+                {composerBlocked && <OnlyAdminsNotice className="pb-1.5 pt-0" />}
                 <form onSubmit={handleSend} className="flex items-center gap-2">
                   <AttachmentControls
                     conversationId={activeConversation.id}
                     isBangla={isBangla}
                     caption={messageText.trim()}
                     onSent={() => setMessageText('')}
+                    disabled={composerBlocked}
                   />
 
                   <div className="relative flex-1">
@@ -723,11 +742,12 @@ export function MessagingPage() {
                       value={messageText}
                       onChange={(e) => handleTyping(e.target.value)}
                       placeholder="Aa"
+                      disabled={composerBlocked}
                       aria-label={isBangla ? 'বার্তা লিখুন' : 'Write a message'}
-                      className="w-full h-10 pl-4 pr-11 rounded-full bg-[#F0F2F5] dark:bg-[#3A3B3C] text-[15px] text-ink placeholder:text-ink-muted focus:outline-none"
+                      className="w-full h-10 pl-4 pr-11 rounded-full bg-[#F0F2F5] dark:bg-[#3A3B3C] text-[15px] text-ink placeholder:text-ink-muted focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                     />
-                    <button type="button" onClick={() => setEmojiOpen((v) => !v)} aria-label="Emoji" className="absolute right-1.5 top-1/2 -translate-y-1/2 h-8 w-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#0084FF] inline-flex items-center justify-center cursor-pointer"><Smile className="h-5 w-5" /></button>
-                    {emojiOpen && (
+                    <button type="button" onClick={() => setEmojiOpen((v) => !v)} disabled={composerBlocked} aria-label="Emoji" className="absolute right-1.5 top-1/2 -translate-y-1/2 h-8 w-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#0084FF] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"><Smile className="h-5 w-5" /></button>
+                    {emojiOpen && !composerBlocked && (
                       <div onMouseLeave={() => setEmojiOpen(false)} className="absolute bottom-full right-0 mb-2 z-30 grid grid-cols-6 gap-0.5 rounded-2xl border border-line bg-surface shadow-xl p-2">
                         {['😀','😂','❤️','👍','😮','😢','😡','🎉','🙏','🔥','💡','📚'].map((e) => (
                           <button key={e} type="button" onClick={() => { handleTyping(messageText + e); setEmojiOpen(false); }} className="h-9 w-9 rounded-full hover:bg-surface-muted hover:scale-125 transition-transform text-lg cursor-pointer">{e}</button>
@@ -739,8 +759,9 @@ export function MessagingPage() {
                   {messageText.trim() ? (
                     <button
                       type="submit"
+                      disabled={composerBlocked}
                       aria-label="Send message"
-                      className="h-9 w-9 rounded-full text-[#0084FF] hover:bg-[#E7F3FF] dark:hover:bg-white/10 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      className="h-9 w-9 rounded-full text-[#0084FF] hover:bg-[#E7F3FF] dark:hover:bg-white/10 inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <Send className="h-5 w-5" />
                     </button>
@@ -748,8 +769,9 @@ export function MessagingPage() {
                     <button
                       type="button"
                       onClick={handleQuickLike}
+                      disabled={composerBlocked}
                       aria-label="Send thumbs up"
-                      className="h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      className="h-9 w-9 rounded-full hover:bg-surface-muted text-[#0084FF] inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <ThumbsUp className="h-6 w-6 fill-[#0084FF]" />
                     </button>

@@ -144,6 +144,15 @@ export function normalizeComment(comment) {
     likedByMe: Boolean(comment.likedByMe),
     replies: (comment.replies || []).map(normalizeComment),
     deletedAt: comment.deletedAt || null,
+    // Community-group moderation fields (undefined = payload did not
+    // say; null viewerGroupRole = known non-member). Preserved so
+    // group owner/admin/moderator delete buttons can render.
+    canDelete: typeof comment.canDelete === 'boolean' ? comment.canDelete : undefined,
+    viewerGroupRole:
+      comment.viewerGroupRole ?? comment.groupViewerRole ?? comment.myGroupRole ?? undefined,
+    authorGroupRole:
+      comment.authorGroupRole ?? comment.groupAuthorRole ?? comment.authorRoleInGroup ?? undefined,
+    groupId: idOf(comment.groupId) || idOf(comment.communityGroupId) || '',
     postAuthor: postAuthor?.fullName ? postAuthor : null,
     postContent: post?.content || '',
   };
@@ -165,6 +174,43 @@ export function normalizeReactor(row) {
 export function normalizePost(post) {
   if (!post) return null;
   const counts = post.reactionCounts || post.reactions || {};
+  // Community-group provenance: a public group post can appear in the
+  // feed of a non-member. Keep group identity + viewer membership /
+  // role / delete flags (undefined = payload did not say, so member
+  // UI is never hidden on a guess; null role/status = known
+  // non-member) instead of dropping them here.
+  const rawGroup =
+    (post.group && typeof post.group === 'object' ? post.group : null) ||
+    (post.communityGroup && typeof post.communityGroup === 'object'
+      ? post.communityGroup
+      : null) ||
+    (post.groupId && typeof post.groupId === 'object' ? post.groupId : null) ||
+    (post.communityGroupId && typeof post.communityGroupId === 'object'
+      ? post.communityGroupId
+      : null);
+  const groupId =
+    idOf(rawGroup) || idOf(post.groupId) || idOf(post.communityGroupId) || '';
+  const groupSlug = post.groupSlug || post.communityGroupSlug || rawGroup?.slug || '';
+  const groupName = post.groupName || post.communityGroupName || rawGroup?.name || '';
+  const group =
+    groupId || groupSlug || groupName
+      ? {
+          id: groupId,
+          slug: groupSlug,
+          name: groupName,
+          privacy: rawGroup?.privacy || post.groupPrivacy || undefined,
+          ownerId: idOf(rawGroup?.ownerId) || idOf(post.groupOwnerId) || '',
+          viewerRole: rawGroup?.viewerRole ?? rawGroup?.viewerGroupRole ?? undefined,
+          myRole: rawGroup?.myRole ?? undefined,
+          myStatus: rawGroup?.myStatus ?? rawGroup?.viewerStatus ?? undefined,
+          isMember:
+            typeof rawGroup?.isMember === 'boolean'
+              ? rawGroup.isMember
+              : typeof rawGroup?.viewerIsMember === 'boolean'
+                ? rawGroup.viewerIsMember
+                : undefined,
+        }
+      : null;
   const reactions = Object.fromEntries(REACTION_KEYS.map((k) => [k, counts[k] || 0]));
   return {
     id: idOf(post),
@@ -213,6 +259,35 @@ export function normalizePost(post) {
     commentCount: post.commentCount ?? (post.comments || []).length,
     comments: (post.comments || []).map(normalizeComment),
     deletedAt: post.deletedAt || null,
+    group,
+    communityGroup: group,
+    groupId,
+    communityGroupId: groupId,
+    groupSlug,
+    groupName,
+    groupOwnerId: group?.ownerId || '',
+    viewerGroupRole:
+      post.viewerGroupRole ?? post.groupViewerRole ?? post.myGroupRole ??
+      group?.viewerRole ?? group?.myRole ?? undefined,
+    authorGroupRole:
+      post.authorGroupRole ?? post.groupAuthorRole ?? post.authorRoleInGroup ?? undefined,
+    canDelete: typeof post.canDelete === 'boolean' ? post.canDelete : undefined,
+    isGroupMember:
+      typeof post.isGroupMember === 'boolean'
+        ? post.isGroupMember
+        : typeof post.viewerIsMember === 'boolean'
+          ? post.viewerIsMember
+          : typeof post.viewerIsGroupMember === 'boolean'
+            ? post.viewerIsGroupMember
+            : typeof post.isMember === 'boolean'
+              ? post.isMember
+              : group?.isMember,
+    viewerGroupStatus:
+      post.viewerGroupStatus ?? post.myGroupStatus ?? post.viewerMembershipStatus ??
+      group?.myStatus ?? undefined,
+    canInteract: typeof post.canInteract === 'boolean' ? post.canInteract : undefined,
+    canReact: typeof post.canReact === 'boolean' ? post.canReact : undefined,
+    canComment: typeof post.canComment === 'boolean' ? post.canComment : undefined,
   };
 }
 
@@ -478,8 +553,8 @@ export function normalizeMessage(message, currentUserId = '') {
 export function normalizeConversation(conversation, { currentUserId = '', participants = null } = {}) {
   if (!conversation) return null;
   const membership = conversation.membership || {};
-  const members = (participants || conversation.participants || []).map((p) => {
-    const user = authorOf(p.userId);
+  const members = (participants || conversation.participants || conversation.members || []).map((p) => {
+    const user = authorOf(p.userId || p.user || p);
     return {
       id: user.id,
       fullName: user.fullName,
@@ -501,7 +576,23 @@ export function normalizeConversation(conversation, { currentUserId = '', partic
     description: conversation.description || '',
     announcement: conversation.announcement || '',
     avatarUrl: conversation.avatarUrl || '',
-    onlyAdminsCanSend: Boolean(conversation.onlyAdminsCanSend),
+    // Undefined (not false) when a thinner payload omits it, so a
+    // merge never wipes a known only-admins restriction.
+    onlyAdminsCanSend:
+      conversation.onlyAdminsCanSend != null
+        ? Boolean(conversation.onlyAdminsCanSend)
+        : undefined,
+    myRole:
+      conversation.myRole ?? conversation.viewerRole ?? membership.role ?? undefined,
+    viewerRole:
+      conversation.viewerRole ?? conversation.myRole ?? membership.role ?? undefined,
+    canSend: typeof conversation.canSend === 'boolean' ? conversation.canSend : undefined,
+    isGroupAdmin:
+      typeof conversation.isGroupAdmin === 'boolean'
+        ? conversation.isGroupAdmin
+        : typeof conversation.isAdmin === 'boolean'
+          ? conversation.isAdmin
+          : undefined,
     inviteEnabled: conversation.inviteEnabled !== false,
     participant: other
       ? {
@@ -1311,8 +1402,12 @@ export function normalizeCommunityGroup(group) {
       group.memberCount ??
       group.membersCount ??
       (Array.isArray(group.members) ? group.members.length : 0),
-    myRole: group.myRole || null,
-    myStatus: group.myStatus || null,
+    myRole:
+      group.myRole || group.viewerRole || group.viewerGroupRole ||
+      group.membership?.role || null,
+    myStatus:
+      group.myStatus || group.viewerStatus || group.viewerGroupStatus ||
+      group.membership?.status || null,
     // Owner id is a bare string in the group payload; the populated
     // object form is kept separately when present.
     ownerId,

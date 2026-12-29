@@ -932,10 +932,21 @@ export function CommunityGroupDetailPage() {
       slicePosts
         .filter((p) => p.status !== 'pending')
         .sort((a, b) => {
-          if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+          const aPinned = Boolean(a.isPinned || a.pinnedInGroup);
+          const bPinned = Boolean(b.isPinned || b.pinnedInGroup);
+          if (aPinned !== bPinned) return aPinned ? -1 : 1;
           return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
         }),
     [slicePosts]
+  );
+  // Author group roles (from the loaded member list) so PostCard /
+  // CommentSection can respect the moderation hierarchy.
+  const groupMemberRoles = useMemo(
+    () =>
+      Object.fromEntries(
+        (activeMembers?.items || []).map((m) => [String(m.id), m.role])
+      ),
+    [activeMembers]
   );
   const pendingPosts = useMemo(
     () =>
@@ -1208,7 +1219,17 @@ export function CommunityGroupDetailPage() {
       // The approve response carries no comment thread; never let its
       // empty comments[] wipe the locally loaded one.
       const { comments: _ignored, ...updatedFields } = updated?.id ? updated : {};
-      patchPostEverywhere(post.id, { ...updatedFields, status: 'published' });
+      patchPostEverywhere(post.id, (p) => {
+        const pinned = Boolean(
+          p.isPinned || p.pinnedInGroup || updatedFields.isPinned || updatedFields.pinnedInGroup
+        );
+        return {
+          ...updatedFields,
+          status: 'published',
+          isPinned: pinned,
+          pinnedInGroup: pinned,
+        };
+      });
       setPendingMeta((prev) => ({ ...prev, total: Math.max(0, prev.total - 1) }));
       toast.success(isBangla ? 'পোস্ট অনুমোদিত ও প্রকাশিত হয়েছে।' : 'Post approved and published.');
     } catch (err) {
@@ -1629,6 +1650,10 @@ export function CommunityGroupDetailPage() {
         canPin={mod && !pending}
         onTogglePin={handleTogglePin}
         onReport={(p) => setReportTarget({ type: 'post', post: p })}
+        groupViewerRole={active ? (owner ? 'owner' : group.myRole || 'member') : null}
+        groupOwnerId={group.ownerId}
+        groupMemberRoles={groupMemberRoles}
+        isGroupMember={active}
       />
       {pending && mod && (
         <div className="flex flex-wrap items-center gap-2 px-1">

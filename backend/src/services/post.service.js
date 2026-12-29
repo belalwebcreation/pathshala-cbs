@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import { MEMBER_STATUS } from '../constants/index.js';
 import { Bookmark } from '../models/Bookmark.js';
+import { CommunityGroup } from '../models/CommunityGroup.js';
+import { CommunityGroupMember } from '../models/CommunityGroupMember.js';
 import { Follow } from '../models/Follow.js';
 import { Post } from '../models/Post.js';
 import { PostMedia } from '../models/PostMedia.js';
@@ -18,6 +20,7 @@ import {
   assertPostingAllowed,
   getFollowingIds,
   getGroupMembership,
+  groupViewerFlags,
   groupVisibilityConditionForViewer,
   hiddenAuthorConditions,
   isActiveGroupAdmin,
@@ -25,6 +28,8 @@ import {
   loadViewablePost,
   normalizeViewer,
   privateGroupMemberIdsAmong,
+  recordGroupModerationDelete,
+  resolveGroupDeletePermission,
   visibilityCondition,
 } from './feedAccess.service.js';
 import { createNotification } from './notification.service.js';
@@ -32,17 +37,117 @@ import { adjustReactionsReceived } from './userStats.service.js';
 import { emitToPost, emitToUsers, getOnlineUsers } from '../sockets/index.js';
 import { logger } from '../utils/logger.js';
 
-export async function withViewerState(posts, viewerId) {
-  const list = Array.isArray(posts) ? posts : [posts];
-  if (!viewerId || !list.length) return list.map(p=>({...withMedia(p), myReaction:null, isBookmarked:false}));
-  const ids=list.map(p=>p._id);
-  const [reactions, bookmarks]=await Promise.all([
-    Reaction.find({postId:{$in:ids},userId:viewerId}).select('postId type').lean(),
-    Bookmark.find({postId:{$in:ids},userId:viewerId}).select('postId').lean(),
+const authorIdString = (post) =>
+  post?.authorId ? String(post.authorId._id || post.authorId) : null;
+const groupIdString = (post) =>
+  post?.groupId ? String(post.groupId._id || post.groupId) : null;
+
+/**
+ * Group context for post payloads, batched (3 queries total, only
+ * when a group post is present): the group summary clients need for
+ * a Join button on public-group posts, plus the viewer's membership
+ * and each author's membership for canDelete/canModerate. Returns a
+ * Map postId -> { group, viewerGroupRole, viewerGroupStatus,
+ * viewerIsGroupMember, canDelete, canModerate }.
+ */
+async function groupContextByPostId(list, viewer) {
+  const v = normalizeViewer(viewer);
+  const groupPosts = list.filter((p) => groupIdString(p));
+  const context = new Map();
+  if (!groupPosts.length) return context;
+  const groupIds = [...new Set(groupPosts.map(groupIdString))];
+  const authorIds = [...new Set(groupPosts.map(authorIdString).filter(Boolean))];
+  const [groups, viewerMemberships, authorMemberships] = await Promise.all([
+    CommunityGroup.find({ _id: { $in: groupIds } })
+      .select('slug name privacy owner')
+      .lean(),
+    v
+      ? CommunityGroupMember.find({ group: { $in: groupIds }, user: v.id })
+          .select('group role status')
+          .lean()
+      : Promise.resolve([]),
+    authorIds.length
+      ? CommunityGroupMember.find({ group: { $in: groupIds }, user: { $in: authorIds } })
+          .select('group user role status')
+          .lean()
+      : Promise.resolve([]),
   ]);
-  const rMap=new Map(reactions.map(r=>[String(r.postId),r.type]));
-  const bSet=new Set(bookmarks.map(b=>String(b.postId)));
-  return list.map(p=>({...withMedia(p), myReaction:rMap.get(String(p._id))||null, isBookmarked:bSet.has(String(p._id))}));
+  const groupById = new Map(groups.map((g) => [String(g._id), g]));
+  const viewerByGroup = new Map(
+    viewerMemberships.map((m) => [String(m.group?._id || m.group), m])
+  );
+  const authorByGroupUser = new Map(
+    authorMemberships.map((m) => [
+      `${String(m.group?._id || m.group)}:${String(m.user?._id || m.user)}`,
+      m,
+    ])
+  );
+  for (const post of groupPosts) {
+    const groupId = groupIdString(post);
+    const group = groupById.get(groupId) || null;
+    const authorId = authorIdString(post);
+    context.set(String(post._id), {
+      group: group
+        ? {
+            id: String(group._id),
+            slug: group.slug,
+            name: group.name,
+            privacy: group.privacy,
+          }
+        : { id: groupId, slug: null, name: null, privacy: post.groupPrivacy || null },
+      ...groupViewerFlags({
+        viewer: v,
+        authorId,
+        viewerMembership: viewerByGroup.get(groupId) || null,
+        authorMembership: authorByGroupUser.get(`${groupId}:${authorId}`) || null,
+        group,
+      }),
+    });
+  }
+  return context;
+}
+
+/**
+ * Attach viewer state to post payloads: myReaction/isBookmarked plus
+ * group context. Every post carries group (null for main-feed posts),
+ * viewerGroupRole, viewerGroupStatus, viewerIsGroupMember,
+ * canDelete and canModerate, so clients never guess membership or
+ * moderation rights. `viewer` may be a viewer object ({id, role}) or
+ * a bare id (site-moderator canDelete then needs the object form).
+ */
+export async function withViewerState(posts, viewer) {
+  const list = Array.isArray(posts) ? posts : [posts];
+  const v = normalizeViewer(viewer);
+  const groupContext = await groupContextByPostId(list, v);
+  const decorate = (p, extra) => {
+    const groupFields = groupContext.get(String(p._id)) || {
+      group: null,
+      viewerGroupRole: null,
+      viewerGroupStatus: null,
+      viewerIsGroupMember: false,
+      canModerate: Boolean(v && MODERATOR_ROLES.has(v.role)),
+      canDelete: Boolean(
+        v && (authorIdString(p) === v.id || MODERATOR_ROLES.has(v.role))
+      ),
+    };
+    return { ...withMedia(p), ...groupFields, ...extra };
+  };
+  if (!v || !list.length) {
+    return list.map((p) => decorate(p, { myReaction: null, isBookmarked: false }));
+  }
+  const ids = list.map((p) => p._id);
+  const [reactions, bookmarks] = await Promise.all([
+    Reaction.find({ postId: { $in: ids }, userId: v.id }).select('postId type').lean(),
+    Bookmark.find({ postId: { $in: ids }, userId: v.id }).select('postId').lean(),
+  ]);
+  const rMap = new Map(reactions.map((r) => [String(r.postId), r.type]));
+  const bSet = new Set(bookmarks.map((b) => String(b.postId)));
+  return list.map((p) =>
+    decorate(p, {
+      myReaction: rMap.get(String(p._id)) || null,
+      isBookmarked: bSet.has(String(p._id)),
+    })
+  );
 }
 function withMedia(post) {
   if (!post) return post;
@@ -333,7 +438,7 @@ export const postService = {
       : null;
 
     return {
-      items: await withViewerState(items, v?.id || null),
+      items: await withViewerState(items, v),
       page: safePage, limit: safeLimit, total, hasMore, nextCursor,
     };
   },
@@ -396,7 +501,7 @@ export const postService = {
     const items = postIds.map((id) => byId.get(String(id))).filter(Boolean);
 
     return {
-      items: await withViewerState(items, v.id),
+      items: await withViewerState(items, v),
       page, limit, total, hasMore, nextCursor,
     };
   },
@@ -504,7 +609,7 @@ export const postService = {
     await assertCanViewPost(post, viewer);
 
     const v = normalizeViewer(viewer);
-    return (await withViewerState(post, v?.id || null))[0];
+    return (await withViewerState(post, v))[0];
   },
 
   async updatePost(postId, user, updates) {
@@ -717,26 +822,42 @@ export const postService = {
     // Explicit null (not an omitted field) when there is no bookMeta, so
     // clients can tell "cleared by this edit" from "not reported".
     if (!obj.bookMeta?.title) obj.bookMeta = null;
-    return (await withViewerState(obj, user?.id || null))[0];
+    return (await withViewerState(obj, user))[0];
   },
 
   async deletePost(postId, user) {
     const post = await Post.findOne({ _id: postId, deletedAt: null });
     if (!post) throw ApiError.notFound('Post not found');
 
-    const isAuthor = String(post.authorId) === String(user.id);
-    const isSiteModerator = MODERATOR_ROLES.has(user.role);
-    if (!isAuthor && !isSiteModerator) {
-      // Group owner/admin/moderator may delete posts in their group.
-      const membership = post.groupId
-        ? await getGroupMembership(post.groupId, user.id)
-        : null;
-      if (!isActiveGroupAdmin(membership)) {
+    // Authors may always delete their OWN post — including a group
+    // post after leaving / being removed / being banned (edit, react
+    // and comment stay blocked for non-active members). Someone
+    // else's group post: site moderators keep their override; group
+    // owner/admin/moderator only when ranked strictly above the
+    // author (owner > admin > moderator > member), so a moderator
+    // cannot delete the owner's post and an admin cannot either.
+    let moderation = null;
+    if (post.groupId) {
+      const permission = await resolveGroupDeletePermission({
+        groupId: post.groupId,
+        actor: user,
+        authorId: post.authorId,
+      });
+      if (!permission.allowed) {
+        if (isActiveGroupAdmin(permission.actorMembership)) {
+          throw ApiError.forbidden(
+            'You cannot delete a post by a group member with an equal or higher role',
+            'GROUP_ROLE_HIERARCHY'
+          );
+        }
         throw ApiError.forbidden('Only the author or a moderator can delete this post');
       }
-    } else if (isAuthor && !isSiteModerator && post.groupId) {
-      // Banned/removed/pending author cannot delete their old group post.
-      await assertActiveGroupMember(post.groupId, user.id);
+      if (permission.via !== 'author') moderation = permission;
+    } else if (
+      String(post.authorId) !== String(user.id) &&
+      !MODERATOR_ROLES.has(user.role)
+    ) {
+      throw ApiError.forbidden('Only the author or a moderator can delete this post');
     }
 
     const countableReactions =
@@ -756,6 +877,19 @@ export const postService = {
     emitToPost(post._id, 'post:deleted', payload);
     if (post.status === 'published') {
       await emitToFeedAudience(post, 'post:deleted', payload);
+    }
+    if (moderation) {
+      await recordGroupModerationDelete({
+        actor: user,
+        via: moderation.via,
+        actorGroupRole: moderation.actorMembership?.role || null,
+        targetType: 'post',
+        targetId: post._id,
+        targetAuthorId: post.authorId,
+        targetAuthorGroupRole: moderation.authorMembership?.role || null,
+        groupId: post.groupId,
+        groupSlug: moderation.group?.slug || null,
+      });
     }
     return { deleted: true };
   },

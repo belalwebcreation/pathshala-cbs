@@ -214,8 +214,8 @@ export async function createNotification({
   idempotencyKey = null,
   groupKey = null,
   now = new Date(),
-  // Only for already-capped, idempotent system fan-outs (e.g. new
-  // group post to <=500 members): the per-actor rate cap would
+  // Only for idempotent system fan-outs (e.g. new group post to all
+  // members, batched in the background): the per-actor rate cap would
   // otherwise silently drop recipients past 300/minute.
   skipRateLimit = false,
 }) {

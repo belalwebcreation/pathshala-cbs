@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Bookmark,
   BookOpen,
@@ -12,6 +12,8 @@ import {
   Share2,
   Star,
   Trash2,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -33,6 +35,13 @@ import {
   getTopReactions,
 } from '@/utils/reactions';
 import { cn, formatRelativeDate } from '@/utils/cn';
+import {
+  authorGroupRoleOf,
+  canDeleteGroupContent,
+  groupInfoOfPost,
+  viewerGroupRoleOf,
+  viewerIsGroupMember,
+} from '@/components/groups/communityGroupUi';
 
 export function PostCard({
   post,
@@ -43,8 +52,16 @@ export function PostCard({
   canPin,
   onTogglePin,
   onReport,
+  // Community-group context: the group detail page passes the
+  // viewer's group role / owner id / member-role map; in the feed
+  // these are read defensively from the post payload instead.
+  groupViewerRole,
+  groupOwnerId,
+  groupMemberRoles,
+  isGroupMember,
 }) {
   const { isBangla, lang } = useTranslation();
+  const location = useLocation();
   const currentUser = useFeedStore((s) => s.currentUser);
   const userReaction = useFeedStore((s) => s.userReactions[post.id] || null);
   const isBookmarked = useFeedStore((s) => s.bookmarkedIds.includes(post.id));
@@ -105,7 +122,38 @@ export function PostCard({
     return () => document.removeEventListener('keydown', onKey);
   }, [lightboxUrl]);
 
-  const isOwner = currentUser?.id === post.author.id;
+  // Author check is independent of group membership: own post stays
+  // editable/deletable even after leaving or being banned from the
+  // group it was posted in.
+  const isOwner =
+    Boolean(currentUser?.id) && String(currentUser.id) === String(post.author.id);
+  const isPinned = Boolean(post.isPinned || post.pinnedInGroup);
+  // Group moderation: owner/admin/moderator may delete others' group
+  // posts (hierarchy respected — never the owner's content unless
+  // the viewer is the owner). See canDeleteGroupContent.
+  const groupInfo = groupInfoOfPost(post);
+  const viewerRole = viewerGroupRoleOf(post, groupViewerRole);
+  const canDelete = canDeleteGroupContent({
+    isAuthor: isOwner,
+    viewerRole,
+    authorRole: authorGroupRoleOf(post, {
+      groupOwnerId: groupOwnerId || groupInfo?.raw?.ownerId,
+      memberRoles: groupMemberRoles,
+    }),
+    canDeleteFlag: post.canDelete,
+  });
+  // Public-group post shown to a known non-member: Join CTA instead
+  // of reaction/comment actions that would error. Unknown membership
+  // (older feed payloads) keeps the normal member UI.
+  const memberState = viewerIsGroupMember(post, { isGroupMember, groupViewerRole });
+  const showJoinCta =
+    !isOwner &&
+    Boolean(groupInfo && (groupInfo.slug || groupInfo.id)) &&
+    memberState === false;
+  const joinPath = groupInfo
+    ? `/community-groups/${encodeURIComponent(groupInfo.slug || groupInfo.id)}`
+    : '';
+  const onGroupPage = Boolean(joinPath) && location.pathname === joinPath;
   const totalReactions = getReactionTotal(post.reactions);
   const topReactions = getTopReactions(post.reactions, 3);
   const typeMeta = POST_TYPE_LABELS[post.postType] || POST_TYPE_LABELS.general;
@@ -199,7 +247,7 @@ export function PostCard({
                 >
                   {post.author.fullName}
                 </Link>
-                {post.isPinned && (
+                {isPinned && (
                   <Badge tone="accent">
                     <Pin className="h-3 w-3" />
                     {isBangla ? 'পিন করা' : 'Pinned'}
@@ -221,6 +269,18 @@ export function PostCard({
                     <span className="font-medium text-secondary">
                       {isBangla ? categoryMeta.nameBn : categoryMeta.nameEn}
                     </span>
+                  </>
+                )}
+                {groupInfo && (groupInfo.slug || groupInfo.id) && (
+                  <>
+                    <span>•</span>
+                    <Link
+                      to={joinPath}
+                      className="inline-flex items-center gap-1 font-medium text-secondary hover:underline"
+                    >
+                      <Users className="h-3 w-3" aria-hidden="true" />
+                      {groupInfo.name || (isBangla ? 'কমিউনিটি গ্রুপ' : 'Community group')}
+                    </Link>
                   </>
                 )}
               </div>
@@ -277,7 +337,7 @@ export function PostCard({
                     >
                       <Pin className="h-4 w-4 text-accent" />
                       <span>
-                        {post.isPinned
+                        {isPinned
                           ? isBangla
                             ? 'আনপিন করুন'
                             : 'Unpin post'
@@ -289,31 +349,31 @@ export function PostCard({
                   )}
 
                   {isOwner && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditDraft(post.content);
-                          setEditing(true);
-                          setMenuOpen(false);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-ink hover:bg-surface-muted cursor-pointer"
-                      >
-                        <Pencil className="h-4 w-4 text-secondary" />
-                        <span>{isBangla ? 'সম্পাদনা করুন' : 'Edit post'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          setConfirmDeletePost(true);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-danger hover:bg-danger/10 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        <span>{isBangla ? 'মুছে ফেলুন' : 'Delete post'}</span>
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditDraft(post.content);
+                        setEditing(true);
+                        setMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-ink hover:bg-surface-muted cursor-pointer"
+                    >
+                      <Pencil className="h-4 w-4 text-secondary" />
+                      <span>{isBangla ? 'সম্পাদনা করুন' : 'Edit post'}</span>
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setConfirmDeletePost(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-danger hover:bg-danger/10 cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      <span>{isBangla ? 'মুছে ফেলুন' : 'Delete post'}</span>
+                    </button>
                   )}
 
                   {!isOwner && (
@@ -575,7 +635,34 @@ export function PostCard({
           </div>
         )}
 
-        {/* Action bar */}
+        {/* Action bar (Join CTA for known non-members of the group) */}
+        {showJoinCta ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-line">
+            <p className="text-xs text-ink-muted">
+              {groupInfo.name
+                ? isBangla
+                  ? `“${groupInfo.name}” গ্রুপের পোস্ট — রিঅ্যাক্ট ও মন্তব্য করতে যোগ দিন।`
+                  : `From “${groupInfo.name}” — join the group to react and comment.`
+                : isBangla
+                  ? 'রিঅ্যাক্ট ও মন্তব্য করতে গ্রুপে যোগ দিন।'
+                  : 'Join the group to react and comment.'}
+            </p>
+            {onGroupPage ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-4 py-2 text-sm font-semibold text-ink-muted">
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                {isBangla ? 'যোগ দিন / Join group' : 'Join group / যোগ দিন'}
+              </span>
+            ) : (
+              <Link
+                to={joinPath}
+                className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-primary-hover"
+              >
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                {isBangla ? 'যোগ দিন / Join group' : 'Join group / যোগ দিন'}
+              </Link>
+            )}
+          </div>
+        ) : (
         <div className="flex items-center justify-between gap-1 pt-2 border-t border-line">
           <ReactionPicker
             activeReaction={userReaction}
@@ -642,9 +729,18 @@ export function PostCard({
             </span>
           </button>
         </div>
+        )}
 
         {/* Threaded comments */}
-        {commentsOpen && <CommentSection post={post} />}
+        {commentsOpen && (
+          <CommentSection
+            post={post}
+            groupViewerRole={groupViewerRole !== undefined ? groupViewerRole : viewerRole ?? undefined}
+            groupOwnerId={groupOwnerId || groupInfo?.raw?.ownerId}
+            groupMemberRoles={groupMemberRoles}
+            isGroupMember={memberState}
+          />
+        )}
       </Card>
 
       {/* Lightbox modal */}
@@ -676,9 +772,13 @@ export function PostCard({
         open={confirmDeletePost}
         title={isBangla ? 'পোস্টটি মুছে ফেলবেন?' : 'Delete this post?'}
         description={
-          isBangla
-            ? 'মুছে ফেললে পোস্টটি ও এর মন্তব্যগুলো আর ফিরে পাওয়া যাবে না।'
-            : 'This post and its comments will be permanently deleted.'
+          isOwner
+            ? isBangla
+              ? 'মুছে ফেললে পোস্টটি ও এর মন্তব্যগুলো আর ফিরে পাওয়া যাবে না।'
+              : 'This post and its comments will be permanently deleted.'
+            : isBangla
+              ? 'মডারেশন হিসেবে এই পোস্টটি ও এর মন্তব্যগুলো মুছে ফেলা হবে এবং আর ফিরে পাওয়া যাবে না।'
+              : 'As a group moderator, this post and its comments will be permanently deleted.'
         }
         confirmLabel={isBangla ? 'মুছে ফেলুন' : 'Delete'}
         isLoading={isDeletingPost}

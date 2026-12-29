@@ -34,7 +34,12 @@ const { Report } = await import('../src/models/Report.js');
 const { PostMedia } = await import('../src/models/PostMedia.js');
 const { adminService } = await import('../src/services/admin.service.js');
 const { DiscussionCategory } = await import('../src/models/DiscussionCategory.js');
-const { communityGroupService } = await import('../src/services/communityGroup.service.js');
+const { AuditLog } = await import('../src/models/AuditLog.js');
+const { ModerationAction } = await import('../src/models/ModerationAction.js');
+const {
+  communityGroupService,
+  flushGroupPostNotificationJobs,
+} = await import('../src/services/communityGroup.service.js');
 const { postService } = await import('../src/services/post.service.js');
 const { commentService } = await import('../src/services/comment.service.js');
 const { loadViewablePost } = await import('../src/services/feedAccess.service.js');
@@ -73,6 +78,8 @@ function resetStore() {
     bookmarks: [],
     reactions: [],
     reports: [],
+    auditLogs: [],
+    moderationActions: [],
   };
 }
 
@@ -89,8 +96,16 @@ function matches(doc, query) {
       if ('$regex' in cond) {
         return typeof value === 'string' && new RegExp(cond.$regex, cond.$options || '').test(value);
       }
-      if ('$gt' in cond) return new Date(value) > new Date(cond.$gt);
-      if ('$lt' in cond) return new Date(value) < new Date(cond.$lt);
+      if ('$gt' in cond) {
+        const vd = new Date(value); const cd = new Date(cond.$gt);
+        return !Number.isNaN(vd.getTime()) && !Number.isNaN(cd.getTime()) && String(value).includes('-')
+          ? vd > cd : String(value) > String(cond.$gt);
+      }
+      if ('$lt' in cond) {
+        const vd = new Date(value); const cd = new Date(cond.$lt);
+        return !Number.isNaN(vd.getTime()) && !Number.isNaN(cd.getTime()) && String(value).includes('-')
+          ? vd < cd : String(value) < String(cond.$lt);
+      }
       return true;
     }
     if (cond instanceof RegExp) return typeof value === 'string' && cond.test(value);
@@ -226,6 +241,8 @@ patchCollection(Notification, 'notifications');
 patchCollection(Bookmark, 'bookmarks');
 patchCollection(Reaction, 'reactions');
 patchCollection(Report, 'reports', { status: 'open', details: '' });
+patchCollection(AuditLog, 'auditLogs');
+patchCollection(ModerationAction, 'moderationActions');
 PostMedia.find = () => new Query([]);
 PostMedia.deleteMany = async () => ({ deletedCount: 0 });
 // deletePost/updatePost call post.save(): attach one that writes back.
@@ -780,7 +797,8 @@ test('group moderator deletes post/comment; banned/pending cannot act on old pos
   assert.equal(deletedPost.deleted, true);
   assert.ok(store.posts.find((p) => String(p._id) === String(post._id)).deletedAt);
 
-  // Banned author loses edit/delete/react/comment on old group posts.
+  // Banned author loses edit/react/comment on old group posts, but
+  // may still delete their OWN post (checked after the blocks).
   const { post: ownPost } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
     content: 'before ban post',
   });
@@ -792,10 +810,8 @@ test('group moderator deletes post/comment; banned/pending cannot act on old pos
     () => postService.updatePost(ownPost._id, viewer(B, 'member2'), { content: 'edited' }),
     (err) => err.statusCode === 403 && err.code === 'GROUP_BANNED'
   );
-  await assert.rejects(
-    () => postService.deletePost(ownPost._id, viewer(B, 'member2')),
-    (err) => err.statusCode === 403 && err.code === 'GROUP_BANNED'
-  );
+  const ownDeleted = await postService.deletePost(ownPost._id, viewer(B, 'member2'));
+  assert.equal(ownDeleted.deleted, true, 'banned author can delete own group post');
   await assert.rejects(
     () => commentService.createComment(ownerPost._id, viewer(B, 'member2'), 'hi'),
     (err) => [403, 404].includes(err.statusCode)
@@ -916,6 +932,7 @@ test('new group post notifications respect notificationSetting (all/highlights/o
   const { post } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
     content: 'member announcement',
   });
+  await flushGroupPostNotificationJobs();
   assert.deepEqual(notesFor(post._id), [A, E].sort());
   const keys = store.notifications
     .filter((n) => n.type === 'community_group_post')
@@ -926,6 +943,7 @@ test('new group post notifications respect notificationSetting (all/highlights/o
   const { post: ownerPost } = await communityGroupService.createGroupPost(viewer(A, 'member1'), group.slug, {
     content: 'owner announcement',
   });
+  await flushGroupPostNotificationJobs();
   assert.deepEqual(notesFor(ownerPost._id), [B, C, E].sort());
 
   // Approval flow: no fan-out while pending, fan-out on approve.
@@ -937,6 +955,7 @@ test('new group post notifications respect notificationSetting (all/highlights/o
   });
   assert.deepEqual(notesFor(pendingPost._id), []);
   await communityGroupService.approveGroupPost(viewer(A, 'member1'), approvalGroup.slug, pendingPost._id);
+  await flushGroupPostNotificationJobs();
   assert.deepEqual(notesFor(pendingPost._id), [A, E].sort());
 });
 

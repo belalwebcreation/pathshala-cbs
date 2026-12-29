@@ -16,7 +16,6 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Trophy,
   HeartHandshake,
   User,
@@ -44,7 +43,9 @@ export function getMemberNavItems(t, userRole) {
   return [
     { to: ROUTES.DISCUSSIONS, label: t.nav.discussions, icon: MessagesSquare },
     { to: ROUTES.CHALLENGES, label: t.nav.challenges, icon: Trophy },
-    { to: ROUTES.GROUPS, label: t.nav.groups, icon: Sparkles },
+    // Messenger group chats live inside Messenger (ConversationSidebar /
+    // NewGroupModal), so there is no outside "Group Chats" sidebar entry.
+    // The /groups route itself stays for deep links.
     // Facebook-style community groups (distinct from Messenger group chats).
     { to: ROUTES.COMMUNITY_GROUPS, label: t.nav.communityGroups, icon: Users },
     { to: ROUTES.SAVED_POSTS, label: t.nav.saved, icon: Bookmark },

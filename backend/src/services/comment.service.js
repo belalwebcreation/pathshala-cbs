@@ -13,6 +13,7 @@ import {
   getBlockedIds,
   getFollowingIds,
   getGroupMembership,
+  groupViewerFlags,
   groupVisibilityConditionForViewer,
   isActiveGroupAdmin,
   hiddenAuthorConditions,
@@ -21,8 +22,12 @@ import {
   privateGroupMemberIdsAmong,
   loadViewablePost,
   normalizeViewer,
+  recordGroupModerationDelete,
+  resolveGroupDeletePermission,
   visibilityCondition,
 } from './feedAccess.service.js';
+import { CommunityGroup } from '../models/CommunityGroup.js';
+import { CommunityGroupMember } from '../models/CommunityGroupMember.js';
 import { createNotification, extractMentions, notifyMentions } from './notification.service.js';
 import { adjustReactionsReceived } from './userStats.service.js';
 import { emitToPost } from '../sockets/index.js';
@@ -453,7 +458,7 @@ export const commentService = {
   async listByPost(postId, { page = 1, limit = 20, cursor = null, viewer = null, viewerId = null } = {}) {
     const v = normalizeViewer(viewer || viewerId);
     // Same visibility/block/banned rules as the post detail itself.
-    await loadViewablePost(postId, v, { select: 'authorId status visibility' });
+    const post = await loadViewablePost(postId, v, { select: 'authorId status visibility' });
 
     // Hide comments by blocked (both directions) and banned/suspended
     // authors from regular viewers; moderators see everything.
@@ -516,10 +521,63 @@ export const commentService = {
     const liked = v && allIds.length
       ? new Set((await CommentReaction.find({ commentId: { $in: allIds }, userId: v.id }).select('commentId').lean()).map((r) => String(r.commentId)))
       : new Set();
+
+    // Delete/moderation flags per comment (same hierarchy as posts):
+    // own comment always deletable, site moderators override, group
+    // owner/admin/moderator only above the comment author's rank.
+    const groupId = post?.groupId ? String(post.groupId._id || post.groupId) : null;
+    let group = null;
+    let viewerMembership = null;
+    const authorMembershipByUser = new Map();
+    if (groupId && allIds.length) {
+      const authorIds = [
+        ...new Set(
+          [...topComments, ...replies].map((c) =>
+            String(c.authorId?._id || c.authorId)
+          )
+        ),
+      ];
+      const [groupRow, viewerRow, authorRows] = await Promise.all([
+        CommunityGroup.findById(groupId).select('slug name privacy owner').lean(),
+        v ? getGroupMembership(groupId, v.id) : Promise.resolve(null),
+        CommunityGroupMember.find({ group: groupId, user: { $in: authorIds } })
+          .select('user role status')
+          .lean(),
+      ]);
+      group = groupRow;
+      viewerMembership = viewerRow;
+      for (const row of authorRows) {
+        authorMembershipByUser.set(String(row.user?._id || row.user), row);
+      }
+    }
+    const flagsFor = (c) => {
+      const authorId = String(c.authorId?._id || c.authorId);
+      if (!groupId) {
+        return {
+          viewerGroupRole: null,
+          viewerGroupStatus: null,
+          viewerIsGroupMember: false,
+          canModerate: isModerator(v),
+          canDelete: Boolean(v && (authorId === v.id || isModerator(v))),
+        };
+      }
+      return groupViewerFlags({
+        viewer: v,
+        authorId,
+        viewerMembership,
+        authorMembership: authorMembershipByUser.get(authorId) || null,
+        group,
+      });
+    };
     const items = topComments.map((c) => ({
       ...c,
       likedByMe: liked.has(String(c._id)),
-      replies: (replyMap.get(String(c._id)) || []).map((r) => ({ ...r, likedByMe: liked.has(String(r._id)) })),
+      ...flagsFor(c),
+      replies: (replyMap.get(String(c._id)) || []).map((r) => ({
+        ...r,
+        likedByMe: liked.has(String(r._id)),
+        ...flagsFor(r),
+      })),
     }));
 
     return { items, page, limit, total, hasMore, nextCursor: hasMore && last ? encodeCursor([new Date(last.createdAt).toISOString(), String(last._id)]) : null };
@@ -677,20 +735,35 @@ export const commentService = {
     const comment = await Comment.findOne({ _id: commentId, deletedAt: null });
     if (!comment) throw ApiError.notFound('Comment not found');
 
-    const isAuthor = String(comment.authorId) === String(user.id);
-    const isSiteModerator = MODERATOR_ROLES.has(user.role);
-    if (!isAuthor && !isSiteModerator) {
-      // Group owner/admin/moderator may delete comments in their group.
-      const groupId = await parentPostGroupId(comment);
-      const membership = groupId ? await getGroupMembership(groupId, user.id) : null;
-      if (!isActiveGroupAdmin(membership)) {
+    // Authors may always delete their OWN comment — including on a
+    // group post after leaving / being removed / being banned (edit
+    // stays blocked). Someone else's group comment: site moderators
+    // keep their override; group owner/admin/moderator only when
+    // ranked strictly above the comment author (owner > admin >
+    // moderator > member).
+    const groupId = await parentPostGroupId(comment);
+    let moderation = null;
+    if (groupId) {
+      const permission = await resolveGroupDeletePermission({
+        groupId,
+        actor: user,
+        authorId: comment.authorId,
+      });
+      if (!permission.allowed) {
+        if (isActiveGroupAdmin(permission.actorMembership)) {
+          throw ApiError.forbidden(
+            'You cannot delete a comment by a group member with an equal or higher role',
+            'GROUP_ROLE_HIERARCHY'
+          );
+        }
         throw ApiError.forbidden('Only the author or a moderator can delete this comment');
       }
-    } else if (isAuthor && !isSiteModerator) {
-      // Banned/removed/pending author cannot delete their comment on
-      // a group post.
-      const groupId = await parentPostGroupId(comment);
-      if (groupId) await assertActiveGroupMember(groupId, user.id);
+      if (permission.via !== 'author') moderation = permission;
+    } else if (
+      String(comment.authorId) !== String(user.id) &&
+      !MODERATOR_ROLES.has(user.role)
+    ) {
+      throw ApiError.forbidden('Only the author or a moderator can delete this comment');
     }
 
     // Parent delete cascades to its replies; counts drop by 1 + replies.
@@ -704,6 +777,19 @@ export const commentService = {
       deletedCommentIds: deletedIds,
       deletedReplyIds,
     });
+    if (moderation) {
+      await recordGroupModerationDelete({
+        actor: user,
+        via: moderation.via,
+        actorGroupRole: moderation.actorMembership?.role || null,
+        targetType: 'comment',
+        targetId: comment._id,
+        targetAuthorId: comment.authorId,
+        targetAuthorGroupRole: moderation.authorMembership?.role || null,
+        groupId,
+        groupSlug: moderation.group?.slug || null,
+      });
+    }
     return { deleted: true, deletedCount, deletedReplyIds };
   },
 

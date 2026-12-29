@@ -15,6 +15,7 @@ import {
 } from './feedAccess.service.js';
 import { createNotification } from './notification.service.js';
 import { emitToFeedAudience, postService, withViewerState } from './post.service.js';
+import { logger } from '../utils/logger.js';
 
 /**
  * Facebook-style community groups. Privacy is enforced here for
@@ -113,46 +114,103 @@ function shapeGroupPost(post) {
   return { ...post, pinnedInGroup: pinned, isPinned: pinned };
 }
 
-export const GROUP_POST_NOTIFICATION_FANOUT_CAP = 500;
+/** Members are scanned in cursor batches of this size (NOT a cap:
+ *  every eligible member is notified, however large the group). */
+export const GROUP_POST_NOTIFICATION_BATCH_SIZE = 500;
+/** @deprecated Was the old 500-recipient fan-out cap; now the batch size. */
+export const GROUP_POST_NOTIFICATION_FANOUT_CAP = GROUP_POST_NOTIFICATION_BATCH_SIZE;
+const GROUP_POST_NOTIFICATION_CONCURRENCY = 25;
 
 /**
- * Notify active members about a newly published group post.
+ * Notify ALL active members about a newly published group post.
  * notificationSetting: 'all' always; 'highlights' only when the
  * author is group owner/admin (documented simplification of
  * "highlights" — no mention parsing here); 'off' never. Author
- * excluded. Fan-out capped at 500 oldest members first, idempotent
- * per post+recipient so approval/retry never double-notifies.
+ * excluded. Members are paged with an _id cursor in batches of
+ * GROUP_POST_NOTIFICATION_BATCH_SIZE so later joiners are included
+ * (the old oldest-500 cap silently skipped them) and memory stays
+ * bounded; sends within a batch run with bounded concurrency.
+ * Idempotent per post+recipient, so approval/retry never
+ * double-notifies. Returns the number of recipients processed.
  */
-async function notifyNewGroupPost(group, post, author) {
-  if (!post || post.status !== 'published') return;
+export async function notifyNewGroupPost(group, post, author) {
+  if (!post || post.status !== 'published') return 0;
+  // The post may have been deleted/rejected between publish and the
+  // background job running; never notify about gone content.
+  const current = await Post.findById(post._id).select('status deletedAt').lean();
+  if (!current || current.deletedAt || current.status !== 'published') return 0;
   const authorId = String(post.authorId?._id || post.authorId);
   const authorIsAdmin = ['owner', 'admin'].includes(author?.role);
   const settings = authorIsAdmin ? ['all', 'highlights'] : ['all'];
-  const members = await CommunityGroupMember.find({
-    group: group._id,
-    status: 'active',
-    user: { $ne: authorId },
-    notificationSetting: { $in: settings },
-  })
-    .select('user notificationSetting')
-    .sort({ joinedAt: 1, createdAt: 1, _id: 1 })
-    .limit(GROUP_POST_NOTIFICATION_FANOUT_CAP)
-    .lean();
-  await Promise.all(
-    members.map((m) => {
-      const recipientId = m.user?._id || m.user;
-      return createNotification({
-        recipientId,
-        actorId: authorId,
-        type: 'community_group_post',
-        title: 'গ্রুপে নতুন পোস্ট / New group post',
-        body: `${author?.username ? `@${author.username}` : 'A member'} posted in "${group.name}"`,
-        link: `/posts/${post._id}`,
-        idempotencyKey: `community-group-post:${post._id}:${recipientId}`,
-        skipRateLimit: true,
-      });
+  let processed = 0;
+  let cursor = null;
+  for (;;) {
+    const members = await CommunityGroupMember.find({
+      group: group._id,
+      status: 'active',
+      user: { $ne: authorId },
+      notificationSetting: { $in: settings },
+      ...(cursor ? { _id: { $gt: cursor } } : {}),
     })
-  );
+      .select('user notificationSetting')
+      .sort({ _id: 1 })
+      .limit(GROUP_POST_NOTIFICATION_BATCH_SIZE)
+      .lean();
+    if (!members.length) break;
+    for (let i = 0; i < members.length; i += GROUP_POST_NOTIFICATION_CONCURRENCY) {
+      await Promise.all(
+        members.slice(i, i + GROUP_POST_NOTIFICATION_CONCURRENCY).map((m) => {
+          const recipientId = m.user?._id || m.user;
+          return createNotification({
+            recipientId,
+            actorId: authorId,
+            type: 'community_group_post',
+            title: 'গ্রুপে নতুন পোস্ট / New group post',
+            body: `${author?.username ? `@${author.username}` : 'A member'} posted in "${group.name}"`,
+            link: `/posts/${post._id}`,
+            idempotencyKey: `community-group-post:${post._id}:${recipientId}`,
+            skipRateLimit: true,
+          });
+        })
+      );
+    }
+    processed += members.length;
+    if (members.length < GROUP_POST_NOTIFICATION_BATCH_SIZE) break;
+    cursor = members[members.length - 1]._id;
+  }
+  return processed;
+}
+
+/**
+ * Background fan-out: the publish/approve response must not wait for
+ * notifying every group member. In-process setImmediate job (no
+ * Redis/new deps, matching the single-instance deploy). Limitation:
+ * a process restart mid-fan-out loses the remainder — recipients
+ * already sent keep their idempotency keys, so a re-run would be
+ * safe, but nothing re-queues automatically.
+ */
+const pendingGroupPostNotificationJobs = new Set();
+
+export function scheduleGroupPostNotifications(group, post, author) {
+  const job = new Promise((resolve) => {
+    setImmediate(() => {
+      notifyNewGroupPost(group, post, author)
+        .catch((err) =>
+          logger.warn('Group post notification fan-out failed:', err.message)
+        )
+        .finally(resolve);
+    });
+  });
+  pendingGroupPostNotificationJobs.add(job);
+  job.finally(() => pendingGroupPostNotificationJobs.delete(job));
+  return job;
+}
+
+/** Await every scheduled fan-out (tests / graceful shutdown). */
+export async function flushGroupPostNotificationJobs() {
+  while (pendingGroupPostNotificationJobs.size) {
+    await Promise.all([...pendingGroupPostNotificationJobs]);
+  }
 }
 
 function shapeReport(report) {
@@ -1008,7 +1066,7 @@ export const communityGroupService = {
     ]);
     const meta = paginationMeta(safePage, safeLimit, total);
     return {
-      items: (await withViewerState(rows, v.id)).map(shapeGroupPost),
+      items: (await withViewerState(rows, v)).map(shapeGroupPost),
       ...meta,
       meta,
       nextCursor: null,
@@ -1042,7 +1100,8 @@ export const communityGroupService = {
       v
     );
     if (!needsApproval) {
-      await notifyNewGroupPost(group, post, { ...v, role: membership.role });
+      // Background job: the response does not wait for fan-out.
+      scheduleGroupPostNotifications(group, post, { ...v, role: membership.role });
     }
     if (needsApproval) {
       const mods = await CommunityGroupMember.find({
@@ -1068,7 +1127,7 @@ export const communityGroupService = {
           )
       );
     }
-    return { post: shapeGroupPost(post) };
+    return { post: shapeGroupPost((await withViewerState([post], v))[0]) };
   },
 
   async pinGroupPost(viewer, slug, postId, pinned) {
@@ -1098,7 +1157,7 @@ export const communityGroupService = {
       .populate('mediaIds', 'url providerFileId alt width height')
       .lean();
     const shaped = shapeGroupPost(
-      updated ? (await withViewerState([updated], v.id))[0] : { ...post, pinnedInGroup: next }
+      updated ? (await withViewerState([updated], v))[0] : { ...post, pinnedInGroup: next }
     );
     return {
       post: shaped,
@@ -1149,12 +1208,13 @@ export const communityGroupService = {
       membershipOf(group._id, post.authorId),
       User.findById(post.authorId).select('username').lean(),
     ]);
-    await notifyNewGroupPost(group, post, {
+    // Background job: the response does not wait for fan-out.
+    scheduleGroupPostNotifications(group, post, {
       id: String(post.authorId?._id || post.authorId),
       role: authorMembership?.role || null,
       username: authorUser?.username || null,
     });
-    return { post: shapeGroupPost(post) };
+    return { post: shapeGroupPost((await withViewerState([post], v))[0]) };
   },
 
   async rejectGroupPost(viewer, slug, postId) {

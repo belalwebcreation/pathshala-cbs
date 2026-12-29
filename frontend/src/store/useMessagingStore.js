@@ -34,6 +34,13 @@ function mergeConversation(existing, incoming) {
   return {
     ...existing,
     ...incoming,
+    // Thinner payloads leave these undefined; never wipe known values
+    // (an only-admins restriction or the viewer's group role).
+    onlyAdminsCanSend: incoming.onlyAdminsCanSend ?? existing.onlyAdminsCanSend,
+    myRole: incoming.myRole ?? existing.myRole,
+    viewerRole: incoming.viewerRole ?? existing.viewerRole,
+    canSend: incoming.canSend ?? existing.canSend,
+    isGroupAdmin: incoming.isGroupAdmin ?? existing.isGroupAdmin,
     participant: incoming.participant || existing.participant,
     members: incoming.members?.length ? incoming.members : existing.members,
     messages: existing.messages?.length ? existing.messages : incoming.messages,
@@ -856,7 +863,8 @@ export const useMessagingStore = create((set, get) => ({
       const patch = {};
       for (const key of [
         'name', 'description', 'announcement', 'avatarUrl',
-        'onlyAdminsCanSend', 'inviteEnabled', 'lastMessagePreview',
+        'onlyAdminsCanSend', 'inviteEnabled', 'myRole', 'viewerRole',
+        'canSend', 'isGroupAdmin', 'lastMessagePreview',
         'lastMessageAt', 'isPinned', 'isMuted', 'isArchived',
       ]) {
         if (source[key] !== undefined) patch[key] = source[key];
@@ -879,10 +887,14 @@ export const useMessagingStore = create((set, get) => ({
       // Member role change carried on the same event.
       let members = target.members;
       const roleUserId = source.userId || source.memberId;
-      if (roleUserId && (source.role === 'admin' || source.role === 'member')) {
+      if (roleUserId && (source.role === 'admin' || source.role === 'member' || source.role === 'owner')) {
         members = (target.members || []).map((m) =>
           String(m.id) === String(roleUserId) ? { ...m, role: source.role } : m
         );
+        if (String(roleUserId) === String(state.currentUserId)) {
+          patch.myRole = source.role;
+          patch.viewerRole = source.role;
+        }
       }
       const next = { ...target, ...patch, members };
       const rest = state.conversations.filter((c) => c.id !== conversationId);

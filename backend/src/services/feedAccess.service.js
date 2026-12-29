@@ -1,13 +1,16 @@
 import mongoose from 'mongoose';
 import { MEMBER_STATUS, ROLES } from '../constants/index.js';
+import { AuditLog } from '../models/AuditLog.js';
 import { CommunityGroup } from '../models/CommunityGroup.js';
 import { CommunityGroupMember } from '../models/CommunityGroupMember.js';
 import { CommunitySettings } from '../models/CommunitySettings.js';
 import { Follow } from '../models/Follow.js';
+import { ModerationAction } from '../models/ModerationAction.js';
 import { Post } from '../models/Post.js';
 import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
 import { ApiError } from '../utils/ApiError.js';
+import { logger } from '../utils/logger.js';
 
 /**
  * Shared feed access rules: post visibility (public / members / followers),
@@ -355,10 +358,193 @@ export async function loadViewablePost(postId, viewer, { select = null } = {}) {
   return post;
 }
 
+/**
+ * Community-group moderation hierarchy: owner > admin > moderator >
+ * member. A group moderator/admin may delete another member's group
+ * post/comment only when ranked STRICTLY above the author, so a
+ * moderator cannot delete the owner's (or an admin's, or another
+ * moderator's) content and an admin cannot delete the owner's (or
+ * another admin's); the owner can delete anyone's. Site moderators
+ * (MODERATOR_ROLES) keep their existing override. Authors can always
+ * delete their OWN group post/comment, even after leaving, being
+ * removed, or being banned (edit/react/comment stay blocked).
+ */
+export const GROUP_ROLE_RANK = Object.freeze({
+  owner: 4,
+  admin: 3,
+  moderator: 2,
+  member: 1,
+});
+
+export function groupRoleRank(role) {
+  return GROUP_ROLE_RANK[role] || 0;
+}
+
+/**
+ * Rank of a content author inside the group. The group owner counts
+ * as owner even if their membership row is missing/stale; an author
+ * with no membership row (left/removed) ranks below member, so group
+ * moderators can still clean up departed members' content.
+ */
+export function groupAuthorRank({ authorId, authorMembership, group }) {
+  const ownerId = group?.owner ? String(group.owner._id || group.owner) : null;
+  if (ownerId && authorId && ownerId === String(authorId)) {
+    return GROUP_ROLE_RANK.owner;
+  }
+  return authorMembership ? groupRoleRank(authorMembership.role) : 0;
+}
+
+/** True when an ACTIVE group owner/admin/moderator outranks the author. */
+export function canGroupModerateDelete({ actorMembership, authorId, authorMembership, group }) {
+  if (!isActiveGroupAdmin(actorMembership)) return false;
+  return (
+    groupRoleRank(actorMembership.role) >
+    groupAuthorRank({ authorId, authorMembership, group })
+  );
+}
+
+/**
+ * Viewer flags for a group post/comment payload, so clients can show
+ * Join (non-member) instead of like/comment, and hide delete where
+ * the hierarchy forbids it. viewerGroupRole is the ACTIVE role only
+ * (null for pending/invited/banned/non-members); the raw status is
+ * in viewerGroupStatus. canModerate means the viewer holds moderation
+ * standing (site moderator or active group owner/admin/moderator),
+ * even when canDelete is false for this specific (higher-ranked)
+ * author's content.
+ */
+export function groupViewerFlags({ viewer, authorId, viewerMembership, authorMembership, group }) {
+  const v = normalizeViewer(viewer);
+  const isAuthor = Boolean(v && authorId && String(authorId) === v.id);
+  const siteModerator = isModerator(v);
+  const activeMember = viewerMembership?.status === 'active';
+  return {
+    viewerGroupRole: activeMember ? viewerMembership.role : null,
+    viewerGroupStatus: viewerMembership?.status || null,
+    viewerIsGroupMember: Boolean(activeMember),
+    canModerate: Boolean(siteModerator || isActiveGroupAdmin(viewerMembership)),
+    canDelete: Boolean(
+      isAuthor ||
+        siteModerator ||
+        canGroupModerateDelete({
+          actorMembership: viewerMembership,
+          authorId,
+          authorMembership,
+          group,
+        })
+    ),
+  };
+}
+
+/**
+ * Resolve whether `actor` may delete group content by `authorId`.
+ * Returns { allowed, via, isAuthor, isSiteModerator, actorMembership,
+ * authorMembership, group } where via is 'author' | 'site_moderator'
+ * | 'group_moderator' | null. Membership/group rows are only fetched
+ * when the group hierarchy actually decides (not for the author or a
+ * site moderator, who are allowed outright).
+ */
+export async function resolveGroupDeletePermission({ groupId, actor, authorId }) {
+  const v = normalizeViewer(actor);
+  const isAuthor = Boolean(v && authorId && String(authorId) === v.id);
+  const siteModerator = isModerator(v);
+  if (isAuthor) {
+    return { allowed: true, via: 'author', isAuthor, isSiteModerator: siteModerator, actorMembership: null, authorMembership: null, group: null };
+  }
+  if (siteModerator) {
+    return { allowed: true, via: 'site_moderator', isAuthor, isSiteModerator: siteModerator, actorMembership: null, authorMembership: null, group: null };
+  }
+  if (!groupId || !v) {
+    return { allowed: false, via: null, isAuthor, isSiteModerator: siteModerator, actorMembership: null, authorMembership: null, group: null };
+  }
+  const [actorMembership, authorMembership, group] = await Promise.all([
+    getGroupMembership(groupId, v.id),
+    authorId ? getGroupMembership(groupId, authorId) : Promise.resolve(null),
+    CommunityGroup.findById(groupId).select('slug name privacy owner deletedAt').lean(),
+  ]);
+  const allowed = canGroupModerateDelete({
+    actorMembership,
+    authorId,
+    authorMembership,
+    group,
+  });
+  return {
+    allowed,
+    via: allowed ? 'group_moderator' : null,
+    isAuthor,
+    isSiteModerator: siteModerator,
+    actorMembership,
+    authorMembership,
+    group,
+  };
+}
+
+/**
+ * Audit-log a group moderation delete (someone else's group post or
+ * comment removed by a group owner/admin/moderator or a site
+ * moderator) in BOTH existing logs: AuditLog (admin audit list) and
+ * ModerationAction (post_removed/comment_removed). Best-effort: the
+ * delete has already happened, so a log failure is warned, never
+ * turned into a 500 the actor would retry against a gone post.
+ * Authors deleting their own content are not moderation and are not
+ * logged here.
+ */
+export async function recordGroupModerationDelete({
+  actor,
+  via,
+  actorGroupRole = null,
+  targetType, // 'post' | 'comment'
+  targetId,
+  targetAuthorId,
+  targetAuthorGroupRole = null,
+  groupId,
+  groupSlug = null,
+}) {
+  const v = normalizeViewer(actor);
+  if (!v || !targetId) return;
+  const metadata = {
+    groupId: groupId ? String(groupId) : null,
+    groupSlug: groupSlug || null,
+    targetAuthorId: targetAuthorId ? String(targetAuthorId) : null,
+    targetAuthorGroupRole: targetAuthorGroupRole || null,
+    actorGroupRole: actorGroupRole || null,
+    via: via || null,
+  };
+  const results = await Promise.allSettled([
+    AuditLog.create({
+      actorId: v.id,
+      actorRole:
+        via === 'group_moderator' && actorGroupRole
+          ? `group:${actorGroupRole}`
+          : v.role || '',
+      action: `community_group_${targetType}_deleted`,
+      targetType,
+      targetId,
+      metadata,
+      ipAddress: '',
+    }),
+    ModerationAction.create({
+      actorId: v.id,
+      action: targetType === 'comment' ? 'comment_removed' : 'post_removed',
+      targetType,
+      targetId,
+      reason: '',
+      metadata,
+    }),
+  ]);
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      logger.warn('Group moderation audit log failed:', result.reason?.message);
+    }
+  }
+}
+
 /** Throw unless the viewer is an ACTIVE member of the group. Used
- *  before editing/deleting/reacting/commenting on group content, so a
+ *  before editing/reacting/commenting on group content, so a
  *  banned, pending, invited or removed author/member cannot keep
- *  acting on old group posts. Site moderators are exempt at call sites. */
+ *  acting on old group posts. (Deleting one's OWN group post/comment
+ *  is the exception — see resolveGroupDeletePermission.) Site
+ *  moderators are exempt at call sites. */
 export async function assertActiveGroupMember(groupId, viewerId) {
   const membership = await getGroupMembership(groupId, viewerId);
   if (membership?.status === 'banned') {
