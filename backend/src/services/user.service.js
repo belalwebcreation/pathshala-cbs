@@ -383,6 +383,7 @@ export const userService = {
       deletedAt: null,
     })
       .select(PUBLIC_PROFILE_FIELDS)
+      .sort({ lastSeenAt: -1, 'stats.followersCount': -1, createdAt: -1 })
       .limit(500)
       .lean();
     const lower = (a) => new Set((a || []).map((x) => String(x).toLowerCase()));
@@ -515,7 +516,7 @@ export const userService = {
       hasMore: safePage * safeLimit < total,
       tab: safeTab,
     };
-    return { items, data: items, myInterests, myGenres, ...meta, meta };
+    return { items, data: items, myInterests, myGenres, myLocation: me.location || '', ...meta, meta };
   },
 
   async listMembers({ q = '', interest = '', genre = '', sort = 'recent', page = 1, limit = 12, viewerId = null, viewer = null }) {

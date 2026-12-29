@@ -51,7 +51,7 @@ const interestLabel = (id, isBangla) => {
  * vanishes mid-interaction after a follow/unfollow.
  */
 function passesFilters(u, { tab, genre, interest, location }) {
-  if (tab === 'follows_you' && !u.followsMe) return false;
+  if (tab === 'follows_you' && !(u.followsMe && !u.isFollowing)) return false;
   if (tab === 'matched' && !u.isMutual) return false;
   if (
     genre &&
@@ -88,6 +88,16 @@ function matchReasons(u, isBangla, myLocation) {
     interestLabel(id, isBangla)
   );
   const shared = [...new Set([...sharedGenres, ...sharedInterests])];
+  const sharedBooks = [...new Set((u.sharedBooks || []).filter(Boolean))];
+  if (sharedBooks.length > 0) {
+    const shown = sharedBooks.slice(0, 3).join(', ');
+    const extra = sharedBooks.length > 3 ? ` +${sharedBooks.length - 3}` : '';
+    reasons.push(
+      isBangla
+        ? `একই বই পড়েছেন: ${shown}${extra}`
+        : `You both read: ${shown}${extra}`
+    );
+  }
   if (shared.length > 0) {
     reasons.push(
       isBangla

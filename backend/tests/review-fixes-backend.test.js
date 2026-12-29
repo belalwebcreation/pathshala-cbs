@@ -261,7 +261,7 @@ test('reading partners: ApiError shape for missing/deleted viewer', async () => 
 });
 
 test('reading partners: shared-book boost, tabs, filters, pagination, limit clamp', async () => {
-  const me = { _id: A, interests: ['poetry'], favoriteGenres: ['novel'], deletedAt: null };
+  const me = { _id: A, interests: ['poetry'], favoriteGenres: ['novel'], location: 'Rajshahi', deletedAt: null };
   const candidate = (id, username, extra = {}) => ({
     _id: id,
     fullName: username,
@@ -315,6 +315,8 @@ test('reading partners: shared-book boost, tabs, filters, pagination, limit clam
     assert.equal(all.data, all.items);
     assert.equal(all.meta.total, 3);
     assert.equal(all.meta.hasMore, false);
+    assert.equal(all.myLocation, 'Rajshahi');
+    assert.deepEqual(all.items[0].sharedBooks, ['Pather Panchali']);
 
     const page1 = await userService.listReadingPartners(A, { limit: 2, page: 1 });
     assert.equal(page1.items.length, 2);
@@ -545,4 +547,36 @@ test('registerSchema guidelines message survives Zod v4 error option', () => {
   assert.ok(
     parsed.error.issues.some((i) => i.message === 'Community guidelines must be accepted')
   );
+});
+
+test('updateGroup rejects another group cover id; own-folder id accepted', async () => {
+  const group = {
+    _id: G1, name: 'Book Club', slug: 'book-club', owner: A, createdBy: A,
+    coverUrl: '', coverPublicId: '', privacy: 'public', memberCount: 2, deletedAt: null,
+  };
+  const restore = patchAll([
+    [CommunityGroup, 'findOne', () => chain(group)],
+    [CommunityGroupMember, 'findOne', () => chain({ group: G1, user: A, role: 'owner', status: 'active' })],
+    [CommunityGroup, 'findOneAndUpdate', (_f, update) => chain({ ...group, ...update.$set })],
+    [cloudinaryProvider, 'deleteFile', async () => ({ deleted: true })],
+  ]);
+  try {
+    const foreign = `pathshala-cbs/community-groups/${G2}/cover`;
+    await assert.rejects(
+      () => communityGroupService.updateGroup({ id: A, role: 'member' }, 'book-club', {
+        coverUrl: `https://res.cloudinary.com/x/image/upload/v1/${foreign}.jpg`,
+        coverPublicId: foreign,
+      }),
+      (err) => err.code === 'COVER_UPLOAD_REQUIRED'
+    );
+    const own = `pathshala-cbs/community-groups/${G1}/cover`;
+    const result = await communityGroupService.updateGroup({ id: A, role: 'member' }, 'book-club', {
+      coverUrl: `https://res.cloudinary.com/x/image/upload/v1/${own}.jpg`,
+      coverPublicId: own,
+    });
+    assert.match(result.group.coverUrl, /community-groups\//);
+    assert.equal('coverPublicId' in result.group, false);
+  } finally {
+    restore();
+  }
 });

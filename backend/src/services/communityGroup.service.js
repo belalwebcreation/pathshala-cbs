@@ -559,9 +559,27 @@ export const communityGroupService = {
       // stored coverUrl; a lone coverUrl that no longer contains the
       // stored publicId clears it (old image deleted below).
       const nextCoverUrl = setOps.coverUrl !== undefined ? setOps.coverUrl : group.coverUrl || '';
-      const nextPublicId =
+      const clientPublicId =
         setOps.coverPublicId !== undefined
           ? assertValidCommunityGroupCover(nextCoverUrl, setOps.coverPublicId)
+          : undefined;
+      if (
+        clientPublicId &&
+        clientPublicId !== group.coverPublicId &&
+        !clientPublicId.startsWith(`${COMMUNITY_GROUP_COVER_PREFIX}${group._id}/`)
+      ) {
+        // Airtight: a new cover id may only come from POST /:slug/cover,
+        // which uploads under this group's own folder. Another group's
+        // cover id can never be registered here for later deletion.
+        throw ApiError.badRequest(
+          'Upload the group cover via the cover endpoint',
+          null,
+          'COVER_UPLOAD_REQUIRED'
+        );
+      }
+      const nextPublicId =
+        clientPublicId !== undefined
+          ? clientPublicId
           : group.coverPublicId && nextCoverUrl.includes(group.coverPublicId)
             ? group.coverPublicId
             : '';

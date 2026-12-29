@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
-import { Globe, Lock, Plus, Search, Users, X } from 'lucide-react';
+import { Globe, ImagePlus, Lock, Plus, Search, Users, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Avatar } from '@/components/common/Avatar';
 import { Badge } from '@/components/common/Badge';
@@ -109,6 +109,7 @@ function CreateGroupModal({ open, onClose, isBangla }) {
   const [rules, setRules] = useState('');
   const [postApproval, setPostApproval] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [coverFile, setCoverFile] = useState(null);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -136,6 +137,13 @@ function CreateGroupModal({ open, onClose, isBangla }) {
         rules: rules.trim(),
         postApproval,
       });
+      if (coverFile && group?.slug) {
+        try {
+          await communityGroupsApi.uploadCover(group.slug, coverFile);
+        } catch {
+          toast.error(isBangla ? 'গ্রুপ তৈরি হয়েছে, কিন্তু কভার আপলোড হয়নি। পরে সম্পাদনা থেকে দিন।' : 'Group created, but the cover upload failed. Add it later from Edit.');
+        }
+      }
       toast.success(isBangla ? 'নতুন গ্রুপ তৈরি হয়েছে!' : 'Group created!');
       onClose?.();
       if (group?.slug) {
@@ -211,6 +219,14 @@ function CreateGroupModal({ open, onClose, isBangla }) {
             onChange={(e) => setName(e.target.value)}
             autoFocus
           />
+          <div className="space-y-1.5">
+            <span className="text-sm font-medium text-ink">{isBangla ? 'কভার ছবি (ঐচ্ছিক)' : 'Cover photo (optional)'}</span>
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-line p-3 text-sm text-ink hover:border-secondary">
+              <ImagePlus className="h-4 w-4 text-primary" />
+              <span className="truncate">{coverFile ? coverFile.name : (isBangla ? 'ছবি বেছে নিন' : 'Choose image')}</span>
+              <input type="file" accept="image/*" className="hidden" onChange={(e)=>setCoverFile(e.target.files?.[0]||null)} />
+            </label>
+          </div>
           <Textarea
             id="community-group-desc"
             rows={3}

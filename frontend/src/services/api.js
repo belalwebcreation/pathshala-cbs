@@ -1558,6 +1558,20 @@ export const communityGroupsApi = {
   async remove(slug) {
     return del(`/community-groups/${encodeURIComponent(slug)}`);
   },
+  /** POST /community-groups/:slug/cover (multipart, owner/admin) -> { coverUrl, group } */
+  async uploadCover(slug, file) {
+    const form = new FormData();
+    form.append('cover', file);
+    const { data } = await apiClient.post(
+      `/community-groups/${encodeURIComponent(slug)}/cover`,
+      form,
+      { timeout: 60000 }
+    );
+    return {
+      coverUrl: data?.coverUrl || data?.group?.coverUrl || '',
+      group: data?.group ? communityGroupOf(data) : null,
+    };
+  },
   /** Public group: joins immediately. Private: creates a join request. */
   async join(slug) {
     const data = await post(`/community-groups/${encodeURIComponent(slug)}/join`);
@@ -1905,6 +1919,13 @@ export const adminApi = {
   async listReports(params = {}) {
     return pageOf(await get('/admin/reports', params), normalizeReport);
   },
+  /** GET /admin/community-groups — incl. private/removed; params {page,limit,search,privacy,state} */
+  async listCommunityGroups(params = {}) {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    return pageOf(await get('/admin/community-groups', clean), normalizeCommunityGroup);
+  },
   async reviewReport(id, action, resolutionNote = '') {
     // action: resolve | dismiss
     const data = await post(`/admin/reports/${id}/${action}`, { resolutionNote });
@@ -1996,6 +2017,7 @@ export const queryKeys = {
   adminPosts: (params = {}) => ['admin', 'posts', params],
   adminComments: (params = {}) => ['admin', 'comments', params],
   adminReports: (params = {}) => ['admin', 'reports', params],
+  adminCommunityGroups: (params = {}) => ['admin', 'community-groups', params],
   adminCategories: ['admin', 'categories'],
   adminAnnouncements: ['admin', 'announcements'],
   adminSettings: ['admin', 'settings'],

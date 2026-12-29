@@ -9,7 +9,7 @@ import { Button } from '@/components/common/Button';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyListState, ErrorState, LoadingState } from '@/components/common/QueryState';
 import { privacyLabel } from '@/components/groups/communityGroupUi';
-import { communityGroupsApi } from '@/services/api';
+import { adminApi, communityGroupsApi } from '@/services/api';
 import { useAuthStore } from '@/store/useAuthStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useDebounce } from '@/hooks/useDebounce';
@@ -26,6 +26,8 @@ export function AdminCommunityGroupsPage() {
   const canDelete = DELETE_ROLES.includes(currentUser?.role);
 
   const [query, setQuery] = useState('');
+  const [privacy, setPrivacy] = useState('');
+  const [state, setState] = useState('all');
   const debouncedQuery = useDebounce(query, 300);
   const [page, setPage] = useState(null); // { items, page, hasMore, total }
   const [error, setError] = useState(null);
@@ -34,13 +36,14 @@ export function AdminCommunityGroupsPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const searchSeq = useRef(0);
 
-  const load = useCallback(async (q) => {
+  const load = useCallback(async (q, privacyFilter = '', stateFilter = 'all') => {
     const seq = ++searchSeq.current;
     setError(null);
     try {
-      const result = await communityGroupsApi.listPage({
-        scope: 'discover',
-        q: q.trim(),
+      const result = await adminApi.listCommunityGroups({
+        search: q.trim(),
+        privacy: privacyFilter,
+        state: stateFilter,
         page: 1,
         limit: PAGE_SIZE,
       });
@@ -59,16 +62,17 @@ export function AdminCommunityGroupsPage() {
   }, []);
 
   useEffect(() => {
-    load(debouncedQuery);
-  }, [debouncedQuery, load]);
+    load(debouncedQuery, privacy, state);
+  }, [debouncedQuery, privacy, state, load]);
 
   const loadMore = async () => {
     if (!page?.hasMore || loadingMore) return;
     setLoadingMore(true);
     try {
-      const result = await communityGroupsApi.listPage({
-        scope: 'discover',
-        q: debouncedQuery.trim(),
+      const result = await adminApi.listCommunityGroups({
+        search: debouncedQuery.trim(),
+        privacy,
+        state,
         page: page.page + 1,
         limit: PAGE_SIZE,
       });
@@ -150,10 +154,23 @@ export function AdminCommunityGroupsPage() {
           />
         </label>
 
+        <div className="flex flex-wrap gap-2">
+          <select value={privacy} onChange={(e)=>setPrivacy(e.target.value)} aria-label={isBangla?'গোপনীয়তা':'Privacy'} className="h-10 px-3 rounded-full bg-surface border border-line text-sm text-ink">
+            <option value="">{isBangla?'সব গোপনীয়তা':'All privacy'}</option>
+            <option value="public">{isBangla?'পাবলিক':'Public'}</option>
+            <option value="private">{isBangla?'প্রাইভেট':'Private'}</option>
+          </select>
+          <select value={state} onChange={(e)=>setState(e.target.value)} aria-label={isBangla?'অবস্থা':'State'} className="h-10 px-3 rounded-full bg-surface border border-line text-sm text-ink">
+            <option value="all">{isBangla?'সব অবস্থা':'All states'}</option>
+            <option value="active">{isBangla?'সক্রিয়':'Active'}</option>
+            <option value="removed">{isBangla?'মুছে ফেলা':'Removed'}</option>
+          </select>
+        </div>
+
         {page === null ? (
           <LoadingState rows={3} />
         ) : error ? (
-          <ErrorState error={error} onRetry={() => load(debouncedQuery)} />
+          <ErrorState error={error} onRetry={() => load(debouncedQuery, privacy, state)} />
         ) : page.items.length === 0 ? (
           <EmptyListState
             title={
@@ -202,6 +219,12 @@ export function AdminCommunityGroupsPage() {
                         <Users className="h-3 w-3" />
                         {group.memberCount} {isBangla ? 'জন সদস্য' : 'members'}
                       </span>
+                      {group.owner?.fullName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{group.owner.fullName}</span>
+                        </>
+                      )}
                       {group.createdAt && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -210,6 +233,9 @@ export function AdminCommunityGroupsPage() {
                       )}
                     </span>
                   </div>
+                  {group.deletedAt && (
+                    <Badge tone="danger">{isBangla ? 'মুছে ফেলা' : 'Removed'}</Badge>
+                  )}
                   <Badge tone={group.privacy === 'private' ? 'warning' : 'success'}>
                     {group.privacy === 'private' ? (
                       <Lock className="h-3 w-3" />
@@ -218,7 +244,7 @@ export function AdminCommunityGroupsPage() {
                     )}
                     {privacyLabel(group.privacy, isBangla)}
                   </Badge>
-                  {canDelete && (
+                  {canDelete && !group.deletedAt && (
                     <Button
                       size="sm"
                       variant="ghost"
