@@ -309,31 +309,75 @@ function CreateGroupModal({ open, onClose, isBangla }) {
   );
 }
 
+const GROUPS_PAGE_SIZE = 12;
+
 export function CommunityGroupsPage() {
   const { isBangla } = useTranslation();
   const [mine, setMine] = useState(null);
   const [discover, setDiscover] = useState(null);
+  const [minePage, setMinePage] = useState(1);
+  const [discoverPage, setDiscoverPage] = useState(1);
+  const [mineHasMore, setMineHasMore] = useState(false);
+  const [discoverHasMore, setDiscoverHasMore] = useState(false);
+  const [loadingMoreScope, setLoadingMoreScope] = useState('');
   const [error, setError] = useState(null);
   const [query, setQuery] = useState('');
   const debouncedQuery = useDebounce(query.trim(), 350);
   const [showCreate, setShowCreate] = useState(false);
   const [joinBusySlug, setJoinBusySlug] = useState('');
 
-  const load = useCallback(
-    (q = '') => {
-      setError(null);
-      Promise.all([
-        communityGroupsApi.list({ scope: 'mine', q }),
-        communityGroupsApi.list({ scope: 'discover', q }),
-      ])
-        .then(([mineItems, discoverItems]) => {
-          setMine(mineItems);
-          setDiscover(discoverItems);
-        })
-        .catch((e) => setError(e));
-    },
-    []
-  );
+  const load = useCallback((q = '') => {
+    setError(null);
+    Promise.all([
+      communityGroupsApi.listPage({ scope: 'mine', q, page: 1, limit: GROUPS_PAGE_SIZE }),
+      communityGroupsApi.listPage({ scope: 'discover', q, page: 1, limit: GROUPS_PAGE_SIZE }),
+    ])
+      .then(([mineResult, discoverResult]) => {
+        setMine(mineResult.items);
+        setDiscover(discoverResult.items);
+        setMinePage(1);
+        setDiscoverPage(1);
+        setMineHasMore(Boolean(mineResult.hasMore));
+        setDiscoverHasMore(Boolean(discoverResult.hasMore));
+      })
+      .catch((e) => setError(e));
+  }, []);
+
+  const loadMore = async (scope) => {
+    const isMine = scope === 'mine';
+    const nextPage = (isMine ? minePage : discoverPage) + 1;
+    setLoadingMoreScope(scope);
+    try {
+      const result = await communityGroupsApi.listPage({
+        scope,
+        q: debouncedQuery,
+        page: nextPage,
+        limit: GROUPS_PAGE_SIZE,
+      });
+      const prev = (isMine ? mine : discover) || [];
+      const seen = new Set(prev.map((g) => g.slug));
+      const fresh = result.items.filter((g) => !seen.has(g.slug));
+      // A backend ignoring `page` returns the same rows; stop
+      // offering Load More when nothing new arrived.
+      const stillMore = Boolean(result.hasMore) && fresh.length > 0;
+      if (isMine) {
+        setMine([...prev, ...fresh]);
+        setMinePage(nextPage);
+        setMineHasMore(stillMore);
+      } else {
+        setDiscover([...prev, ...fresh]);
+        setDiscoverPage(nextPage);
+        setDiscoverHasMore(stillMore);
+      }
+    } catch (err) {
+      toast.error(
+        err?.message ||
+          (isBangla ? 'আরও গ্রুপ লোড করা যায়নি।' : 'Could not load more groups.')
+      );
+    } finally {
+      setLoadingMoreScope('');
+    }
+  };
 
   useEffect(() => {
     load(debouncedQuery);
@@ -443,17 +487,30 @@ export function CommunityGroupsPage() {
                   }
                 />
               ) : (
-                <div className="grid sm:grid-cols-2 gap-4">
-                  {mine.map((group) => (
-                    <GroupCard
-                      key={group.slug}
-                      group={group}
-                      isBangla={isBangla}
-                      onJoin={handleJoin}
-                      joinBusy={joinBusySlug === group.slug}
-                    />
-                  ))}
-                </div>
+                <>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {mine.map((group) => (
+                      <GroupCard
+                        key={group.slug}
+                        group={group}
+                        isBangla={isBangla}
+                        onJoin={handleJoin}
+                        joinBusy={joinBusySlug === group.slug}
+                      />
+                    ))}
+                  </div>
+                  {mineHasMore && (
+                    <div className="flex justify-center pt-1">
+                      <Button
+                        variant="outline"
+                        isLoading={loadingMoreScope === 'mine'}
+                        onClick={() => loadMore('mine')}
+                      >
+                        {isBangla ? 'আরও গ্রুপ দেখুন' : 'Load more groups'}
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
 
@@ -465,27 +522,56 @@ export function CommunityGroupsPage() {
                 <EmptyListState
                   title={isBangla ? 'আর কোনো গ্রুপ পাওয়া যায়নি' : 'No more groups found'}
                   description={
-                    debouncedQuery
+                    discoverHasMore
                       ? isBangla
-                        ? 'অন্য নামে খুঁজে দেখুন।'
-                        : 'Try a different search.'
-                      : isBangla
-                        ? 'প্রথম গ্রুপটি আপনিই তৈরি করুন!'
-                        : 'Be the first to create a group!'
+                        ? 'এই পৃষ্ঠার গ্রুপগুলোতে আপনি ইতিমধ্যে আছেন — আরও দেখতে পরের পৃষ্ঠা লোড করুন।'
+                        : 'You already belong to the groups on this page — load the next page to see more.'
+                      : debouncedQuery
+                        ? isBangla
+                          ? 'অন্য নামে খুঁজে দেখুন।'
+                          : 'Try a different search.'
+                        : isBangla
+                          ? 'প্রথম গ্রুপটি আপনিই তৈরি করুন!'
+                          : 'Be the first to create a group!'
+                  }
+                  action={
+                    discoverHasMore ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        isLoading={loadingMoreScope === 'discover'}
+                        onClick={() => loadMore('discover')}
+                      >
+                        {isBangla ? 'আরও গ্রুপ দেখুন' : 'Load more groups'}
+                      </Button>
+                    ) : null
                   }
                 />
               ) : (
-                <div className="grid sm:grid-cols-2 gap-4">
-                  {discoverOnly.map((group) => (
-                    <GroupCard
-                      key={group.slug}
-                      group={group}
-                      isBangla={isBangla}
-                      onJoin={handleJoin}
-                      joinBusy={joinBusySlug === group.slug}
-                    />
-                  ))}
-                </div>
+                <>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    {discoverOnly.map((group) => (
+                      <GroupCard
+                        key={group.slug}
+                        group={group}
+                        isBangla={isBangla}
+                        onJoin={handleJoin}
+                        joinBusy={joinBusySlug === group.slug}
+                      />
+                    ))}
+                  </div>
+                  {discoverHasMore && (
+                    <div className="flex justify-center pt-1">
+                      <Button
+                        variant="outline"
+                        isLoading={loadingMoreScope === 'discover'}
+                        onClick={() => loadMore('discover')}
+                      >
+                        {isBangla ? 'আরও গ্রুপ দেখুন' : 'Load more groups'}
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
           </>

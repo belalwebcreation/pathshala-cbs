@@ -219,3 +219,13 @@ export const reviewsQuerySchema = z.object({
   genre: z.string().trim().toLowerCase().max(60).optional(),
   q: z.string().trim().max(100).optional(),
 });
+
+export const readingPartnersQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(1000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(24),
+  tab: z.enum(['recommended', 'followsYou', 'follows_you', 'follows-you', 'matched']).optional(),
+  filter: z.enum(['recommended', 'followsYou', 'follows_you', 'follows-you', 'matched']).optional(),
+  genre: z.string().trim().max(80).optional().default(''),
+  interest: z.string().trim().max(80).optional().default(''),
+  location: z.string().trim().max(80).optional().default(''),
+});

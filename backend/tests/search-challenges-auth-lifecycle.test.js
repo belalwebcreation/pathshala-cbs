@@ -322,6 +322,24 @@ test('delete account: password proof, anonymize, cleanup calls', async () => {
   }
   CP.deleteMany = async () => ({ deletedCount: 0 });
   PostMedia.deleteMany = async () => ({ deletedCount: 0 });
+  // Relational cleanup lookups (transfers/counters/review covers).
+  for (const name of [
+    'BookReview', 'Follow', 'Comment', 'Reaction', 'CommentReaction',
+    'CommunityGroupMember', 'ConversationParticipant',
+  ]) {
+    const mod = await import(`../src/models/${name}.js`);
+    const model = Object.values(mod).find((v) => v && typeof v === 'function');
+    if (model) {
+      model.find = () => queryOf([]);
+      model.findOne = () => queryOf(null);
+      model.updateOne = async () => ({ modifiedCount: 1 });
+      model.deleteOne = async () => ({ deletedCount: 1 });
+      model.deleteMany = async () => ({ deletedCount: 0 });
+      model.countDocuments = async () => 0;
+    }
+  }
+  PostModel.find = () => queryOf([]);
+  PostModel.updateOne = async () => ({ modifiedCount: 1 });
 
   await assert.rejects(
     () => authService.deleteOwnAccount(NORMAL, { password: 'wrong123' }),

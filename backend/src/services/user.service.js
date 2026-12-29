@@ -332,32 +332,190 @@ async function profilePresence(user, viewer, flags) {
 }
 
 export const userService = {
-  async listReadingPartners(viewerId, { limit = 24 } = {}) {
-    const me = await User.findById(viewerId).select('interests favoriteGenres').lean();
-    if (!me) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found');
-    const myInterests = me.interests || []; const myGenres = me.favoriteGenres || [];
+  /**
+   * Reading-partner suggestions, sorted by matchScore.
+   * Score: shared genre x3, shared interest x2, shared book (same
+   * ReadingList title or BookReview title) x5.
+   * Tabs: recommended (all), followsYou (they follow you, you do not
+   * follow back yet), matched (mutual follow). Optional genre /
+   * interest / location filters (location only matches members who
+   * show it). Response keeps the legacy { items, myInterests,
+   * myGenres } shape and adds data (same array) + pagination meta.
+   * Candidate pool is capped (see limit below) before in-memory
+   * scoring, so meta.total is the filtered pool size.
+   */
+  async listReadingPartners(viewerId, options = {}) {
+    const {
+      limit = 24,
+      page = 1,
+      tab = 'recommended',
+      filter,
+      genre = '',
+      interest = '',
+      location = '',
+    } = options || {};
+    const safeLimit = Math.min(50, Math.max(1, Math.floor(Number(limit)) || 24));
+    const safePage = Math.min(1000, Math.max(1, Math.floor(Number(page)) || 1));
+    const tabAliases = {
+      recommended: 'recommended',
+      followsyou: 'followsYou',
+      'follows-you': 'followsYou',
+      follows_you: 'followsYou',
+      matched: 'matched',
+      mutual: 'matched',
+    };
+    const safeTab = tabAliases[String(filter || tab || 'recommended').trim().toLowerCase()];
+    if (!safeTab) {
+      throw ApiError.badRequest('Invalid reading-partners tab', null, 'INVALID_TAB');
+    }
+    const me = await User.findById(viewerId)
+      .select('interests favoriteGenres location deletedAt')
+      .lean();
+    if (!me || me.deletedAt) {
+      throw ApiError.notFound('User not found', 'USER_NOT_FOUND');
+    }
+    const myInterests = me.interests || [];
+    const myGenres = me.favoriteGenres || [];
     const blocked = await getBlockedIds(viewerId);
     const candidates = await User.find({
-      _id: { $nin: [viewerId, ...blocked] }, status: MEMBER_STATUS.ACTIVE, deletedAt: null,
-    }).select(PUBLIC_PROFILE_FIELDS).limit(200).lean();
-    const lower = (a) => new Set(a.map((x) => String(x).toLowerCase()));
-    const iSet = lower(myInterests); const gSet = lower(myGenres);
-    const scored = candidates.map((u) => {
-      const sharedInterests = (u.interests || []).filter((x) => iSet.has(String(x).toLowerCase()));
-      const sharedGenres = (u.favoriteGenres || []).filter((x) => gSet.has(String(x).toLowerCase()));
-      const privacy = safePrivacyFlags(u);
-      const item = { ...u, privacy, sharedInterests, sharedGenres,
-        matchScore: sharedInterests.length * 2 + sharedGenres.length * 3 };
-      // Privacy settings must hold here too: never leak a hidden
-      // location, and raw lastSeenAt never leaves the server.
-      if (!privacy.showLocation) delete item.location;
-      delete item.lastSeenAt;
-      return item;
-    }).sort((a, b) => b.matchScore - a.matchScore || (b.stats?.followersCount || 0) - (a.stats?.followersCount || 0));
-    const items = scored.slice(0, Math.min(50, Math.max(1, Number(limit) || 24)));
-    const flags = await followFlagsFor(viewerId, items.map((u) => u._id));
-    for (const u of items) Object.assign(u, flags.get(String(u._id)) || {});
-    return { items, myInterests, myGenres };
+      _id: { $nin: [viewerId, ...blocked] },
+      status: MEMBER_STATUS.ACTIVE,
+      deletedAt: null,
+    })
+      .select(PUBLIC_PROFILE_FIELDS)
+      .limit(500)
+      .lean();
+    const lower = (a) => new Set((a || []).map((x) => String(x).toLowerCase()));
+    const iSet = lower(myInterests);
+    const gSet = lower(myGenres);
+    const genreFilter = String(genre || '').trim().toLowerCase();
+    const interestFilter = String(interest || '').trim().toLowerCase();
+    const locationFilter = String(location || '').trim().toLowerCase();
+
+    // Shared reading history: my shelf + review titles vs candidates'.
+    const bookKey = (title, author) =>
+      `${String(title || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${String(author || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ')}`;
+    const candidateIds = candidates.map((u) => u._id);
+    const [myItems, myReviews, theirItems, theirReviews] = candidateIds.length
+      ? await Promise.all([
+          ReadingListItem.find({ ownerId: viewerId })
+            .select('title author')
+            .limit(1000)
+            .lean()
+            .catch(() => []),
+          BookReview.find({ authorId: viewerId, deletedAt: null })
+            .select('bookTitle bookAuthor')
+            .limit(1000)
+            .lean()
+            .catch(() => []),
+          ReadingListItem.find({ ownerId: { $in: candidateIds } })
+            .select('ownerId title author')
+            .limit(5000)
+            .lean()
+            .catch(() => []),
+          BookReview.find({ authorId: { $in: candidateIds }, deletedAt: null })
+            .select('authorId bookTitle bookAuthor')
+            .limit(5000)
+            .lean()
+            .catch(() => []),
+        ])
+      : [[], [], [], []];
+    const myBookKeys = new Set([
+      ...myItems.map((i) => bookKey(i.title, i.author)),
+      ...myReviews.map((r) => bookKey(r.bookTitle, r.bookAuthor)),
+    ]);
+    const showListsById = new Map(
+      candidates.map((u) => [String(u._id), u.privacy?.showReadingLists !== false])
+    );
+    const sharedBooksById = new Map();
+    const addShared = (ownerId, title, author) => {
+      if (!myBookKeys.has(bookKey(title, author))) return;
+      const key = String(ownerId);
+      if (!sharedBooksById.has(key)) sharedBooksById.set(key, new Map());
+      sharedBooksById.get(key).set(bookKey(title, author), String(title).trim());
+    };
+    for (const item of theirItems) {
+      // Private shelves never contribute (or leak) shared titles.
+      if (showListsById.get(String(item.ownerId))) {
+        addShared(item.ownerId, item.title, item.author);
+      }
+    }
+    for (const review of theirReviews) {
+      addShared(review.authorId, review.bookTitle, review.bookAuthor);
+    }
+
+    const flags = await followFlagsFor(viewerId, candidateIds);
+    const scored = candidates
+      .map((u) => {
+        const sharedInterests = (u.interests || []).filter((x) =>
+          iSet.has(String(x).toLowerCase())
+        );
+        const sharedGenres = (u.favoriteGenres || []).filter((x) =>
+          gSet.has(String(x).toLowerCase())
+        );
+        const sharedBooks = [...(sharedBooksById.get(String(u._id))?.values() || [])];
+        const privacy = safePrivacyFlags(u);
+        const item = {
+          ...u,
+          privacy,
+          sharedInterests,
+          sharedGenres,
+          sharedBooks,
+          sharedBookCount: sharedBooks.length,
+          matchScore:
+            sharedInterests.length * 2 + sharedGenres.length * 3 + sharedBooks.length * 5,
+          ...(flags.get(String(u._id)) || {}),
+        };
+        // Privacy settings must hold here too: never leak a hidden
+        // location, and raw lastSeenAt never leaves the server.
+        if (!privacy.showLocation) delete item.location;
+        delete item.lastSeenAt;
+        return item;
+      })
+      .filter((u) => {
+        if (safeTab === 'followsYou' && !(u.followsMe && !u.isFollowing)) return false;
+        if (safeTab === 'matched' && !u.isMutual) return false;
+        if (
+          genreFilter &&
+          !(u.favoriteGenres || []).some((g) => String(g).toLowerCase() === genreFilter)
+        ) {
+          return false;
+        }
+        if (
+          interestFilter &&
+          !(u.interests || []).some((i) => String(i).toLowerCase() === interestFilter)
+        ) {
+          return false;
+        }
+        if (
+          locationFilter &&
+          (!u.privacy.showLocation ||
+            !String(u.location || '').toLowerCase().includes(locationFilter))
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          b.matchScore - a.matchScore ||
+          b.sharedBookCount - a.sharedBookCount ||
+          (b.stats?.followersCount || 0) - (a.stats?.followersCount || 0) ||
+          String(a.username || '').localeCompare(String(b.username || ''))
+      );
+    const total = scored.length;
+    const items = scored.slice((safePage - 1) * safeLimit, safePage * safeLimit);
+    const meta = {
+      page: safePage,
+      limit: safeLimit,
+      total,
+      hasMore: safePage * safeLimit < total,
+      tab: safeTab,
+    };
+    return { items, data: items, myInterests, myGenres, ...meta, meta };
   },
 
   async listMembers({ q = '', interest = '', genre = '', sort = 'recent', page = 1, limit = 12, viewerId = null, viewer = null }) {

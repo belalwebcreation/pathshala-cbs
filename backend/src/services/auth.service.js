@@ -12,6 +12,8 @@ import { ChallengeParticipation } from '../models/ChallengeParticipation.js';
 import { Comment } from '../models/Comment.js';
 import { CommentReaction } from '../models/CommentReaction.js';
 import { CommunityChallenge } from '../models/CommunityChallenge.js';
+import { CommunityGroup } from '../models/CommunityGroup.js';
+import { CommunityGroupMember } from '../models/CommunityGroupMember.js';
 import { ConnectedStorageAccount } from '../models/ConnectedStorageAccount.js';
 import { ConversationParticipant } from '../models/ConversationParticipant.js';
 import { Follow } from '../models/Follow.js';
@@ -32,6 +34,7 @@ import { randomToken, sha256 } from '../utils/crypto.js';
 import { logger } from '../utils/logger.js';
 import { createRefreshTokenPair, signAccessToken } from './token.service.js';
 import { disconnectUserSockets } from '../sockets/index.js';
+import { adjustReactionsReceived, adjustUserStat } from './userStats.service.js';
 
 const BCRYPT_ROUNDS = 12;
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 60 minutes
@@ -170,6 +173,364 @@ export async function linkOAuthToExistingAccount(existing, provider, providerId)
   existing.emailVerified = true;
   existing.hasRealEmail = true;
   return existing;
+}
+
+
+/** Best-effort query for account-deletion cleanup: a failed lookup
+ * must never block the deletion itself. */
+async function cleanupRows(query) {
+  try {
+    return (await query) || [];
+  } catch (err) {
+    logger.warn('Account deletion cleanup lookup failed:', err.message);
+    return [];
+  }
+}
+
+/** Decrement a denormalized counter, floored at 0 (drift-safe). */
+async function decrementCounter(Model, id, field, amount) {
+  if (!id || !amount) return;
+  const result = await Model.updateOne(
+    { _id: id, [field]: { $gte: amount } },
+    { $inc: { [field]: -amount } }
+  ).catch(() => null);
+  if (result && !result.modifiedCount && amount > 1) {
+    await Model.updateOne(
+      { _id: id, [field]: { $gt: 0, $lt: amount } },
+      { $set: { [field]: 0 } }
+    ).catch(() => {});
+  }
+}
+
+function tallyBy(rows, keyOf) {
+  const map = new Map();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (key == null) continue;
+    map.set(String(key), (map.get(String(key)) || 0) + 1);
+  }
+  return map;
+}
+
+/**
+ * Relational cleanup that must happen BEFORE the bulk deletes in
+ * deleteOwnAccount (it reads rows the bulk step removes):
+ * - BookReview cover Cloudinary ids (guarded to the reviews folder)
+ * - community groups: ownership transfers to the oldest active
+ *   admin, else oldest active member; with no successor the group
+ *   is soft-deleted (posts too, authors' postsCount adjusted,
+ *   cover queued for Cloudinary deletion) and every membership row
+ *   removed; non-owner memberships are removed + memberCount fixed
+ * - Messenger conversations: last-admin transfer to the oldest
+ *   remaining participant before participation rows are deleted
+ * - Follow counters on the other members, both directions
+ * - reactionsReceived / commentCount / replyCount / totalReactions /
+ *   reactionCounts / comment reactionCount adjustments for the
+ *   posts, comments and reactions about to be soft-/hard-deleted
+ * Returns { cloudinaryPublicIds, transferredGroups, deletedGroups,
+ * transferredConversations }.
+ */
+export async function cleanupDeletedAccountRelations(userId, now = new Date()) {
+  const me = String(userId);
+  const cloudinaryPublicIds = [];
+  let transferredGroups = 0;
+  let deletedGroups = 0;
+  let transferredConversations = 0;
+
+  const [
+    reviews,
+    follows,
+    myPosts,
+    myComments,
+    myPostReactions,
+    myCommentReactions,
+    memberships,
+    participations,
+  ] = await Promise.all([
+    cleanupRows(
+      BookReview.find({ authorId: userId }).select('+coverPublicId').lean()
+    ),
+    cleanupRows(
+      Follow.find({ $or: [{ followerId: userId }, { followingId: userId }] })
+        .select('followerId followingId')
+        .lean()
+    ),
+    cleanupRows(Post.find({ authorId: userId, deletedAt: null }).select('_id status').lean()),
+    cleanupRows(
+      Comment.find({ authorId: userId, deletedAt: null })
+        .select('_id postId parentCommentId')
+        .lean()
+    ),
+    cleanupRows(Reaction.find({ userId }).select('postId type').lean()),
+    cleanupRows(CommentReaction.find({ userId }).select('commentId').lean()),
+    cleanupRows(CommunityGroupMember.find({ user: userId }).lean()),
+    cleanupRows(
+      ConversationParticipant.find({ userId, leftAt: null })
+        .select('conversationId role createdAt')
+        .lean()
+    ),
+  ]);
+
+  for (const review of reviews) {
+    if (/^pathshala-cbs\/reviews\/[A-Za-z0-9_\/-]+$/.test(review.coverPublicId || '')) {
+      cloudinaryPublicIds.push(review.coverPublicId);
+    }
+  }
+
+  // --- Community groups -------------------------------------------------
+  for (const membership of memberships) {
+    try {
+      const group = await cleanupRows(
+        CommunityGroup.findOne({ _id: membership.group, deletedAt: null })
+          .select('+coverPublicId owner memberCount')
+          .lean()
+      ).then((row) => (Array.isArray(row) ? row[0] : row));
+      if (!group) {
+        await CommunityGroupMember.deleteOne({ _id: membership._id }).catch(() => {});
+        continue;
+      }
+      const isOwner =
+        membership.role === 'owner' || String(group.owner?._id || group.owner) === me;
+      if (!isOwner) {
+        await CommunityGroupMember.deleteOne({ _id: membership._id }).catch(() => {});
+        if (membership.status === 'active') {
+          const memberCount = await CommunityGroupMember.countDocuments({
+            group: group._id,
+            status: 'active',
+          }).catch(() => Math.max(0, (group.memberCount || 1) - 1));
+          await CommunityGroup.updateOne(
+            { _id: group._id },
+            { $set: { memberCount } }
+          ).catch(() => {});
+        }
+        continue;
+      }
+      const successors = await cleanupRows(
+        CommunityGroupMember.find({
+          group: group._id,
+          status: 'active',
+          user: { $ne: userId },
+        })
+          .sort({ joinedAt: 1, createdAt: 1, _id: 1 })
+          .lean()
+      );
+      // Oldest admin first, then oldest moderator/member.
+      const successor =
+        successors.find((m) => m.role === 'admin') ||
+        successors.find((m) => m.role === 'moderator') ||
+        successors[0] ||
+        null;
+      if (successor) {
+        await CommunityGroupMember.updateOne(
+          { _id: successor._id },
+          { $set: { role: 'owner' } }
+        );
+        await CommunityGroupMember.deleteOne({ _id: membership._id }).catch(() => {});
+        const memberCount = await CommunityGroupMember.countDocuments({
+          group: group._id,
+          status: 'active',
+        }).catch(() => Math.max(0, (group.memberCount || 1) - 1));
+        await CommunityGroup.updateOne(
+          { _id: group._id },
+          { $set: { owner: successor.user?._id || successor.user, memberCount } }
+        );
+        transferredGroups += 1;
+      } else {
+        // No successor: soft-delete the group and its posts (mirrors
+        // communityGroupService.softDeleteGroup), drop all memberships.
+        const groupPosts = await cleanupRows(
+          Post.find({ groupId: group._id, status: 'published', deletedAt: null })
+            .select('authorId')
+            .lean()
+        );
+        await Post.updateMany(
+          { groupId: group._id, deletedAt: null },
+          { $set: { deletedAt: now, pinnedInGroup: false } }
+        ).catch(() => {});
+        await CommunityGroup.updateOne(
+          { _id: group._id },
+          { $set: { deletedAt: now, memberCount: 0 } }
+        ).catch(() => {});
+        await CommunityGroupMember.deleteMany({ group: group._id }).catch(() => {});
+        await Promise.allSettled(
+          [...tallyBy(groupPosts, (post) => post.authorId?._id || post.authorId)].map(
+            ([authorId, count]) => adjustUserStat(authorId, 'postsCount', -count)
+          )
+        );
+        if (
+          /^pathshala-cbs\/community-groups\/[A-Za-z0-9_\/-]+$/.test(
+            group.coverPublicId || ''
+          )
+        ) {
+          cloudinaryPublicIds.push(group.coverPublicId);
+        }
+        deletedGroups += 1;
+      }
+    } catch (err) {
+      logger.warn('Account deletion group cleanup failed:', err.message);
+    }
+  }
+
+  // --- Messenger conversation admin transfer ----------------------------
+  for (const participation of participations) {
+    if (participation.role !== 'admin') continue;
+    try {
+      const otherAdmins = await ConversationParticipant.countDocuments({
+        conversationId: participation.conversationId,
+        role: 'admin',
+        leftAt: null,
+        userId: { $ne: userId },
+      }).catch(() => 1);
+      if (otherAdmins > 0) continue;
+      const oldest = await cleanupRows(
+        ConversationParticipant.findOne({
+          conversationId: participation.conversationId,
+          leftAt: null,
+          userId: { $ne: userId },
+        })
+          .sort({ createdAt: 1, _id: 1 })
+          .select('userId')
+          .lean()
+      ).then((row) => (Array.isArray(row) ? row[0] : row));
+      if (oldest) {
+        await ConversationParticipant.updateOne(
+          { _id: oldest._id },
+          { $set: { role: 'admin' } }
+        );
+        transferredConversations += 1;
+      }
+    } catch (err) {
+      logger.warn('Account deletion conversation cleanup failed:', err.message);
+    }
+  }
+
+  // --- Follow counters (other members, both directions) -----------------
+  const followAdjustments = [];
+  for (const row of follows) {
+    if (String(row.followerId) === me && String(row.followingId) !== me) {
+      followAdjustments.push(adjustUserStat(row.followingId, 'followersCount', -1));
+    } else if (String(row.followingId) === me && String(row.followerId) !== me) {
+      followAdjustments.push(adjustUserStat(row.followerId, 'followingCount', -1));
+    }
+  }
+
+  // --- Post/comment/reaction counters -----------------------------------
+  const publishedPostIds = myPosts
+    .filter((post) => post.status === 'published')
+    .map((post) => post._id);
+  const myCommentIds = myComments.map((comment) => comment._id);
+  const reactedPostIds = [...new Set(myPostReactions.map((r) => String(r.postId)))];
+  const reactedCommentIds = [
+    ...new Set(myCommentReactions.map((r) => String(r.commentId))),
+  ];
+  const [
+    reactionsOnMyPosts,
+    reactionsOnMyComments,
+    reactedPosts,
+    reactedComments,
+  ] = await Promise.all([
+    publishedPostIds.length
+      ? cleanupRows(
+          Reaction.find({ postId: { $in: publishedPostIds } })
+            .select('postId userId')
+            .lean()
+        )
+      : [],
+    myCommentIds.length
+      ? cleanupRows(
+          CommentReaction.find({ commentId: { $in: myCommentIds } })
+            .select('commentId userId')
+            .lean()
+        )
+      : [],
+    reactedPostIds.length
+      ? cleanupRows(
+          Post.find({ _id: { $in: reactedPostIds } })
+            .select('authorId status deletedAt')
+            .lean()
+        )
+      : [],
+    reactedCommentIds.length
+      ? cleanupRows(
+          Comment.find({ _id: { $in: reactedCommentIds } })
+            .select('authorId deletedAt')
+            .lean()
+        )
+      : [],
+  ]);
+
+  const counterJobs = [...followAdjustments];
+  // My own stats (anonymized row keeps no inflated counters).
+  counterJobs.push(adjustUserStat(userId, 'postsCount', -publishedPostIds.length));
+  counterJobs.push(adjustUserStat(userId, 'commentsCount', -myComments.length));
+  const reactionsReceivedByMe =
+    reactionsOnMyPosts.filter((r) => String(r.userId) !== me).length +
+    reactionsOnMyComments.filter((r) => String(r.userId) !== me).length;
+  counterJobs.push(adjustReactionsReceived(userId, -reactionsReceivedByMe));
+
+  // My soft-deleted comments stop counting on their posts/parents.
+  for (const [postId, count] of tallyBy(myComments, (c) => c.postId)) {
+    counterJobs.push(decrementCounter(Post, postId, 'commentCount', count));
+  }
+  for (const [parentId, count] of tallyBy(
+    myComments.filter((c) => c.parentCommentId),
+    (c) => c.parentCommentId
+  )) {
+    counterJobs.push(decrementCounter(Comment, parentId, 'replyCount', count));
+  }
+
+  // Reactions I left are hard-deleted: target counts + authors drop.
+  const reactedPostById = new Map(reactedPosts.map((post) => [String(post._id), post]));
+  for (const [postId, count] of tallyBy(myPostReactions, (r) => r.postId)) {
+    counterJobs.push(decrementCounter(Post, postId, 'totalReactions', count));
+  }
+  for (const [key, count] of tallyBy(
+    myPostReactions,
+    (r) => `${r.postId}:${r.type || 'like'}`
+  )) {
+    const [postId, type] = key.split(':');
+    counterJobs.push(decrementCounter(Post, postId, `reactionCounts.${type}`, count));
+  }
+  const postReactionAuthorTally = tallyBy(
+    myPostReactions.filter((r) => {
+      const post = reactedPostById.get(String(r.postId));
+      return (
+        post &&
+        post.status === 'published' &&
+        !post.deletedAt &&
+        String(post.authorId?._id || post.authorId) !== me
+      );
+    }),
+    (r) => reactedPostById.get(String(r.postId)).authorId?._id ||
+      reactedPostById.get(String(r.postId)).authorId
+  );
+  for (const [authorId, count] of postReactionAuthorTally) {
+    counterJobs.push(adjustReactionsReceived(authorId, -count));
+  }
+  const reactedCommentById = new Map(
+    reactedComments.map((comment) => [String(comment._id), comment])
+  );
+  for (const [commentId, count] of tallyBy(myCommentReactions, (r) => r.commentId)) {
+    counterJobs.push(decrementCounter(Comment, commentId, 'reactionCount', count));
+  }
+  const commentReactionAuthorTally = tallyBy(
+    myCommentReactions.filter((r) => {
+      const comment = reactedCommentById.get(String(r.commentId));
+      return (
+        comment &&
+        !comment.deletedAt &&
+        String(comment.authorId?._id || comment.authorId) !== me
+      );
+    }),
+    (r) => reactedCommentById.get(String(r.commentId)).authorId?._id ||
+      reactedCommentById.get(String(r.commentId)).authorId
+  );
+  for (const [authorId, count] of commentReactionAuthorTally) {
+    counterJobs.push(adjustReactionsReceived(authorId, -count));
+  }
+  await Promise.allSettled(counterJobs);
+
+  return { cloudinaryPublicIds, transferredGroups, deletedGroups, transferredConversations };
 }
 
 export const authService = {
@@ -566,8 +927,12 @@ export const authService = {
    * - anonymizes profile fields, soft-deletes own posts/comments/
    *   reviews, marks own messages deleted-for-all
    * - deletes follows/blocks/bookmarks/reactions/notifications/
-   *   reading lists/challenge participations (counter decremented)
-   * - deletes Cloudinary avatar/cover + post media, wipes the stored
+   *   reading lists/challenge participations (counters decremented
+   *   on the other members too; see cleanupDeletedAccountRelations)
+   * - transfers community-group ownership / Messenger adminship,
+   *   soft-deleting ownerless groups with no successor
+   * - deletes Cloudinary avatar/cover + post media + review covers,
+   *   wipes the stored
    *   Google Drive tokens (files in the member's own Drive are theirs
    *   and are not touched)
    * The user row stays soft-deleted so other members' threads and
@@ -600,6 +965,9 @@ export const authService = {
     const postMedia = await PostMedia.find({ ownerId: userId })
       .select('providerFileId')
       .lean();
+    // Transfers/counters/review-cover ids must be read before the
+    // bulk deletes below remove the rows they are computed from.
+    const relational = await cleanupDeletedAccountRelations(userId, now);
 
     await Promise.allSettled([
       sessionRepository.revokeAllForUser(userId, 'account_deleted'),
@@ -623,6 +991,7 @@ export const authService = {
       ReadingListItem.deleteMany({ ownerId: userId }),
       ChallengeParticipation.deleteMany({ userId }),
       ConversationParticipant.deleteMany({ userId }),
+      CommunityGroupMember.deleteMany({ user: userId }),
       ConnectedStorageAccount.deleteMany({ userId }),
       PostMedia.deleteMany({ ownerId: userId }),
       ...participations.map((p) =>
@@ -633,12 +1002,19 @@ export const authService = {
       ),
     ]);
 
-    // Cloudinary cleanup (avatar/cover + post photos), best-effort.
+    // Cloudinary cleanup (avatar/cover + post photos + review covers
+    // + covers of groups soft-deleted with the account), best-effort
+    // and guarded to our own folder tree.
     const cloudinaryIds = [
       user.avatarPublicId,
       user.coverPublicId,
       ...postMedia.map((m) => m.providerFileId),
-    ].filter(Boolean);
+      ...relational.cloudinaryPublicIds,
+    ].filter(
+      (publicId) =>
+        typeof publicId === 'string' &&
+        /^pathshala-cbs\/[A-Za-z0-9_\/-]+$/.test(publicId)
+    );
     await Promise.allSettled(
       [...new Set(cloudinaryIds)].map((publicId) =>
         cloudinaryProvider.deleteFile({ publicId })
@@ -663,6 +1039,13 @@ export const authService = {
           interests: [],
           favoriteGenres: [],
           onboardingCompleted: false,
+          stats: {
+            postsCount: 0,
+            commentsCount: 0,
+            followersCount: 0,
+            followingCount: 0,
+            reactionsReceived: 0,
+          },
         },
         $unset: {
           passwordHash: '',

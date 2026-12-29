@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
 import { BookOpen, ImagePlus, Plus, Search, Star, Trash2, X } from 'lucide-react';
@@ -48,6 +48,25 @@ export function BookReviewsPage() {
   const [isDeleting, setIsDeleting] = useState(false);
 
   const debouncedQuery = useDebounce(query, 350);
+
+  // Blob preview URLs must be revoked on replace/remove/unmount or
+  // they leak for the life of the tab.
+  const coverPreviewRef = useRef('');
+  const setCoverPreviewUrl = (url) => {
+    if (coverPreviewRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(coverPreviewRef.current);
+    }
+    coverPreviewRef.current = url;
+    setCoverPreview(url);
+  };
+  useEffect(
+    () => () => {
+      if (coverPreviewRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(coverPreviewRef.current);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     loadReviews({
@@ -113,7 +132,7 @@ export function BookReviewsPage() {
       setReview('');
       setReadingExperience('');
       setCoverFile(null);
-      setCoverPreview('');
+      setCoverPreviewUrl('');
       setCoverUrlInput('');
       setRating(5);
       setShowForm(false);
@@ -278,7 +297,7 @@ export function BookReviewsPage() {
                           return;
                         }
                         setCoverFile(file);
-                        setCoverPreview(URL.createObjectURL(file));
+                        setCoverPreviewUrl(URL.createObjectURL(file));
                       }}
                     />
                   </label>
@@ -286,7 +305,7 @@ export function BookReviewsPage() {
                     <button
                       type="button"
                       className="text-xs font-semibold text-danger hover:underline cursor-pointer"
-                      onClick={() => { setCoverFile(null); setCoverPreview(''); }}
+                      onClick={() => { setCoverFile(null); setCoverPreviewUrl(''); }}
                     >
                       {isBangla ? 'সরিয়ে ফেলুন' : 'Remove'}
                     </button>

@@ -23,7 +23,7 @@ export const registerSchema = z.object({
     .regex(/[A-Za-z]/, 'Password must contain at least one letter')
     .regex(/[0-9]/, 'Password must contain at least one number'),
   acceptGuidelines: z.literal(true, {
-    errorMap: () => ({ message: 'Community guidelines must be accepted' }),
+    error: 'Community guidelines must be accepted',
   }),
 });
 

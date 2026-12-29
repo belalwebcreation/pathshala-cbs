@@ -16,6 +16,7 @@ import {
   commentsQuerySchema,
   profileListQuerySchema,
   profileMediaKindParamsSchema,
+  readingPartnersQuerySchema,
   updateProfileSchema,
   updateUserSettingsSchema,
   userReadingListsQuerySchema,
@@ -45,9 +46,14 @@ router.get(
 );
 
 // Reading-partner suggestions; must precede GET /:id.
-router.get('/reading-partners', requireAuth, asyncHandler(async (req, res) => {
-  res.json(await userService.listReadingPartners(req.user.id, { limit: req.query.limit }));
-}));
+router.get(
+  '/reading-partners',
+  requireAuth,
+  validate(readingPartnersQuerySchema, 'query'),
+  asyncHandler(async (req, res) => {
+    res.json(await userService.listReadingPartners(req.user.id, req.query));
+  })
+);
 
 // Must precede GET /:id so "check-username" is not read as a username.
 router.get(

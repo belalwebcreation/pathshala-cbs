@@ -466,6 +466,31 @@ export const adminService = {
     return Report.create({ reporterId, ...data });
   },
 
+  /** Dedicated admin view of community groups (incl. private/removed). */
+  async listCommunityGroups({ page, limit, search, privacy, state }) {
+    const filter = {};
+    if (state === 'active') filter.deletedAt = null;
+    if (state === 'removed') filter.deletedAt = { $ne: null };
+    if (privacy) filter.privacy = privacy;
+    if (search) {
+      const rx = new RegExp(escapeRegex(search), 'i');
+      filter.$or = [{ name: rx }, { slug: rx }, { description: rx }];
+    }
+    const [rows, total] = await Promise.all([
+      CommunityGroup.find(filter)
+        .populate('owner', 'fullName username avatarUrl')
+        .populate('createdBy', 'fullName username avatarUrl')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      CommunityGroup.countDocuments(filter),
+    ]);
+    // coverPublicId is select:false; strip defensively anyway.
+    const items = rows.map(({ coverPublicId: _coverPublicId, ...group }) => group);
+    return pageResult(items, total, page, limit);
+  },
+
   async listReports({ page, limit, status, targetType, reason }) {
     const filter = {};
     if (status) filter.status = status;

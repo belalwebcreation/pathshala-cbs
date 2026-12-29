@@ -139,3 +139,8 @@ export const auditLogQuerySchema = adminPaginationQuerySchema.extend({
 export const analyticsQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(365).default(30),
 });
+
+export const adminCommunityGroupListQuerySchema = adminPaginationQuerySchema.extend({
+  privacy: z.enum(['public', 'private']).optional(),
+  state: z.enum(['all', 'active', 'removed']).default('all'),
+});

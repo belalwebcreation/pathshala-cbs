@@ -16,6 +16,7 @@ import {
 import { createNotification } from './notification.service.js';
 import { emitToFeedAudience, postService, withViewerState } from './post.service.js';
 import { logger } from '../utils/logger.js';
+import { adjustUserStat } from './userStats.service.js';
 
 /**
  * Facebook-style community groups. Privacy is enforced here for
@@ -46,10 +47,53 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export const COMMUNITY_GROUP_COVER_PREFIX = 'pathshala-cbs/community-groups/';
+const COMMUNITY_GROUP_COVER_PUBLIC_ID_PATTERN =
+  /^pathshala-cbs\/community-groups\/[A-Za-z0-9_\/-]+$/;
+
+/** True only for a Cloudinary id inside the community-groups folder. */
+export function isCommunityGroupCoverPublicId(publicId) {
+  return (
+    typeof publicId === 'string' &&
+    COMMUNITY_GROUP_COVER_PUBLIC_ID_PATTERN.test(publicId)
+  );
+}
+
+/**
+ * IDOR guard for client-supplied cover ids: a non-empty coverPublicId
+ * must live under pathshala-cbs/community-groups/ AND be contained in
+ * the coverUrl it is registered with. Without this a member could
+ * register another member's profile/post/review image as their group
+ * cover and have the server delete it on cover replace/group delete.
+ * Returns the validated publicId ('' when none).
+ */
+export function assertValidCommunityGroupCover(coverUrl, coverPublicId) {
+  const publicId = String(coverPublicId || '').trim();
+  if (!publicId) return '';
+  if (
+    !isCommunityGroupCoverPublicId(publicId) ||
+    !String(coverUrl || '').includes(publicId)
+  ) {
+    throw ApiError.badRequest(
+      'Cover publicId does not match cover URL',
+      null,
+      'INVALID_COVER_PUBLIC_ID'
+    );
+  }
+  return publicId;
+}
+
+/** Delete a group cover from Cloudinary — guarded to the group folder. */
+export async function deleteCommunityGroupCoverQuietly(publicId) {
+  if (!isCommunityGroupCoverPublicId(publicId)) return;
+  await cloudinaryProvider.deleteFile({ publicId }).catch(() => {});
+}
+
 function shapeGroup(group, membership) {
   if (!group) return null;
+  const { coverPublicId: _coverPublicId, ...safeGroup } = group;
   return {
-    ...group,
+    ...safeGroup,
     id: String(group._id),
     owner: group.owner ? String(group.owner._id || group.owner) : null,
     createdBy: group.createdBy ? String(group.createdBy._id || group.createdBy) : null,
@@ -243,7 +287,7 @@ async function loadGroup(slugOrId) {
   const filter = mongoose.isValidObjectId(key)
     ? { deletedAt: null, $or: [{ slug: key }, { _id: key }] }
     : { slug: key, deletedAt: null };
-  const group = await CommunityGroup.findOne(filter).lean();
+  const group = await CommunityGroup.findOne(filter).select('+coverPublicId').lean();
   if (!group) throw ApiError.notFound('Group not found', 'GROUP_NOT_FOUND');
   return group;
 }
@@ -317,7 +361,7 @@ async function uniqueSlug(base) {
   return `${base.slice(0, 70)}-${Date.now().toString(36)}`;
 }
 
-async function softDeleteGroup(group) {
+export async function softDeleteGroup(group) {
   const now = new Date();
   const authorCounts = await Post.aggregate([
     { $match: { groupId: group._id, status: 'published', deletedAt: null } },
@@ -331,25 +375,22 @@ async function softDeleteGroup(group) {
     { _id: group._id },
     { $set: { deletedAt: now, memberCount: 0 } }
   );
+  // adjustUserStat floors at 0, so a drifted postsCount never goes
+  // negative when a whole group's posts are soft-deleted at once.
   await Promise.all(
     authorCounts.map((row) =>
-      User.updateOne(
-        { _id: row._id },
-        { $inc: { 'stats.postsCount': -row.count } }
-      ).catch(() => {})
+      adjustUserStat(row._id, 'postsCount', -row.count).catch(() => {})
     )
   );
-  if (group.coverPublicId) {
-    await cloudinaryProvider
-      .deleteFile({ publicId: group.coverPublicId })
-      .catch(() => {});
-  }
+  await deleteCommunityGroupCoverQuietly(group.coverPublicId);
   return { deleted: true, postsDeleted: postsResult?.modifiedCount || 0 };
 }
 
 export const communityGroupService = {
   async createGroup(viewer, data) {
     const v = normalizeViewer(viewer);
+    // Fail fast on a foreign/mismatched cover id (IDOR guard).
+    const coverPublicId = assertValidCommunityGroupCover(data.coverUrl, data.coverPublicId);
     let slug;
     if (data.slug) {
       slug = data.slug;
@@ -367,7 +408,7 @@ export const communityGroupService = {
         slug,
         description: data.description || '',
         coverUrl: data.coverUrl || '',
-        coverPublicId: data.coverPublicId || '',
+        coverPublicId,
         privacy: data.privacy || 'public',
         rules: data.rules || '',
         owner: v.id,
@@ -513,6 +554,20 @@ export const communityGroupService = {
     for (const key of allowed) {
       if (updates[key] !== undefined) setOps[key] = updates[key];
     }
+    if (setOps.coverUrl !== undefined || setOps.coverPublicId !== undefined) {
+      // Validate the EFFECTIVE pair: a lone publicId must match the
+      // stored coverUrl; a lone coverUrl that no longer contains the
+      // stored publicId clears it (old image deleted below).
+      const nextCoverUrl = setOps.coverUrl !== undefined ? setOps.coverUrl : group.coverUrl || '';
+      const nextPublicId =
+        setOps.coverPublicId !== undefined
+          ? assertValidCommunityGroupCover(nextCoverUrl, setOps.coverPublicId)
+          : group.coverPublicId && nextCoverUrl.includes(group.coverPublicId)
+            ? group.coverPublicId
+            : '';
+      setOps.coverUrl = nextCoverUrl;
+      setOps.coverPublicId = nextPublicId;
+    }
     const updated = await CommunityGroup.findOneAndUpdate(
       { _id: group._id, deletedAt: null },
       { $set: setOps },
@@ -526,16 +581,57 @@ export const communityGroupService = {
         { $set: { groupPrivacy: setOps.privacy } }
       );
     }
-    if (
-      group.coverPublicId &&
-      setOps.coverPublicId !== undefined &&
-      setOps.coverPublicId !== group.coverPublicId
-    ) {
-      await cloudinaryProvider
-        .deleteFile({ publicId: group.coverPublicId })
-        .catch(() => {});
+    if (group.coverPublicId && setOps.coverPublicId !== undefined && setOps.coverPublicId !== group.coverPublicId) {
+      await deleteCommunityGroupCoverQuietly(group.coverPublicId);
     }
     return { group: shapeGroup(updated, membership) };
+  },
+
+  /**
+   * Cover upload (owner/admin only): multipart image -> Cloudinary
+   * folder pathshala-cbs/community-groups/<groupId>, served from its
+   * CDN. Replaces coverUrl/coverPublicId atomically-ish and deletes
+   * the previous cover (guarded to the community-groups folder).
+   * The publicId itself is never returned to the client.
+   */
+  async uploadGroupCover(viewer, slug, file) {
+    const v = normalizeViewer(viewer);
+    const group = await loadGroup(slug);
+    const membership = await membershipOf(group._id, v.id);
+    requireGroupRole(membership, ADMIN_ROLES, 'Only group owners/admins can change the group cover');
+    if (!file?.buffer?.length) {
+      throw ApiError.badRequest('Choose a cover image to upload', null, 'EMPTY_FILE');
+    }
+    if (!cloudinaryProvider.isConfigured()) {
+      throw ApiError.serviceUnavailable(
+        'Cloudinary is not configured on the server. Group covers are unavailable.',
+        'CLOUDINARY_NOT_CONFIGURED'
+      );
+    }
+    const uploaded = await cloudinaryProvider.uploadFile({
+      buffer: file.buffer,
+      folder: `${COMMUNITY_GROUP_COVER_PREFIX}${group._id}`,
+      transformation: [
+        { width: 1600, height: 600, crop: 'fill', gravity: 'auto' },
+        { quality: 'auto', fetch_format: 'auto' },
+      ],
+    });
+    let updated;
+    try {
+      updated = await CommunityGroup.findOneAndUpdate(
+        { _id: group._id, deletedAt: null },
+        { $set: { coverUrl: uploaded.url, coverPublicId: uploaded.publicId } },
+        { new: true }
+      ).lean();
+      if (!updated) throw ApiError.notFound('Group not found', 'GROUP_NOT_FOUND');
+    } catch (err) {
+      await deleteCommunityGroupCoverQuietly(uploaded.publicId);
+      throw err;
+    }
+    if (group.coverPublicId && group.coverPublicId !== uploaded.publicId) {
+      await deleteCommunityGroupCoverQuietly(group.coverPublicId);
+    }
+    return { coverUrl: uploaded.url, group: shapeGroup(updated, membership) };
   },
 
   async deleteGroup(viewer, slug) {

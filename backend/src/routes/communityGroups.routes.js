@@ -5,7 +5,9 @@ import {
   groupCreateRateLimiter,
   postCreateRateLimiter,
   reportRateLimiter,
+  uploadRateLimiter,
 } from '../middlewares/rateLimit.middleware.js';
+import { uploadProfileImage } from '../middlewares/upload.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { communityGroupService } from '../services/communityGroup.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -57,6 +59,19 @@ router.patch(
   validate(updateCommunityGroupSchema),
   asyncHandler(async (req, res) => {
     res.json(await communityGroupService.updateGroup(req.user, req.params.slug, req.body));
+  })
+);
+
+// Cover upload: multipart image (any single file field), owner/admin
+// only; stored on Cloudinary under pathshala-cbs/community-groups/.
+router.post(
+  '/:slug/cover',
+  uploadRateLimiter,
+  uploadProfileImage,
+  asyncHandler(async (req, res) => {
+    const file = Array.isArray(req.files) ? req.files[0] : req.file;
+    const result = await communityGroupService.uploadGroupCover(req.user, req.params.slug, file);
+    res.status(201).json(result);
   })
 );
 

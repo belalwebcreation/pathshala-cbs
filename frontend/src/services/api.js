@@ -360,6 +360,22 @@ const NOTIFICATION_TEXT = {
   message: { bn: 'আপনাকে একটি নতুন বার্তা পাঠিয়েছেন।', en: 'sent you a new message.' },
   group_invite: { bn: 'আপনাকে একটি গ্রুপে যোগ করেছেন।', en: 'added you to a group.' },
   group_update: { bn: 'গ্রুপে একটি আপডেট আছে।', en: 'posted a group update.' },
+  community_group_join_request: {
+    bn: 'আপনার গ্রুপে যোগ দেওয়ার অনুরোধ পাঠিয়েছেন।',
+    en: 'requested to join your group.',
+  },
+  community_group_approved: {
+    bn: 'গ্রুপে আপনার যোগদানের অনুরোধ অনুমোদন করেছেন।',
+    en: 'approved your request to join the group.',
+  },
+  community_group_invite: {
+    bn: 'আপনাকে একটি গ্রুপে যোগ দেওয়ার আমন্ত্রণ জানিয়েছেন।',
+    en: 'invited you to join a group.',
+  },
+  community_group_post: {
+    bn: 'গ্রুপে একটি নতুন পোস্ট করেছেন।',
+    en: 'posted in the group.',
+  },
   announcement: { bn: 'নতুন ঘোষণা প্রকাশিত হয়েছে।', en: 'published a new announcement.' },
   membership_approved: { bn: 'আপনার সদস্যপদ অনুমোদিত হয়েছে।', en: 'approved your membership.' },
   moderation: { bn: 'মডারেশন সংক্রান্ত আপডেট।', en: 'sent a moderation update.' },
@@ -376,6 +392,7 @@ const SNIPPET_TYPES = new Set([
   'mention',
   'message',
   'group_update',
+  'community_group_post',
   'announcement',
   'moderation',
 ]);
@@ -789,7 +806,7 @@ function pageOf(data, normalize) {
       ? Boolean(data.hasMore)
       : metaIn.hasMore != null
         ? Boolean(metaIn.hasMore)
-        : Boolean(nextCursor);
+        : Boolean(nextCursor) || total > page * limit;
   return {
     items: list.map(normalize).filter(Boolean),
     page,
@@ -931,9 +948,37 @@ export const usersApi = {
     const data = await patch('/users/settings', privacy);
     return data.privacy;
   },
+  /**
+   * GET /users/reading-partners?tab&genre&interest&location&page&limit
+   * -> { items, meta, page, limit, total, hasMore, myInterests,
+   *      myGenres, myLocation }.
+   * Older backends ignore the params and send no pagination meta:
+   * hasMore then falls back to "a full page came back", and
+   * myInterests/myGenres stay null (unknown) instead of [] so the UI
+   * never claims the member has no interests when it cannot know.
+   */
   async listReadingPartners(params = {}) {
-    const data = await get('/users/reading-partners', params);
-    return { items: (data.items || []).map(normalizeUser), myInterests: data.myInterests || [], myGenres: data.myGenres || [] };
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const data = await get('/users/reading-partners', clean);
+    const paged = pageOf(data, normalizeUser);
+    const hasMeta =
+      data?.hasMore != null || data?.meta != null || data?.pagination != null ||
+      data?.total != null || data?.nextCursor != null;
+    const hasMore = hasMeta
+      ? paged.hasMore
+      : clean.limit
+        ? paged.items.length >= clean.limit
+        : false;
+    return {
+      ...paged,
+      hasMore,
+      meta: { ...paged.meta, hasMore },
+      myInterests: Array.isArray(data?.myInterests) ? data.myInterests : null,
+      myGenres: Array.isArray(data?.myGenres) ? data.myGenres : null,
+      myLocation: data?.myLocation || '',
+    };
   },
   async toggleFollow(id) {
     return post(`/users/${id}/follow`);
@@ -1481,10 +1526,22 @@ export const communityGroupsApi = {
     const raw = Array.isArray(data)
       ? data
       : data?.items || data?.groups || data?.data || [];
-    return pageOf(
+    const paged = pageOf(
       Array.isArray(data) ? { items: raw } : { ...data, items: raw },
       normalizeCommunityGroup
     );
+    // No pagination meta at all: a full page back means there may be
+    // more (the page dedupes, so a backend ignoring `page` cannot
+    // loop Load More forever).
+    const hasMeta =
+      !Array.isArray(data) &&
+      (data?.hasMore != null || data?.meta != null ||
+        data?.pagination != null || data?.total != null ||
+        data?.nextCursor != null);
+    if (!hasMeta && limit && paged.items.length >= limit) {
+      return { ...paged, hasMore: true, meta: { ...paged.meta, hasMore: true } };
+    }
+    return paged;
   },
   async create(payload) {
     const data = await post('/community-groups', payload);

@@ -28,6 +28,7 @@ export function LoginPage() {
   const [apiError, setApiError] = useState('');
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotSent, setForgotSent] = useState(false);
+  const [forgotMailUnavailable, setForgotMailUnavailable] = useState(false);
 
   const goAfterAuth = (user, isNewUser = false) => {
     if (isNewUser || !user.onboardingCompleted) {
@@ -162,7 +163,7 @@ export function LoginPage() {
                   </label>
                   <button
                     type="button"
-                    onClick={() => setMode('forgot')}
+                    onClick={() => { setForgotSent(false); setForgotMailUnavailable(false); setMode('forgot'); }}
                     className="text-xs font-semibold text-secondary hover:underline cursor-pointer"
                   >
                     {isBangla ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot password?'}
@@ -204,9 +205,13 @@ export function LoginPage() {
         ) : forgotSent ? (
           <div className="space-y-4">
             <div role="note" className="rounded-xl border border-line bg-surface-muted px-4 py-3 text-sm text-ink">
-              {isBangla
-                ? 'ওই ইমেইলে অ্যাকাউন্ট থাকলে পাসওয়ার্ড রিসেটের লিংক পাঠানো হয়েছে। ইনবক্স (ও স্প্যাম ফোল্ডার) দেখুন — লিংকটি ৬০ মিনিটের জন্য বৈধ।'
-                : 'If an account with that email exists, a password reset link has been sent. Check your inbox (and spam folder) — the link is valid for 60 minutes.'}
+              {forgotMailUnavailable
+                ? isBangla
+                  ? 'দুঃখিত — এই মুহূর্তে ইমেইল পাঠানোর ব্যবস্থা (SMTP) চালু নেই, তাই রিসেট লিংক পাঠানো যায়নি। Google/Facebook দিয়ে লগইন করুন, অথবা অ্যাডমিনের সঙ্গে যোগাযোগ করুন।'
+                  : 'Sorry — email sending (SMTP) is not configured right now, so no reset link could be sent. Sign in with Google/Facebook instead, or contact the admin.'
+                : isBangla
+                  ? 'ওই ইমেইলে অ্যাকাউন্ট থাকলে পাসওয়ার্ড রিসেটের লিংক পাঠানো হয়েছে। ইনবক্স (ও স্প্যাম ফোল্ডার) দেখুন — লিংকটি ৬০ মিনিটের জন্য বৈধ।'
+                  : 'If an account with that email exists, a password reset link has been sent. Check your inbox (and spam folder) — the link is valid for 60 minutes.'}
             </div>
             <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => setMode('login')}>
               <KeyRound className="h-4 w-4" aria-hidden="true" />
@@ -225,9 +230,20 @@ export function LoginPage() {
               }
               setIsSubmitting(true);
               try {
-                await authApi.forgotPassword(forgotEmail.trim());
+                const result = await authApi.forgotPassword(forgotEmail.trim());
+                // Honest state: backend reports mailConfigured:false
+                // when SMTP is unset — never claim a link was sent.
+                setForgotMailUnavailable(
+                  result?.mailConfigured === false ||
+                    result?.data?.mailConfigured === false
+                );
                 setForgotSent(true);
               } catch (err) {
+                if (err?.mailConfigured === false) {
+                  setForgotMailUnavailable(true);
+                  setForgotSent(true);
+                  return;
+                }
                 toast.error(err?.message || (isBangla ? 'অনুরোধ পাঠানো যায়নি।' : 'Could not send the request.'));
               } finally {
                 setIsSubmitting(false);

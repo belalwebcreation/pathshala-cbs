@@ -48,7 +48,7 @@ export function ErrorState({ error, onRetry }) {
   );
 }
 
-export function EmptyListState({ title, description }) {
+export function EmptyListState({ title, description, action }) {
   const { isBangla } = useTranslation();
   return (
     <EmptyState
@@ -59,6 +59,7 @@ export function EmptyListState({ title, description }) {
           ? 'সার্ভারে এখনো কোনো তথ্য নেই। প্রথমটি যোগ করুন!'
           : 'There is no data on the server yet.')
       }
+      action={action}
     />
   );
 }

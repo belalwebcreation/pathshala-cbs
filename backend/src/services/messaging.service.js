@@ -265,6 +265,14 @@ async function assertParticipant(conversationId, userId) {
  * false exactly when a group has onlyAdminsCanSend and the viewer
  * is not a group admin (the same gate sendMessage enforces).
  */
+/** avatarPublicId is select:false, but aggregations ($lookup) and
+ * document toObject() bypass that — strip it from every payload. */
+export function stripConversationPublicId(conversation) {
+  if (!conversation || typeof conversation !== 'object') return conversation;
+  const { avatarPublicId: _avatarPublicId, ...safe } = conversation;
+  return safe;
+}
+
 export function conversationViewerFields(conversation, viewerRole) {
   const role = viewerRole || null;
   return {
@@ -566,7 +574,7 @@ export const messagingService = {
     ]);
     const total = result?.total?.[0]?.count || 0;
     const pageItems = (result?.items || []).map((row) => ({
-      ...row.conv,
+      ...stripConversationPublicId(row.conv),
       ...conversationViewerFields(row.conv, row.role),
       membership: {
         role: row.role,
@@ -617,7 +625,7 @@ export const messagingService = {
     }
 
     const conversation = await ensureDirectConversation(userId, recipientId);
-    return { ...conversation, ...conversationViewerFields(conversation, 'member') };
+    return { ...stripConversationPublicId(conversation), ...conversationViewerFields(conversation, 'member') };
   },
 
   async getConversationDetail(conversationId, userId) {
@@ -631,7 +639,7 @@ export const messagingService = {
     if (!conversation) throw ApiError.notFound('Conversation not found');
     const viewerFields = conversationViewerFields(conversation, viewerParticipant.role);
     return {
-      conversation: { ...conversation, ...viewerFields },
+      conversation: { ...stripConversationPublicId(conversation), ...viewerFields },
       participants: participants.map(applyPresencePrivacy),
       ...viewerFields,
     };
@@ -1153,7 +1161,7 @@ export const messagingService = {
       );
     }
     const groupObj = typeof group.toObject === 'function' ? group.toObject() : group;
-    return { ...groupObj, ...conversationViewerFields(groupObj, 'admin') };
+    return { ...stripConversationPublicId(groupObj), ...conversationViewerFields(groupObj, 'admin') };
   },
 
   async updateGroup(groupId, userId, updates) {
@@ -1172,7 +1180,7 @@ export const messagingService = {
       { new: true }
     ).lean();
     if (!updated) throw ApiError.notFound('Group not found');
-    const shaped = { ...updated, ...conversationViewerFields(updated, member.role) };
+    const shaped = { ...stripConversationPublicId(updated), ...conversationViewerFields(updated, member.role) };
     emitToConversation(groupId, 'group:updated', { group: shaped });
     return shaped;
   },
@@ -1184,7 +1192,7 @@ export const messagingService = {
    */
   async updateGroupPhoto(groupId, userId, { file = null, avatarUrl } = {}) {
     const group = await Conversation.findOne({ _id: groupId, type: 'group' })
-      .select('_id avatarUrl avatarPublicId')
+      .select('_id avatarUrl +avatarPublicId')
       .lean();
     if (!group) throw ApiError.notFound('Group not found');
     const member = await assertParticipant(groupId, userId);
@@ -1230,18 +1238,25 @@ export const messagingService = {
       ).lean();
       if (!updated) throw ApiError.notFound('Group not found');
     } catch (err) {
-      if (uploaded) {
+      if (uploaded && /^pathshala-cbs\/groups\//.test(uploaded.publicId || '')) {
         await cloudinaryProvider.deleteFile({ publicId: uploaded.publicId }).catch(() => {});
       }
       throw err;
     }
-    if (group.avatarPublicId && group.avatarPublicId !== nextPublicId) {
+    // Only ever delete ids inside the Messenger-groups folder, so a
+    // legacy/foreign publicId can never destroy someone else's image.
+    if (
+      group.avatarPublicId &&
+      group.avatarPublicId !== nextPublicId &&
+      /^pathshala-cbs\/groups\/[A-Za-z0-9_\/-]+$/.test(group.avatarPublicId)
+    ) {
       await cloudinaryProvider
         .deleteFile({ publicId: group.avatarPublicId })
         .catch(() => {});
     }
-    emitToConversation(groupId, 'group:updated', { group: updated });
-    return updated;
+    const { avatarPublicId: _avatarPublicId, ...safeGroup } = updated || {};
+    emitToConversation(groupId, 'group:updated', { group: safeGroup });
+    return safeGroup;
   },
 
   async addGroupMembers(groupId, actorId, memberIds) {

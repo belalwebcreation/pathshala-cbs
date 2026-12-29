@@ -77,8 +77,6 @@ router.patch(
   })
 );
 
-export default router;
-
 // Leave the group (last admin auto-transfers adminship to the oldest
 // remaining participant).
 router.post(
@@ -119,3 +117,5 @@ router.patch(
     return res.json({ group });
   })
 );
+
+export default router;

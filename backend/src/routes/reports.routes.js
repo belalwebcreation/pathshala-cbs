@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
+import { reportRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { adminService } from '../services/admin.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -12,6 +13,7 @@ const router = Router();
 router.post(
   '/',
   requireAuth,
+  reportRateLimiter,
   validate(createReportSchema),
   asyncHandler(async (req, res) => {
     const report = await adminService.createReport(req.user.id, req.body);

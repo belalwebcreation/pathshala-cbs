@@ -36,7 +36,14 @@ export const NOTIFICATION_FILTERS = [
   { key: 'messages', types: ['message'], labelBn: 'বার্তা', labelEn: 'Messages' },
   {
     key: 'groups',
-    types: ['group_invite', 'group_update'],
+    types: [
+      'group_invite',
+      'group_update',
+      'community_group_join_request',
+      'community_group_approved',
+      'community_group_invite',
+      'community_group_post',
+    ],
     labelBn: 'গ্রুপ',
     labelEn: 'Groups',
   },

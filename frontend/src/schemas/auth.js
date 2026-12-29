@@ -42,7 +42,7 @@ export function getRegisterSchema(isBangla) {
     email: email(t),
     password: z.string().min(8, t.pwMin).regex(/[A-Za-z]/, t.pwLetter).regex(/[0-9]/, t.pwNum),
     confirmPassword: z.string().min(1, t.confirmReq),
-    acceptGuidelines: z.literal(true, { errorMap: () => ({ message: t.guidelines }) }),
+    acceptGuidelines: z.literal(true, { error: t.guidelines }),
   }).refine((d) => d.password === d.confirmPassword, { message: t.mismatch, path: ['confirmPassword'] });
 }
 export function getForgotPasswordSchema(isBangla) {
@@ -58,7 +58,7 @@ export function getFullOnboardingSchema(isBangla) {
     favoriteGenres: z.array(z.string()).min(1, t.genres),
     location: z.string().trim().max(80).optional().default(''),
     dateOfBirth: z.string().optional().default(''),
-    acceptGuidelines: z.literal(true, { errorMap: () => ({ message: t.agree }) }),
+    acceptGuidelines: z.literal(true, { error: t.agree }),
   });
 }
 // Back-compat defaults (English, the default language)

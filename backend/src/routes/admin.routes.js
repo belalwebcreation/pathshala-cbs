@@ -6,6 +6,7 @@ import { validate } from '../middlewares/validate.middleware.js';
 import { adminService } from '../services/admin.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
+  adminCommunityGroupListQuerySchema,
   adminPaginationQuerySchema,
   analyticsQuerySchema,
   announcementCreateSchema,
@@ -142,6 +143,16 @@ for (const action of ['remove', 'restore']) {
     })
   );
 }
+
+// Community groups (dedicated admin list incl. private/removed)
+router.get(
+  '/community-groups',
+  requirePermission(PERMISSIONS.MODERATE_CONTENT),
+  validate(adminCommunityGroupListQuerySchema, 'query'),
+  asyncHandler(async (req, res) => {
+    res.json(await adminService.listCommunityGroups(req.query));
+  })
+);
 
 // Reports (member creation lives at POST /api/v1/reports)
 router.get(

@@ -18,6 +18,8 @@ const { assertGroupMembersAllowed } = await import(
   '../src/services/messaging.service.js'
 );
 const { userService } = await import('../src/services/user.service.js');
+const { ReadingListItem } = await import('../src/models/ReadingListItem.js');
+const { BookReview } = await import('../src/models/BookReview.js');
 const { disconnectUserSockets } = await import('../src/sockets/index.js');
 
 function chain(value) {
@@ -115,11 +117,15 @@ test('reading partners never leak hidden location or lastSeenAt', async () => {
   const origFind = User.find;
   const origBlockFind = UserBlock.find;
   const origFollowFind = Follow.find;
+  const origItemFind = ReadingListItem.find;
+  const origReviewFind = BookReview.find;
   try {
     User.findById = () => chain(me);
     User.find = () => chain([candidate]);
     UserBlock.find = () => chain([]);
     Follow.find = () => chain([]);
+    ReadingListItem.find = () => chain([]);
+    BookReview.find = () => chain([]);
     const { items } = await userService.listReadingPartners(A);
     assert.equal(items.length, 1);
     assert.equal('location' in items[0], false);
@@ -130,6 +136,8 @@ test('reading partners never leak hidden location or lastSeenAt', async () => {
     User.find = origFind;
     UserBlock.find = origBlockFind;
     Follow.find = origFollowFind;
+    ReadingListItem.find = origItemFind;
+    BookReview.find = origReviewFind;
   }
 });
 

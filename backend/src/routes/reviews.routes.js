@@ -142,7 +142,9 @@ router.delete(
     }
     doc.deletedAt = new Date();
     await doc.save();
-    if (doc.coverPublicId) {
+    // Guarded to the reviews folder: a legacy/foreign publicId must
+    // never destroy someone else's image.
+    if (/^pathshala-cbs\/reviews\/[A-Za-z0-9_\/-]+$/.test(doc.coverPublicId || '')) {
       await cloudinaryProvider
         .deleteFile({ publicId: doc.coverPublicId })
         .catch(() => {});

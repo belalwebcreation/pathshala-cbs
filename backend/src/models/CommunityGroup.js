@@ -16,7 +16,9 @@ const communityGroupSchema = new mongoose.Schema(
     },
     description: { type: String, trim: true, maxlength: 2000, default: '' },
     coverUrl: { type: String, trim: true, maxlength: 600, default: '' },
-    coverPublicId: { type: String, trim: true, maxlength: 300, default: '' },
+    // Cloudinary id of the cover; never exposed to clients (select
+    // explicitly with +coverPublicId only for server-side cleanup).
+    coverPublicId: { type: String, trim: true, maxlength: 300, default: '', select: false },
     privacy: {
       type: String,
       enum: COMMUNITY_GROUP_PRIVACIES,

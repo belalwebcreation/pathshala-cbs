@@ -24,28 +24,61 @@ const httpsUrlOrEmpty = z
   .refine((u) => u.startsWith('https://'), 'Image URL must use https')
   .or(z.literal(''));
 
-export const createCommunityGroupSchema = z.object({
-  name: z.string().trim().min(3).max(80),
-  slug: communityGroupSlugSchema.optional(),
-  description: z.string().trim().max(2000).optional().default(''),
-  coverUrl: httpsUrlOrEmpty.optional().default(''),
-  coverPublicId: z.string().trim().max(300).optional().default(''),
-  privacy: z.enum(COMMUNITY_GROUP_PRIVACIES).default('public'),
-  rules: z.string().trim().max(5000).optional().default(''),
-  postApproval: z.boolean().optional().default(false),
-});
+// A client-supplied cover publicId is only ever a Cloudinary id inside
+// the community-groups folder (uploaded via POST /:slug/cover or a
+// pre-create upload into the same folder). Anything else — another
+// member's profile/post/review image — is rejected here and again in
+// the service, so it can never be registered for later deletion (IDOR).
+export const COMMUNITY_GROUP_COVER_PUBLIC_ID_PATTERN =
+  /^pathshala-cbs\/community-groups\/[A-Za-z0-9_\/-]+$/;
+
+const coverPublicIdSchema = z
+  .string()
+  .trim()
+  .max(300)
+  .regex(COMMUNITY_GROUP_COVER_PUBLIC_ID_PATTERN, 'Invalid cover publicId')
+  .or(z.literal(''));
+
+/** coverUrl must actually contain the publicId it claims to own. */
+function coverPairRefinement(v, ctx) {
+  if (v.coverPublicId && !(v.coverUrl || '').includes(v.coverPublicId)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['coverPublicId'],
+      message: 'Cover publicId does not match cover URL',
+    });
+  }
+}
+
+export const createCommunityGroupSchema = z
+  .object({
+    name: z.string().trim().min(3).max(80),
+    slug: communityGroupSlugSchema.optional(),
+    description: z.string().trim().max(2000).optional().default(''),
+    coverUrl: httpsUrlOrEmpty.optional().default(''),
+    coverPublicId: coverPublicIdSchema.optional().default(''),
+    privacy: z.enum(COMMUNITY_GROUP_PRIVACIES).default('public'),
+    rules: z.string().trim().max(5000).optional().default(''),
+    postApproval: z.boolean().optional().default(false),
+  })
+  .superRefine(coverPairRefinement);
 
 export const updateCommunityGroupSchema = z
   .object({
     name: z.string().trim().min(3).max(80).optional(),
     description: z.string().trim().max(2000).optional(),
     coverUrl: httpsUrlOrEmpty.optional(),
-    coverPublicId: z.string().trim().max(300).optional(),
+    coverPublicId: coverPublicIdSchema.optional(),
     privacy: z.enum(COMMUNITY_GROUP_PRIVACIES).optional(),
     rules: z.string().trim().max(5000).optional(),
     postApproval: z.boolean().optional(),
   })
-  .refine((v) => Object.keys(v).length > 0, { message: 'No updates provided' });
+  .refine((v) => Object.keys(v).length > 0, { message: 'No updates provided' })
+  // When both halves are sent they must match; a lone coverPublicId is
+  // checked against the stored coverUrl in the service.
+  .superRefine((v, ctx) => {
+    if (v.coverUrl !== undefined) coverPairRefinement(v, ctx);
+  });
 
 export const listCommunityGroupsQuerySchema = z.object({
   scope: z.enum(['mine', 'discover']).optional(),
