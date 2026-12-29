@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">পাঠশালা CBS</string>
+    <string name="title_activity_main">পাঠশালা CBS</string>
+    <string name="package_name">com.belalwebcreation.pathshalacbs</string>
+    <string name="custom_url_scheme">com.belalwebcreation.pathshalacbs</string>
+</resources>

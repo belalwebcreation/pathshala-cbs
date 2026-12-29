@@ -1,0 +1,28 @@
+{
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#243B64"
+  },
+  "appId": "com.belalwebcreation.pathshalacbs",
+  "appName": "পাঠশালা CBS",
+  "backgroundColor": "#243B64",
+  "plugins": {
+    "SplashScreen": {
+      "androidScaleType": "CENTER_CROP",
+      "androidSplashResourceName": "splash",
+      "backgroundColor": "#FFFFFF",
+      "launchAutoHide": false,
+      "launchShowDuration": 1200,
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "backgroundColor": "#243B64",
+      "style": "DARK"
+    }
+  },
+  "server": {
+    "androidScheme": "https",
+    "hostname": "pathshala-cbs.pages.dev"
+  },
+  "webDir": "dist"
+}

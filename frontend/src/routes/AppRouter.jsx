@@ -62,6 +62,9 @@ const PrivacyPolicyPage = lazy(() =>
 const TermsPage = lazy(() =>
   import('@/pages/public/TermsPage').then((m) => ({ default: m.TermsPage }))
 );
+const DownloadAppPage = lazy(() =>
+  import('@/pages/public/DownloadAppPage').then((m) => ({ default: m.DownloadAppPage }))
+);
 const LoginPage = lazy(() =>
   import('@/pages/auth/LoginPage').then((m) => ({ default: m.LoginPage }))
 );
@@ -205,6 +208,7 @@ export function AppRouter() {
           <Route path={ROUTES.GUIDELINES} element={<GuidelinesPage />} />
           <Route path={ROUTES.PRIVACY} element={<PrivacyPolicyPage />} />
           <Route path={ROUTES.TERMS} element={<TermsPage />} />
+          <Route path={ROUTES.DOWNLOAD} element={<DownloadAppPage />} />
           <Route element={<GuestOnly />}>
             <Route path={ROUTES.LOGIN} element={<LoginPage />} />
             <Route path={ROUTES.REGISTER} element={<RegisterPage />} />

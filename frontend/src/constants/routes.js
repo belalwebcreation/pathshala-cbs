@@ -5,6 +5,7 @@ export const ROUTES = {
   GUIDELINES: '/guidelines',
   PRIVACY: '/privacy',
   TERMS: '/terms',
+  DOWNLOAD: '/download',
 
   // Auth
   LOGIN: '/login',

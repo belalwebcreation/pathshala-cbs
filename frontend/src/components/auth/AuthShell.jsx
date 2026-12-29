@@ -1,6 +1,7 @@
 import { BookOpenCheck, MessageSquareHeart, ShieldCheck, Sparkles } from 'lucide-react';
 import { motion as Motion } from 'framer-motion';
 import { useTranslation } from '@/hooks/useTranslation';
+import { AppDownloadCard } from '@/components/common/AppDownloadCard';
 
 /**
  * Premium split auth shell: a deep literary brand panel (desktop) beside a
@@ -29,7 +30,7 @@ export function AuthShell({ title, subtitle, children, footer }) {
   ];
 
   return (
-    <section className="relative flex-1 flex items-center justify-center overflow-hidden px-4 py-8 sm:px-6 sm:py-12">
+    <section className="relative flex-1 flex flex-col items-center justify-center overflow-hidden px-4 py-8 sm:px-6 sm:py-12">
       {/* Ambient background */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0">
         <div className="absolute -top-32 -left-32 h-96 w-96 rounded-full bg-secondary/20 blur-3xl dark:bg-secondary/25" />
@@ -126,6 +127,11 @@ export function AuthShell({ title, subtitle, children, footer }) {
           )}
         </div>
       </Motion.div>
+
+      {/* Official Android app download (hidden inside the app) */}
+      <div className="relative w-full max-w-5xl">
+        <AppDownloadCard />
+      </div>
     </section>
   );
 }

@@ -1,15 +1,21 @@
 {
   "name": "pathshala-cbs-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "cap:sync": "node -e \"require('fs').rmSync('dist/download',{recursive:true,force:true})\" && cap sync android"
   },
   "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/splash-screen": "^7.0.5",
+    "@capacitor/status-bar": "^7.0.6",
     "@hookform/resolvers": "^5.0.1",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.66.0",
@@ -29,6 +35,7 @@
     "zustand": "^5.0.3"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
     "@eslint/js": "^9.20.0",
     "@vitejs/plugin-react": "^6.0.0",
     "eslint": "^9.20.0",
