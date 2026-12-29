@@ -4,6 +4,7 @@ import {
   groupAddMembersRateLimiter,
   groupCreateRateLimiter,
   postCreateRateLimiter,
+  reportRateLimiter,
 } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { communityGroupService } from '../services/communityGroup.service.js';
@@ -16,6 +17,7 @@ import {
   inviteCommunityGroupSchema,
   listCommunityGroupsQuerySchema,
   pinCommunityGroupPostSchema,
+  reportCommunityGroupSchema,
   transferCommunityGroupOwnershipSchema,
   updateCommunityGroupMemberSchema,
   updateCommunityGroupSchema,
@@ -69,6 +71,38 @@ router.post(
   '/:slug/join',
   asyncHandler(async (req, res) => {
     res.json(await communityGroupService.joinGroup(req.user, req.params.slug));
+  })
+);
+
+router.post(
+  '/:slug/accept-invite',
+  asyncHandler(async (req, res) => {
+    res.json(await communityGroupService.acceptInvite(req.user, req.params.slug));
+  })
+);
+
+router.post(
+  '/:slug/report',
+  reportRateLimiter,
+  validate(reportCommunityGroupSchema),
+  asyncHandler(async (req, res) => {
+    const result = await communityGroupService.reportGroup(req.user, req.params.slug, req.body);
+    res.status(201).json(result);
+  })
+);
+
+router.post(
+  '/:slug/posts/:postId/report',
+  reportRateLimiter,
+  validate(reportCommunityGroupSchema),
+  asyncHandler(async (req, res) => {
+    const result = await communityGroupService.reportGroupPost(
+      req.user,
+      req.params.slug,
+      req.params.postId,
+      req.body
+    );
+    res.status(201).json(result);
   })
 );
 

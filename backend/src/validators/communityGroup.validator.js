@@ -6,6 +6,7 @@ import {
 } from '../models/CommunityGroupMember.js';
 import { COMMUNITY_GROUP_PRIVACIES } from '../models/CommunityGroup.js';
 import { POST_TYPES } from '../models/Post.js';
+import { REPORT_REASONS } from '../models/Report.js';
 import { bookMetaSchema, objectIdSchema, postMediaInputSchema } from './social.validator.js';
 
 export const communityGroupSlugSchema = z
@@ -55,6 +56,7 @@ export const listCommunityGroupsQuerySchema = z.object({
 
 export const communityGroupMembersQuerySchema = z.object({
   status: z.enum(COMMUNITY_GROUP_MEMBER_STATUSES).optional(),
+  q: z.string().trim().max(100).optional().default(''),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
@@ -92,4 +94,9 @@ export const pinCommunityGroupPostSchema = z.object({
 
 export const transferCommunityGroupOwnershipSchema = z.object({
   userId: objectIdSchema,
+});
+
+export const reportCommunityGroupSchema = z.object({
+  reason: z.enum(REPORT_REASONS),
+  details: z.string().trim().max(1000).optional().default(''),
 });

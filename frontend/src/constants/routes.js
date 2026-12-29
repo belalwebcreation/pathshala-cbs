@@ -55,4 +55,5 @@ export const ROUTES = {
   ADMIN_ANALYTICS: '/admin/analytics',
   ADMIN_SETTINGS: '/admin/settings',
   ADMIN_CONTENT: '/admin/content',
+  ADMIN_COMMUNITY_GROUPS: '/admin/community-groups',
 };

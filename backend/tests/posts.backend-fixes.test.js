@@ -233,6 +233,7 @@ test('parent comment delete cascades to replies, counts 1+replies per author', a
     [Comment, 'updateMany', async (filter) => { updateManyFilter = filter; return { modifiedCount: 2 }; }],
     [Comment, 'updateOne', async (_f, u) => { incs.push(['comment', u.$inc]); return {}; }],
     [Post, 'updateOne', async (_f, u) => { incs.push(['post', u.$inc]); return {}; }],
+    [Post, 'findById', () => chain({ groupId: null })],
     [User, 'updateOne', async (f, u) => { incs.push([String(f._id), u.$inc]); return {}; }],
   ], async () => {
     const result = await commentService.deleteComment(COMMENT_ID, viewer);

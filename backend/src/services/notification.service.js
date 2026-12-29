@@ -45,6 +45,7 @@ export const PREFERENCE_BY_TYPE = Object.freeze({
   community_group_join_request: 'inAppGroups',
   community_group_approved: 'inAppGroups',
   community_group_invite: 'inAppGroups',
+  community_group_post: 'inAppGroups',
 });
 const PREF_FALLBACK = { inAppReplies: 'inAppComments', inAppMentions: 'inAppComments' };
 export const DEFAULT_PREFERENCES = Object.freeze({
@@ -213,6 +214,10 @@ export async function createNotification({
   idempotencyKey = null,
   groupKey = null,
   now = new Date(),
+  // Only for already-capped, idempotent system fan-outs (e.g. new
+  // group post to <=500 members): the per-actor rate cap would
+  // otherwise silently drop recipients past 300/minute.
+  skipRateLimit = false,
 }) {
   try {
     if (!recipientId || !NOTIFICATION_TYPES.includes(type)) return null;
@@ -277,7 +282,7 @@ export async function createNotification({
     const prefs = await NotificationPreference.findOne({ userId: recipientId }).lean();
     if (!preferenceEnabled(prefs, type, prefKey)) return null;
 
-    if (!checkNotificationRate(actorId, recipientId, nowDate.getTime())) return null;
+    if (!skipRateLimit && !checkNotificationRate(actorId, recipientId, nowDate.getTime())) return null;
 
     const resolvedGroupKey = buildGroupKey({ type, link: safeLink, groupKey });
     // Pipeline updates are not cast by Mongoose: actor comparisons inside

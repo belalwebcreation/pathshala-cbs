@@ -312,6 +312,7 @@ test('listByAuthor: blocked or banned author is 404; self sees drafts', async ()
 test('updateComment: assertCommentsAllowed gate + comment_updated emit wiring', async () => {
   const { commentService } = await import('../src/services/comment.service.js');
   const { Comment } = await import('../src/models/Comment.js');
+  const { Post } = await import('../src/models/Post.js');
   const { CommunitySettings } = await import('../src/models/CommunitySettings.js');
 
   const mkComment = () => ({
@@ -328,6 +329,7 @@ test('updateComment: assertCommentsAllowed gate + comment_updated emit wiring', 
   let comment = mkComment();
   await withStubs([
     [Comment, 'findOne', async () => comment],
+    [Post, 'findById', () => chain({ groupId: null })],
     [CommunitySettings, 'findOne', () => chain({ commentsEnabled: false })],
   ], async () => {
     await assert.rejects(
@@ -341,6 +343,7 @@ test('updateComment: assertCommentsAllowed gate + comment_updated emit wiring', 
   comment = mkComment();
   await withStubs([
     [Comment, 'findOne', async () => comment],
+    [Post, 'findById', () => chain({ groupId: null })],
     [CommunitySettings, 'findOne', () => chain({ commentsEnabled: true })],
   ], async () => {
     const updated = await commentService.updateComment(COMMENT_ID, viewer, 'new @friend');

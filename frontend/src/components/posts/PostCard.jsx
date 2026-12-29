@@ -34,7 +34,16 @@ import {
 } from '@/utils/reactions';
 import { cn, formatRelativeDate } from '@/utils/cn';
 
-export function PostCard({ post, defaultCommentsOpen = false, realtime = false }) {
+export function PostCard({
+  post,
+  defaultCommentsOpen = false,
+  realtime = false,
+  // Community-group overrides: group mods pin via the group endpoint
+  // (not the site pin) and report via the group report endpoint.
+  canPin,
+  onTogglePin,
+  onReport,
+}) {
   const { isBangla, lang } = useTranslation();
   const currentUser = useFeedStore((s) => s.currentUser);
   const userReaction = useFeedStore((s) => s.userReactions[post.id] || null);
@@ -196,6 +205,11 @@ export function PostCard({ post, defaultCommentsOpen = false, realtime = false }
                     {isBangla ? 'পিন করা' : 'Pinned'}
                   </Badge>
                 )}
+                {post.status === 'pending' && (
+                  <Badge tone="warning">
+                    {isBangla ? 'অনুমোদনের অপেক্ষায়' : 'Pending approval'}
+                  </Badge>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted mt-0.5">
                 <span>@{post.author.username}</span>
@@ -247,13 +261,14 @@ export function PostCard({ post, defaultCommentsOpen = false, realtime = false }
                     <span>{isBangla ? 'লিংক কপি করুন' : 'Copy link'}</span>
                   </button>
 
-                  {currentUser?.isModerator && (
+                  {(canPin ?? currentUser?.isModerator) && (
                     <button
                       type="button"
                       onClick={async () => {
                         setMenuOpen(false);
                         try {
-                          await togglePinPost(post.id);
+                          if (onTogglePin) await onTogglePin(post);
+                          else await togglePinPost(post.id);
                         } catch (error) {
                           toast.error(error?.message || 'Pin failed.');
                         }
@@ -306,6 +321,10 @@ export function PostCard({ post, defaultCommentsOpen = false, realtime = false }
                       type="button"
                       onClick={async () => {
                         setMenuOpen(false);
+                        if (onReport) {
+                          onReport(post);
+                          return;
+                        }
                         try {
                           await reportContent({ targetType: 'post', targetId: post.id, reason: 'other' });
                           toast.success(

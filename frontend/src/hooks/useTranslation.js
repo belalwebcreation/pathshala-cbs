@@ -46,6 +46,7 @@ const MESSAGES = {
       analytics: 'অ্যানালিটিক্স',
       settings: 'কমিউনিটি সেটিংস',
       content: 'সাইট কনটেন্ট',
+      communityGroups: 'কমিউনিটি গ্রুপ',
     },
     actions: {
       searchPlaceholder: 'পোস্ট, বই বা সদস্য খুঁজুন...',
@@ -109,6 +110,7 @@ const MESSAGES = {
       analytics: 'Analytics',
       settings: 'Community Settings',
       content: 'Site Content',
+      communityGroups: 'Community Groups',
     },
     actions: {
       searchPlaceholder: 'Search posts, books, or members...',

@@ -12,13 +12,13 @@ import { ApiError } from '../utils/ApiError.js';
 import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
 import {
   MODERATOR_ROLES,
+  assertActiveGroupMember,
   assertCanViewPost,
   assertImageCountAllowed,
   assertPostingAllowed,
   getFollowingIds,
   getGroupMembership,
-  getVisibleGroupIds,
-  groupVisibilityCondition,
+  groupVisibilityConditionForViewer,
   hiddenAuthorConditions,
   isActiveGroupAdmin,
   loadInteractablePost,
@@ -288,8 +288,9 @@ export const postService = {
       }
       // Private-group posts only surface for active members (public
       // groups for everyone); applies to profile (authorId) feeds too.
-      const visibleGroupIds = await getVisibleGroupIds(v);
-      conditions.push(groupVisibilityCondition(visibleGroupIds));
+      // Query-level via denormalized Post.groupPrivacy — no fetching
+      // every public group id (feedAccess.groupVisibilityConditionForViewer).
+      conditions.push(await groupVisibilityConditionForViewer(v));
       if (!isOwnAuthorFilter) {
         conditions.push(visibilityCondition(v, followingIds));
         conditions.push(...(await hiddenAuthorConditions(v)));
@@ -377,7 +378,7 @@ export const postService = {
     const conditions = [
       { deletedAt: null, status: 'published' },
       visibilityCondition(v, followingIds),
-      groupVisibilityCondition(await getVisibleGroupIds(v)),
+      await groupVisibilityConditionForViewer(v),
       ...(await hiddenAuthorConditions(v)),
     ];
     const savedCategoryCond = categoryCondition(category);
@@ -448,6 +449,9 @@ export const postService = {
       // Community-group post (set only by the group API, which has
       // already checked membership/approval); main-feed posts: null.
       groupId: data.groupId || null,
+      // Denormalized group privacy for query-level feed filtering;
+      // set only by the group API alongside groupId.
+      groupPrivacy: data.groupId ? data.groupPrivacy || null : null,
       mediaIds: mediaDocs.map((d) => d._id),
       ...(data.bookMeta ? { bookMeta: data.bookMeta } : {}),
     });
@@ -516,6 +520,11 @@ export const postService = {
       await assertPostingAllowed(user, updates.status);
     }
     if (post.groupId) {
+      // A banned/removed/pending author can no longer edit their old
+      // group post (site moderators exempt so they can still moderate).
+      if (!MODERATOR_ROLES.has(user.role)) {
+        await assertActiveGroupMember(post.groupId, user.id);
+      }
       // Group posts keep the group's privacy as their gate: visibility
       // is not author-editable, and a pending/draft group post cannot
       // be self-published around post approval — only a group
@@ -715,8 +724,19 @@ export const postService = {
     const post = await Post.findOne({ _id: postId, deletedAt: null });
     if (!post) throw ApiError.notFound('Post not found');
 
-    if (String(post.authorId) !== String(user.id) && !MODERATOR_ROLES.has(user.role)) {
-      throw ApiError.forbidden('Only the author or a moderator can delete this post');
+    const isAuthor = String(post.authorId) === String(user.id);
+    const isSiteModerator = MODERATOR_ROLES.has(user.role);
+    if (!isAuthor && !isSiteModerator) {
+      // Group owner/admin/moderator may delete posts in their group.
+      const membership = post.groupId
+        ? await getGroupMembership(post.groupId, user.id)
+        : null;
+      if (!isActiveGroupAdmin(membership)) {
+        throw ApiError.forbidden('Only the author or a moderator can delete this post');
+      }
+    } else if (isAuthor && !isSiteModerator && post.groupId) {
+      // Banned/removed/pending author cannot delete their old group post.
+      await assertActiveGroupMember(post.groupId, user.id);
     }
 
     const countableReactions =
@@ -899,7 +919,7 @@ export const postService = {
 
   async sharePost(postId, viewer) {
     const v = normalizeViewer(viewer);
-    await loadInteractablePost(postId, v, { select: 'authorId status visibility shareCount' });
+    await loadInteractablePost(postId, v, { select: 'authorId status visibility shareCount', groupInteraction: false });
     const updated = await Post.findOneAndUpdate(
       { _id: postId, deletedAt: null },
       { $inc: { shareCount: 1 } },
@@ -914,7 +934,7 @@ export const postService = {
 
   async toggleBookmark(postId, viewer) {
     const v = normalizeViewer(viewer);
-    await loadInteractablePost(postId, v, { select: 'authorId status visibility' });
+    await loadInteractablePost(postId, v, { select: 'authorId status visibility', groupInteraction: false });
     const userId = v.id;
 
     const removed = await Bookmark.findOneAndDelete({ postId, userId });

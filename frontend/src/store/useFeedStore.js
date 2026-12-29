@@ -33,7 +33,7 @@ export const COMMENTS_PAGE_SIZE = 20;
 export const POST_CONTENT_MAX = 5000;
 
 const REACTION_KEYS = ['like', 'love', 'care', 'haha', 'wow', 'sad', 'insightful'];
-export const FEED_SLICE_NAMES = ['main', 'discussions', 'profile', 'announcements', 'explore'];
+export const FEED_SLICE_NAMES = ['main', 'discussions', 'profile', 'announcements', 'explore', 'communityGroup'];
 
 function emptySlice() {
   return {
@@ -398,6 +398,65 @@ export const useFeedStore = create((set, get) => ({
   },
 
   loadMoreFeed: async (sliceName = 'main') => get().loadFeed({}, { append: true, slice: sliceName }),
+
+  /**
+   * Posts fetched outside the feed query (e.g. a community group's
+   * post list) live in their own slice so PostCard mutations —
+   * reactions, comments, edit, delete, share, bookmark — map over
+   * them exactly like feed copies. The owning page clears the slice
+   * on unmount so group posts never linger into another surface.
+   */
+  setExternalPosts: (sliceName, posts, { append = false } = {}) => {
+    set((state) => {
+      const slice = state.feedSlices[sliceName] || emptySlice();
+      const page = withPreservedComments(state, posts || []);
+      let next;
+      if (append) {
+        const seen = new Set(slice.posts.map((p) => p.id));
+        next = [...slice.posts, ...page.filter((p) => !seen.has(p.id))];
+      } else {
+        next = page;
+      }
+      return {
+        ...withSlice(state, sliceName, { posts: next, hasLoaded: true }),
+        ...viewerStateFor(state, posts || []),
+      };
+    });
+  },
+
+  prependExternalPost: (sliceName, post) => {
+    if (!post?.id) return;
+    set((state) => {
+      const slice = state.feedSlices[sliceName] || emptySlice();
+      return {
+        ...withSlice(state, sliceName, {
+          posts: [post, ...slice.posts.filter((p) => p.id !== post.id)],
+          hasLoaded: true,
+        }),
+        ...viewerStateFor(state, [post]),
+      };
+    });
+  },
+
+  clearExternalPosts: (sliceName) => {
+    set((state) =>
+      withSlice(state, sliceName, { posts: [], hasLoaded: false, hasMore: false, nextCursor: null })
+    );
+  },
+
+  /** Patch every cached copy of a post (pin/status changes from outside the feed). */
+  patchPostEverywhere: (postId, patch) => {
+    set((state) =>
+      mapPostEverywhere(state, postId, (p) => ({
+        ...p,
+        ...(typeof patch === 'function' ? patch(p) : patch),
+      }))
+    );
+  },
+
+  removePostLocally: (postId) => {
+    set((state) => removePostEverywhere(state, postId));
+  },
 
   /** Saved list is fetched once (or on demand), never per feed-tab change. */
   loadSaved: async ({ force = false } = {}) => {

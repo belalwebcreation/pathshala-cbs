@@ -118,8 +118,74 @@ export async function getPublicGroupIds() {
   return rows.map((r) => String(r._id));
 }
 
+/**
+ * Query-level group visibility for list surfaces (feed, saved, search,
+ * profile comments) WITHOUT fetching every public group id: public
+ * group posts carry the denormalized Post.groupPrivacy='public'
+ * (synced on post creation + group privacy change, backfilled at boot
+ * for legacy rows — see backfillGroupPostPrivacy), private group
+ * posts match only via the viewer's own ACTIVE memberships (bounded
+ * by MAX_GROUP_IDS), and groups the viewer is banned from are always
+ * excluded, public ones included. A group post whose groupPrivacy is
+ * still missing (legacy, pre-backfill) matches only for active
+ * members — the privacy-safe direction. Non-members therefore never
+ * see private group posts in any list surface.
+ */
+export async function groupVisibilityConditionForViewer(viewer) {
+  const v = normalizeViewer(viewer);
+  const branches = [{ groupId: null }];
+  if (!v) {
+    branches.push({ groupPrivacy: 'public' });
+    return { $or: branches };
+  }
+  const memberships = await CommunityGroupMember.find({
+    user: v.id,
+    status: { $in: ['active', 'banned'] },
+  })
+    .select('group status')
+    .limit(MAX_GROUP_IDS)
+    .lean();
+  const activeIds = [];
+  const bannedIds = [];
+  for (const row of memberships) {
+    const id = String(row.group?._id || row.group);
+    if (row.status === 'banned') bannedIds.push(id);
+    else activeIds.push(id);
+  }
+  branches.push(
+    bannedIds.length
+      ? { groupPrivacy: 'public', groupId: { $nin: bannedIds } }
+      : { groupPrivacy: 'public' }
+  );
+  if (activeIds.length) branches.push({ groupId: { $in: activeIds } });
+  return { $or: branches };
+}
+
+/**
+ * One-time/idempotent sync of Post.groupPrivacy from each live group.
+ * Runs at server boot (legacy rows created before the denormalized
+ * field existed); afterwards create-post and group privacy changes
+ * keep it current, so this normally matches zero rows.
+ */
+export async function backfillGroupPostPrivacy() {
+  const groups = await CommunityGroup.find({ deletedAt: null })
+    .select('_id privacy')
+    .lean();
+  let updated = 0;
+  for (const group of groups) {
+    const result = await Post.updateMany(
+      { groupId: group._id, groupPrivacy: { $ne: group.privacy } },
+      { $set: { groupPrivacy: group.privacy } }
+    );
+    updated += result?.modifiedCount || 0;
+  }
+  return updated;
+}
+
 /** Every group whose posts the viewer may see in list surfaces:
- *  public groups plus private groups they actively belong to. */
+ *  public groups plus private groups they actively belong to.
+ *  @deprecated List surfaces use groupVisibilityConditionForViewer
+ *  (no unbounded public-group-id fetch); kept only for compatibility. */
 export async function getVisibleGroupIds(viewer) {
   const v = normalizeViewer(viewer);
   if (!v) return getPublicGroupIds();
@@ -289,11 +355,45 @@ export async function loadViewablePost(postId, viewer, { select = null } = {}) {
   return post;
 }
 
-/** Viewable + published: required before reacting/commenting/sharing. */
-export async function loadInteractablePost(postId, viewer, options) {
-  const post = await loadViewablePost(postId, viewer, options);
+/** Throw unless the viewer is an ACTIVE member of the group. Used
+ *  before editing/deleting/reacting/commenting on group content, so a
+ *  banned, pending, invited or removed author/member cannot keep
+ *  acting on old group posts. Site moderators are exempt at call sites. */
+export async function assertActiveGroupMember(groupId, viewerId) {
+  const membership = await getGroupMembership(groupId, viewerId);
+  if (membership?.status === 'banned') {
+    throw ApiError.forbidden('You are banned from this group', 'GROUP_BANNED');
+  }
+  if (membership?.status !== 'active') {
+    throw ApiError.forbidden('You must be an active group member', 'GROUP_MEMBERSHIP_REQUIRED');
+  }
+  return membership;
+}
+
+/** Viewable + published: required before reacting/commenting/sharing.
+ *  Group posts additionally require ACTIVE membership to interact
+ *  (react/comment/reply/comment-react), even in public groups:
+ *  anyone may read a public group, only members may interact — so
+ *  banned/pending/invited/removed members cannot keep acting on old
+ *  group posts. Site moderators exempt. Pass
+ *  { groupInteraction: false } for passive actions (bookmark/share). */
+export async function loadInteractablePost(postId, viewer, options = {}) {
+  const { groupInteraction = true, ...rest } = options || {};
+  const post = await loadViewablePost(postId, viewer, rest);
   if (post.status !== 'published') {
     throw ApiError.forbidden('Cannot interact with an unpublished post', 'POST_NOT_PUBLISHED');
+  }
+  const v = normalizeViewer(viewer);
+  if (groupInteraction && post.groupId && v && !isModerator(v)) {
+    const membership = await getGroupMembership(post.groupId, v.id);
+    if (membership?.status !== 'active') {
+      throw ApiError.forbidden(
+        membership?.status === 'banned'
+          ? 'You are banned from this group'
+          : 'You must be an active group member to interact with this post',
+        membership?.status === 'banned' ? 'GROUP_BANNED' : 'GROUP_MEMBERSHIP_REQUIRED'
+      );
+    }
   }
   return post;
 }

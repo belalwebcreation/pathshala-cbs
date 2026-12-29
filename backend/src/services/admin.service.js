@@ -4,6 +4,7 @@ import { Announcement } from '../models/Announcement.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { BookReview } from '../models/BookReview.js';
 import { Comment } from '../models/Comment.js';
+import { CommunityGroup } from '../models/CommunityGroup.js';
 import { CommunitySettings } from '../models/CommunitySettings.js';
 import { Conversation } from '../models/Conversation.js';
 import { DiscussionCategory } from '../models/DiscussionCategory.js';
@@ -450,7 +451,7 @@ export const adminService = {
     if (data.targetType === 'user' && String(reporterId) === String(data.targetId)) {
       throw ApiError.badRequest('You cannot report yourself', null, 'SELF_REPORT_FORBIDDEN');
     }
-    const Model = { post: Post, comment: Comment, user: User }[data.targetType];
+    const Model = { post: Post, comment: Comment, user: User, community_group: CommunityGroup }[data.targetType];
     const target = await Model.findById(data.targetId).select('_id').lean();
     if (!target) throw ApiError.notFound('Reported content not found');
     const existing = await Report.findOne({

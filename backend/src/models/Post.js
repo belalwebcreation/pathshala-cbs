@@ -65,6 +65,19 @@ const postSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    // Denormalized copy of the group's privacy (null for non-group
+    // posts), kept in sync on group create-post / privacy change and
+    // backfilled at boot for legacy rows. Lets feed/search/saved
+    // queries filter group posts in-query instead of fetching every
+    // public group id (see feedAccess.groupVisibilityConditionForViewer).
+    // Missing/null on a group post = treated as private in list
+    // surfaces until backfilled (privacy-safe direction).
+    groupPrivacy: {
+      type: String,
+      enum: ['public', 'private', null],
+      default: null,
+      index: true,
+    },
     pinnedInGroup: { type: Boolean, default: false, index: true },
     reactionCounts: {
       like: { type: Number, default: 0, min: 0 },
@@ -96,6 +109,7 @@ postSchema.index({ postType: 1, status: 1, deletedAt: 1, isPinned: -1, createdAt
 // Latest feed: pure recency sort, pinned posts get no boost
 postSchema.index({ status: 1, deletedAt: 1, createdAt: -1, _id: -1 });
 postSchema.index({ groupId: 1, status: 1, deletedAt: 1, pinnedInGroup: -1, createdAt: -1, _id: -1 });
+postSchema.index({ status: 1, deletedAt: 1, groupPrivacy: 1, isPinned: -1, createdAt: -1, _id: -1 });
 postSchema.index({ content: 'text', 'bookMeta.title': 'text', 'bookMeta.bookAuthor': 'text' });
 
 export const Post = mongoose.model('Post', postSchema);

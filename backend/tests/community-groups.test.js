@@ -30,6 +30,9 @@ const { CommunitySettings } = await import('../src/models/CommunitySettings.js')
 const { Notification } = await import('../src/models/Notification.js');
 const { NotificationPreference } = await import('../src/models/NotificationPreference.js');
 const { BookReview } = await import('../src/models/BookReview.js');
+const { Report } = await import('../src/models/Report.js');
+const { PostMedia } = await import('../src/models/PostMedia.js');
+const { adminService } = await import('../src/services/admin.service.js');
 const { DiscussionCategory } = await import('../src/models/DiscussionCategory.js');
 const { communityGroupService } = await import('../src/services/communityGroup.service.js');
 const { postService } = await import('../src/services/post.service.js');
@@ -69,6 +72,7 @@ function resetStore() {
     notifications: [],
     bookmarks: [],
     reactions: [],
+    reports: [],
   };
 }
 
@@ -221,6 +225,29 @@ patchCollection(Comment, 'comments', { deletedAt: null, mentions: [] });
 patchCollection(Notification, 'notifications');
 patchCollection(Bookmark, 'bookmarks');
 patchCollection(Reaction, 'reactions');
+patchCollection(Report, 'reports', { status: 'open', details: '' });
+PostMedia.find = () => new Query([]);
+PostMedia.deleteMany = async () => ({ deletedCount: 0 });
+// deletePost/updatePost call post.save(): attach one that writes back.
+{
+  const origFindOne = Post.findOne;
+  Post.findOne = (filter) => {
+    const q = origFindOne(filter);
+    const origLean = q.lean.bind(q);
+    q.lean = async () => {
+      const row = await origLean();
+      if (row) {
+        row.save = async function save() {
+          const stored = store.posts.find((x) => String(x._id) === String(row._id));
+          if (stored) Object.assign(stored, JSON.parse(JSON.stringify(row)));
+          return row;
+        };
+      }
+      return row;
+    };
+    return q;
+  };
+}
 CommentReaction.find = () => new Query([]);
 CommunitySettings.findOne = () => new Query([], { single: true });
 NotificationPreference.findOne = () => new Query([], { single: true });
@@ -256,10 +283,10 @@ async function makeGroup({ privacy = 'private', postApproval = false, name = 'Se
   });
   return group;
 }
-function addMember(groupId, userId, role = 'member', status = 'active') {
+function addMember(groupId, userId, role = 'member', status = 'active', notificationSetting = 'all') {
   store.members.push({
     _id: nextId(), group: groupId, user: userId, role, status,
-    joinedAt: new Date().toISOString(), notificationSetting: 'all',
+    joinedAt: new Date().toISOString(), notificationSetting,
     createdAt: new Date().toISOString(),
   });
   const group = store.groups.find((g) => String(g._id) === String(groupId));
@@ -587,4 +614,369 @@ test('sole owner leaving deletes group and its posts; HTTP routes work', async (
 
   const anonRes = await fetch(`${server.baseUrl}/api/v1/community-groups`);
   assert.equal(anonRes.status, 401);
+});
+
+test('members list: status visibility, q search, pagination meta', async () => {
+  const group = await makeGroup();
+  addMember(group.id, B);
+  addMember(group.id, D, 'member', 'pending');
+  addMember(group.id, E, 'member', 'invited');
+  addMember(group.id, C, 'member', 'banned');
+
+  for (const [status, ids] of [
+    ['active', [A, B]],
+    ['pending', [D]],
+    ['invited', [E]],
+    ['banned', [C]],
+  ]) {
+    const list = await communityGroupService.listMembers(viewer(A, 'member1'), group.slug, { status });
+    assert.deepEqual(list.items.map((m) => m.user.id).sort(), [...ids].sort(), status);
+    assert.deepEqual(list.meta, { page: 1, limit: 50, total: ids.length, hasMore: false });
+  }
+  // Non-mod active member: active only.
+  const active = await communityGroupService.listMembers(viewer(B, 'member2'), group.slug, {});
+  assert.equal(active.total, 2);
+  for (const status of ['pending', 'invited', 'banned']) {
+    await assert.rejects(
+      () => communityGroupService.listMembers(viewer(B, 'member2'), group.slug, { status }),
+      (err) => err.statusCode === 403
+    );
+  }
+  // Moderator may view the queues.
+  store.members.find((m) => m.user === B).role = 'moderator';
+  const queue = await communityGroupService.listMembers(viewer(B, 'member2'), group.slug, { status: 'pending' });
+  assert.deepEqual(queue.items.map((m) => m.user.id), [D]);
+
+  // q searches name/username, scoped to the status list.
+  const byUsername = await communityGroupService.listMembers(viewer(A, 'member1'), group.slug, { q: 'member2' });
+  assert.deepEqual(byUsername.items.map((m) => m.user.id), [B]);
+  assert.equal(byUsername.meta.total, 1);
+  const byName = await communityGroupService.listMembers(viewer(A, 'member1'), group.slug, { q: 'member 1' });
+  assert.deepEqual(byName.items.map((m) => m.user.id), [A]);
+  const noMatch = await communityGroupService.listMembers(viewer(A, 'member1'), group.slug, { q: 'zzzz' });
+  assert.equal(noMatch.total, 0);
+
+  // Pagination meta advances.
+  const page1 = await communityGroupService.listMembers(viewer(A, 'member1'), group.slug, { page: 1, limit: 1 });
+  assert.equal(page1.items.length, 1);
+  assert.deepEqual(page1.meta, { page: 1, limit: 1, total: 2, hasMore: true });
+  const page2 = await communityGroupService.listMembers(viewer(A, 'member1'), group.slug, { page: 2, limit: 1 });
+  assert.equal(page2.items.length, 1);
+  assert.equal(page2.meta.hasMore, false);
+  assert.notEqual(page1.items[0].user.id, page2.items[0].user.id);
+});
+
+test('pending posts list + approve flow, pin fields, posts meta', async () => {
+  const group = await makeGroup({ privacy: 'public', postApproval: true, name: 'Queue Readers' });
+  addMember(group.id, B);
+  const { post } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
+    content: 'queued post',
+  });
+  assert.equal(post.status, 'pending');
+  assert.equal(post.isPinned, false);
+  assert.equal(post.pinnedInGroup, false);
+
+  const modQueue = await communityGroupService.listPosts(viewer(A, 'member1'), group.slug, { status: 'pending' });
+  assert.deepEqual(modQueue.items.map((p) => String(p._id)), [String(post._id)]);
+  assert.deepEqual(modQueue.meta, { page: 1, limit: 20, total: 1, hasMore: false });
+  assert.equal(modQueue.nextCursor, null);
+  assert.equal(modQueue.hasMore, false);
+  const authorQueue = await communityGroupService.listPosts(viewer(B, 'member2'), group.slug, { status: 'pending' });
+  assert.equal(authorQueue.total, 1, 'author sees own pending');
+  const outsiderQueue = await communityGroupService.listPosts(viewer(C, 'member3'), group.slug, { status: 'pending' });
+  assert.equal(outsiderQueue.total, 0, 'outsider sees no pending');
+
+  const approved = await communityGroupService.approveGroupPost(viewer(A, 'member1'), group.slug, post._id);
+  assert.equal(approved.post.status, 'published');
+  assert.equal(approved.post.isPinned, approved.post.pinnedInGroup);
+
+  const published = await communityGroupService.listPosts(viewer(C, 'member3'), group.slug, { status: 'published' });
+  assert.equal(published.total, 1);
+  assert.equal(published.items[0].isPinned, false);
+  assert.equal(published.items[0].pinnedInGroup, false);
+
+  const pinned = await communityGroupService.pinGroupPost(viewer(A, 'member1'), group.slug, post._id, true);
+  assert.equal(pinned.isPinned, true);
+  assert.equal(pinned.pinnedInGroup, true);
+  assert.equal(String(pinned.post._id), String(post._id));
+  assert.equal(pinned.post.isPinned, true);
+  assert.equal(pinned.post.pinnedInGroup, true);
+  const afterPin = await communityGroupService.listPosts(viewer(C, 'member3'), group.slug, {});
+  assert.equal(afterPin.items[0].isPinned, true);
+  assert.equal(afterPin.items[0].pinnedInGroup, true);
+});
+
+test('invited->active forbidden for admin; accept-invite and join accept', async () => {
+  const group = await makeGroup();
+  await communityGroupService.inviteMembers(viewer(A, 'member1'), group.slug, [E]);
+  await assert.rejects(
+    () => communityGroupService.updateMember(viewer(A, 'member1'), group.slug, E, { status: 'active' }),
+    (err) => err.statusCode === 403 && err.code === 'INVITE_ACCEPT_REQUIRED'
+  );
+  assert.equal(store.members.find((m) => m.user === E).status, 'invited');
+
+  const accepted = await communityGroupService.acceptInvite(viewer(E, 'member5'), group.slug);
+  assert.equal(accepted.status, 'active');
+  assert.equal(accepted.accepted, true);
+  assert.equal(store.members.find((m) => m.user === E).status, 'active');
+  assert.equal(store.groups[0].memberCount, 2);
+
+  await assert.rejects(
+    () => communityGroupService.acceptInvite(viewer(C, 'member3'), group.slug),
+    (err) => err.statusCode === 404 && err.code === 'GROUP_INVITE_NOT_FOUND'
+  );
+
+  // join on invited also accepts; PATCH own status active too.
+  const group2 = await makeGroup({ name: 'Second Readers' });
+  await communityGroupService.inviteMembers(viewer(A, 'member1'), group2.slug, [D]);
+  const joined = await communityGroupService.joinGroup(viewer(D, 'member4'), group2.slug);
+  assert.equal(joined.status, 'active');
+
+  const group3 = await makeGroup({ name: 'Third Readers' });
+  await communityGroupService.inviteMembers(viewer(A, 'member1'), group3.slug, [C]);
+  const patched = await communityGroupService.updateMember(viewer(C, 'member3'), group3.slug, C, { status: 'active' });
+  assert.equal(patched.member.status, 'active');
+  assert.equal(store.members.find((m) => String(m.group) === group3.id && m.user === C).status, 'active');
+
+  // HTTP accept-invite route.
+  const group4 = await makeGroup({ name: 'Fourth Readers' });
+  await communityGroupService.inviteMembers(viewer(A, 'member1'), group4.slug, [B]);
+  const res = await fetch(`${server.baseUrl}/api/v1/community-groups/${group4.slug}/accept-invite`, {
+    method: 'POST',
+    headers: auth(B),
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).status, 'active');
+});
+
+test('unban removes membership; user must rejoin/request', async () => {
+  const group = await makeGroup();
+  addMember(group.id, B);
+  await communityGroupService.updateMember(viewer(A, 'member1'), group.slug, B, { status: 'banned' });
+  const unbanned = await communityGroupService.updateMember(viewer(A, 'member1'), group.slug, B, { status: 'active' });
+  assert.equal(unbanned.unbanned, true);
+  assert.deepEqual(unbanned.member, { userId: B, status: 'removed' });
+  assert.ok(!store.members.some((m) => String(m.group) === group.id && m.user === B), 'row deleted');
+
+  // Private group: rejoin is a fresh pending request, then approval.
+  const rejoined = await communityGroupService.joinGroup(viewer(B, 'member2'), group.slug);
+  assert.equal(rejoined.status, 'pending');
+  const approved = await communityGroupService.updateMember(viewer(A, 'member1'), group.slug, B, { status: 'active' });
+  assert.equal(approved.member.status, 'active');
+});
+
+test('group moderator deletes post/comment; banned/pending cannot act on old posts', async () => {
+  const group = await makeGroup({ privacy: 'public', name: 'Mod Readers' });
+  addMember(group.id, B);
+  addMember(group.id, E, 'moderator');
+  const { post } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
+    content: 'mod target post',
+  });
+  const comment = await commentService.createComment(post._id, viewer(B, 'member2'), 'mod target comment');
+  const commentId = comment._id || comment.id;
+  const deletedComment = await commentService.deleteComment(commentId, viewer(E, 'member5'));
+  assert.equal(deletedComment.deleted, true);
+  const deletedPost = await postService.deletePost(post._id, viewer(E, 'member5'));
+  assert.equal(deletedPost.deleted, true);
+  assert.ok(store.posts.find((p) => String(p._id) === String(post._id)).deletedAt);
+
+  // Banned author loses edit/delete/react/comment on old group posts.
+  const { post: ownPost } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
+    content: 'before ban post',
+  });
+  const { post: ownerPost } = await communityGroupService.createGroupPost(viewer(A, 'member1'), group.slug, {
+    content: 'owner post',
+  });
+  await communityGroupService.updateMember(viewer(A, 'member1'), group.slug, B, { status: 'banned' });
+  await assert.rejects(
+    () => postService.updatePost(ownPost._id, viewer(B, 'member2'), { content: 'edited' }),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_BANNED'
+  );
+  await assert.rejects(
+    () => postService.deletePost(ownPost._id, viewer(B, 'member2')),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_BANNED'
+  );
+  await assert.rejects(
+    () => commentService.createComment(ownerPost._id, viewer(B, 'member2'), 'hi'),
+    (err) => [403, 404].includes(err.statusCode)
+  );
+  await assert.rejects(
+    () => postService.toggleReaction(ownerPost._id, viewer(B, 'member2'), 'like'),
+    (err) => [403, 404].includes(err.statusCode)
+  );
+
+  // Pending member of a public group cannot comment/react/edit either.
+  addMember(group.id, D);
+  const { post: pendingAuthorPost } = await communityGroupService.createGroupPost(viewer(D, 'member4'), group.slug, {
+    content: 'pending author post',
+  });
+  store.members.find((m) => String(m.group) === group.id && m.user === D).status = 'pending';
+  await assert.rejects(
+    () => commentService.createComment(ownerPost._id, viewer(D, 'member4'), 'hi'),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_MEMBERSHIP_REQUIRED'
+  );
+  await assert.rejects(
+    () => postService.toggleReaction(ownerPost._id, viewer(D, 'member4'), 'like'),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_MEMBERSHIP_REQUIRED'
+  );
+  await assert.rejects(
+    () => postService.updatePost(pendingAuthorPost._id, viewer(D, 'member4'), { content: 'edited' }),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_MEMBERSHIP_REQUIRED'
+  );
+  // Removed author (no row) also cannot edit their old group post.
+  store.members = store.members.filter((m) => !(String(m.group) === group.id && m.user === D));
+  await assert.rejects(
+    () => postService.updatePost(pendingAuthorPost._id, viewer(D, 'member4'), { content: 'edited' }),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_MEMBERSHIP_REQUIRED'
+  );
+});
+
+test('report group/post, duplicate 409, admin listing sees them', async () => {
+  const group = await makeGroup({ privacy: 'public', name: 'Report Readers' });
+  addMember(group.id, B);
+  const { post } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
+    content: 'reportable post',
+  });
+
+  const groupReport = await communityGroupService.reportGroup(viewer(C, 'member3'), group.slug, {
+    reason: 'spam', details: 'bad group',
+  });
+  assert.equal(groupReport.report.targetType, 'community_group');
+  assert.equal(String(groupReport.report.targetId), group.id);
+  assert.equal(groupReport.report.status, 'open');
+  await assert.rejects(
+    () => communityGroupService.reportGroup(viewer(C, 'member3'), group.slug, { reason: 'other' }),
+    (err) => err.statusCode === 409 && err.code === 'DUPLICATE_REPORT'
+  );
+
+  const postReport = await communityGroupService.reportGroupPost(viewer(C, 'member3'), group.slug, post._id, {
+    reason: 'harassment',
+  });
+  assert.equal(postReport.report.targetType, 'post');
+  assert.equal(String(postReport.report.targetId), String(post._id));
+  await assert.rejects(
+    () => communityGroupService.reportGroupPost(viewer(C, 'member3'), group.slug, post._id, { reason: 'spam' }),
+    (err) => err.statusCode === 409 && err.code === 'DUPLICATE_REPORT'
+  );
+  // A different reporter may still report.
+  await communityGroupService.reportGroupPost(viewer(D, 'member4'), group.slug, post._id, { reason: 'spam' });
+
+  // Private group: outsider cannot report what they cannot see.
+  const privateGroup = await makeGroup({ name: 'Hidden Readers' });
+  await assert.rejects(
+    () => communityGroupService.reportGroup(viewer(C, 'member3'), privateGroup.slug, { reason: 'spam' }),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_PRIVATE'
+  );
+
+  // Admin report listing includes the new target type and filters by it.
+  const all = await adminService.listReports({ page: 1, limit: 20 });
+  assert.equal(all.total, 3);
+  const filtered = await adminService.listReports({ page: 1, limit: 20, targetType: 'community_group' });
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.items[0].targetType, 'community_group');
+
+  // HTTP routes.
+  const res = await fetch(`${server.baseUrl}/api/v1/community-groups/${group.slug}/report`, {
+    method: 'POST',
+    headers: { ...auth(E), 'content-type': 'application/json' },
+    body: JSON.stringify({ reason: 'other', details: 'via http' }),
+  });
+  assert.equal(res.status, 201);
+  assert.equal((await res.json()).report.targetType, 'community_group');
+  const postRes = await fetch(
+    `${server.baseUrl}/api/v1/community-groups/${group.slug}/posts/${post._id}/report`,
+    {
+      method: 'POST',
+      headers: { ...auth(E), 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'spam' }),
+    }
+  );
+  assert.equal(postRes.status, 201);
+  const badReason = await fetch(`${server.baseUrl}/api/v1/community-groups/${group.slug}/report`, {
+    method: 'POST',
+    headers: { ...auth(D), 'content-type': 'application/json' },
+    body: JSON.stringify({ reason: 'nope' }),
+  });
+  assert.equal(badReason.status, 400);
+});
+
+test('new group post notifications respect notificationSetting (all/highlights/off)', async () => {
+  const group = await makeGroup({ privacy: 'public', name: 'Notify Readers' });
+  addMember(group.id, B, 'member', 'active', 'all');
+  addMember(group.id, C, 'member', 'active', 'highlights');
+  addMember(group.id, D, 'member', 'active', 'off');
+  addMember(group.id, E, 'member', 'active', 'all');
+  const notesFor = (postId) => store.notifications
+    .filter((n) => n.type === 'community_group_post' && n.link === `/posts/${postId}`)
+    .map((n) => String(n.recipientId))
+    .sort();
+
+  // Regular member posts: 'all' members only (owner A + E), not
+  // highlights (C), not off (D), not the author (B).
+  const { post } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
+    content: 'member announcement',
+  });
+  assert.deepEqual(notesFor(post._id), [A, E].sort());
+  const keys = store.notifications
+    .filter((n) => n.type === 'community_group_post')
+    .map((n) => n.dedupeKey);
+  assert.equal(new Set(keys).size, keys.length, 'idempotency key per post+user');
+
+  // Owner posts: highlights members are notified too; off never.
+  const { post: ownerPost } = await communityGroupService.createGroupPost(viewer(A, 'member1'), group.slug, {
+    content: 'owner announcement',
+  });
+  assert.deepEqual(notesFor(ownerPost._id), [B, C, E].sort());
+
+  // Approval flow: no fan-out while pending, fan-out on approve.
+  const approvalGroup = await makeGroup({ privacy: 'public', postApproval: true, name: 'Notify Queue' });
+  addMember(approvalGroup.id, B, 'member', 'active', 'all');
+  addMember(approvalGroup.id, E, 'member', 'active', 'all');
+  const { post: pendingPost } = await communityGroupService.createGroupPost(viewer(B, 'member2'), approvalGroup.slug, {
+    content: 'pending announcement',
+  });
+  assert.deepEqual(notesFor(pendingPost._id), []);
+  await communityGroupService.approveGroupPost(viewer(A, 'member1'), approvalGroup.slug, pendingPost._id);
+  assert.deepEqual(notesFor(pendingPost._id), [A, E].sort());
+});
+
+test('member notificationSetting: self only', async () => {
+  const group = await makeGroup({ privacy: 'public', name: 'Settings Readers' });
+  addMember(group.id, B);
+  const own = await communityGroupService.updateMember(viewer(B, 'member2'), group.slug, B, {
+    notificationSetting: 'off',
+  });
+  assert.equal(own.member.notificationSetting, 'off');
+  assert.equal(store.members.find((m) => m.user === B).notificationSetting, 'off');
+
+  await assert.rejects(
+    () => communityGroupService.updateMember(viewer(B, 'member2'), group.slug, A, { notificationSetting: 'off' }),
+    (err) => err.statusCode === 403
+  );
+  await assert.rejects(
+    () => communityGroupService.updateMember(viewer(A, 'member1'), group.slug, B, { notificationSetting: 'all' }),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_NOTIFICATION_SETTING_OWN_ONLY'
+  );
+  assert.equal(store.members.find((m) => m.user === B).notificationSetting, 'off');
+});
+
+test('public group: outsider may read but not react/comment until joining', async () => {
+  const group = await makeGroup({ privacy: 'public', name: 'Interact Readers' });
+  addMember(group.id, B);
+  const { post } = await communityGroupService.createGroupPost(viewer(B, 'member2'), group.slug, {
+    content: 'public interact post',
+  });
+  const detail = await postService.getPostById(post._id, viewer(C, 'member3'));
+  assert.equal(String(detail._id), String(post._id));
+  await assert.rejects(
+    () => commentService.createComment(post._id, viewer(C, 'member3'), 'hi'),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_MEMBERSHIP_REQUIRED'
+  );
+  await assert.rejects(
+    () => postService.toggleReaction(post._id, viewer(C, 'member3'), 'like'),
+    (err) => err.statusCode === 403 && err.code === 'GROUP_MEMBERSHIP_REQUIRED'
+  );
+  await communityGroupService.joinGroup(viewer(C, 'member3'), group.slug);
+  const comment = await commentService.createComment(post._id, viewer(C, 'member3'), 'joined now');
+  assert.ok(comment._id || comment.id);
 });

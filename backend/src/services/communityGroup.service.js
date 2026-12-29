@@ -3,10 +3,12 @@ import { cloudinaryProvider } from '../integrations/storage/CloudinaryStoragePro
 import { CommunityGroup } from '../models/CommunityGroup.js';
 import { CommunityGroupMember } from '../models/CommunityGroupMember.js';
 import { Post } from '../models/Post.js';
+import { Report } from '../models/Report.js';
 import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
 import { ApiError } from '../utils/ApiError.js';
 import {
+  assertCanViewPost,
   assertPostingAllowed,
   hiddenAuthorConditions,
   normalizeViewer,
@@ -52,6 +54,7 @@ function shapeGroup(group, membership) {
     createdBy: group.createdBy ? String(group.createdBy._id || group.createdBy) : null,
     myRole: membership?.role || null,
     myStatus: membership?.status || null,
+    myNotificationSetting: membership?.notificationSetting || null,
     isMember: membership?.status === 'active',
   };
 }
@@ -93,6 +96,88 @@ function shapeMember(row, viewerId) {
       ? { notificationSetting: row.notificationSetting || 'all' }
       : {}),
   };
+}
+
+const paginationMeta = (page, limit, total) => ({
+  page,
+  limit,
+  total,
+  hasMore: page * limit < total,
+});
+
+/** Group posts expose BOTH pinnedInGroup and isPinned (same boolean:
+ *  the in-group pin) so group and feed clients read one shape. */
+function shapeGroupPost(post) {
+  if (!post) return post;
+  const pinned = Boolean(post.pinnedInGroup);
+  return { ...post, pinnedInGroup: pinned, isPinned: pinned };
+}
+
+export const GROUP_POST_NOTIFICATION_FANOUT_CAP = 500;
+
+/**
+ * Notify active members about a newly published group post.
+ * notificationSetting: 'all' always; 'highlights' only when the
+ * author is group owner/admin (documented simplification of
+ * "highlights" — no mention parsing here); 'off' never. Author
+ * excluded. Fan-out capped at 500 oldest members first, idempotent
+ * per post+recipient so approval/retry never double-notifies.
+ */
+async function notifyNewGroupPost(group, post, author) {
+  if (!post || post.status !== 'published') return;
+  const authorId = String(post.authorId?._id || post.authorId);
+  const authorIsAdmin = ['owner', 'admin'].includes(author?.role);
+  const settings = authorIsAdmin ? ['all', 'highlights'] : ['all'];
+  const members = await CommunityGroupMember.find({
+    group: group._id,
+    status: 'active',
+    user: { $ne: authorId },
+    notificationSetting: { $in: settings },
+  })
+    .select('user notificationSetting')
+    .sort({ joinedAt: 1, createdAt: 1, _id: 1 })
+    .limit(GROUP_POST_NOTIFICATION_FANOUT_CAP)
+    .lean();
+  await Promise.all(
+    members.map((m) => {
+      const recipientId = m.user?._id || m.user;
+      return createNotification({
+        recipientId,
+        actorId: authorId,
+        type: 'community_group_post',
+        title: 'গ্রুপে নতুন পোস্ট / New group post',
+        body: `${author?.username ? `@${author.username}` : 'A member'} posted in "${group.name}"`,
+        link: `/posts/${post._id}`,
+        idempotencyKey: `community-group-post:${post._id}:${recipientId}`,
+        skipRateLimit: true,
+      });
+    })
+  );
+}
+
+function shapeReport(report) {
+  const obj = typeof report?.toObject === 'function' ? report.toObject() : { ...report };
+  return { ...obj, id: String(obj._id) };
+}
+
+async function createGroupReport(reporterId, targetType, targetId, { reason, details = '' }) {
+  const existing = await Report.findOne({
+    reporterId,
+    targetType,
+    targetId,
+    status: { $in: ['open', 'reviewing'] },
+  }).lean();
+  if (existing) {
+    throw ApiError.conflict('You already have an open report for this content', 'DUPLICATE_REPORT');
+  }
+  const report = await Report.create({
+    reporterId,
+    targetType,
+    targetId,
+    reason,
+    details: details || '',
+  });
+  return { report: shapeReport(report) };
 }
 
 async function loadGroup(slugOrId) {
@@ -297,8 +382,9 @@ export const communityGroupService = {
         .select('group')
         .lean();
       const bannedIds = banned.map((m) => String(m.group?._id || m.group));
+      const isSiteAdmin = ['super_admin', 'admin'].includes(v.role);
       const filter = {
-        privacy: 'public',
+        ...(isSiteAdmin ? {} : { privacy: 'public' }),
         deletedAt: null,
         ...(bannedIds.length ? { _id: { $nin: bannedIds } } : {}),
         ...nameFilter,
@@ -375,6 +461,13 @@ export const communityGroupService = {
       { new: true }
     ).lean();
     if (!updated) throw ApiError.notFound('Group not found', 'GROUP_NOT_FOUND');
+    if (setOps.privacy !== undefined && setOps.privacy !== group.privacy) {
+      // Keep denormalized Post.groupPrivacy in sync for feed filtering.
+      await Post.updateMany(
+        { groupId: group._id },
+        { $set: { groupPrivacy: setOps.privacy } }
+      );
+    }
     if (
       group.coverPublicId &&
       setOps.coverPublicId !== undefined &&
@@ -391,7 +484,9 @@ export const communityGroupService = {
     const v = normalizeViewer(viewer);
     const group = await loadGroup(slug);
     const membership = await membershipOf(group._id, v.id);
-    if (membership?.status !== 'active' || membership.role !== 'owner') {
+    const isOwner = membership?.status === 'active' && membership.role === 'owner';
+    const isSiteAdmin = ['super_admin', 'admin'].includes(v.role);
+    if (!isOwner && !isSiteAdmin) {
       throw ApiError.forbidden('Only the group owner can delete this group', 'GROUP_OWNER_REQUIRED');
     }
     return softDeleteGroup(group);
@@ -456,6 +551,42 @@ export const communityGroupService = {
       idempotencyKey: `community-group-join:${membershipObj._id}`,
     });
     return { status, group: shapeGroupPreview(group, membershipObj) };
+  },
+
+  /** Invited user accepts their own invite -> active member. */
+  async acceptInvite(viewer, slug) {
+    const v = normalizeViewer(viewer);
+    const group = await loadGroup(slug);
+    const existing = await membershipOf(group._id, v.id);
+    if (!existing) {
+      throw ApiError.notFound('No invitation found for this group', 'GROUP_INVITE_NOT_FOUND');
+    }
+    if (existing.status === 'active') {
+      return { status: 'active', accepted: true, alreadyMember: true, group: shapeGroup(group, existing) };
+    }
+    if (existing.status === 'banned') {
+      throw ApiError.forbidden('You are banned from this group', 'GROUP_BANNED');
+    }
+    if (existing.status !== 'invited') {
+      throw ApiError.conflict(
+        'Only an invited member can accept an invitation',
+        'GROUP_INVITE_NOT_PENDING'
+      );
+    }
+    const updated = await CommunityGroupMember.findOneAndUpdate(
+      { _id: existing._id, status: 'invited' },
+      { $set: { status: 'active', joinedAt: new Date() } },
+      { new: true }
+    ).lean();
+    const memberCount = await recountMemberCount(group._id);
+    return {
+      status: 'active',
+      accepted: true,
+      group: shapeGroup(
+        { ...group, memberCount },
+        updated || { ...existing, status: 'active' }
+      ),
+    };
   },
 
   async leaveGroup(viewer, slug) {
@@ -530,7 +661,7 @@ export const communityGroupService = {
     return { group: shapeGroup(updated || { ...group, owner: targetUserId }, { ...membership, role: 'admin' }) };
   },
 
-  async listMembers(viewer, slug, { status, page = 1, limit = 50 } = {}) {
+  async listMembers(viewer, slug, { status, q = '', page = 1, limit = 50 } = {}) {
     const v = normalizeViewer(viewer);
     const group = await loadGroup(slug);
     const membership = await membershipOf(group._id, v.id);
@@ -551,6 +682,18 @@ export const communityGroupService = {
     const safeLimit = Math.min(100, Math.max(1, Number(limit) || 50));
     const safePage = Math.max(1, Number(page) || 1);
     const filter = { group: group._id, status: wantedStatus };
+    const query = String(q || '').trim().slice(0, 100);
+    if (query) {
+      const rx = { $regex: escapeRegex(query), $options: 'i' };
+      const matchedUsers = await User.find({
+        deletedAt: null,
+        $or: [{ fullName: rx }, { username: rx }],
+      })
+        .select('_id')
+        .limit(5000)
+        .lean();
+      filter.user = { $in: matchedUsers.map((u) => u._id) };
+    }
     const sort = wantedStatus === 'active'
       ? { joinedAt: 1, _id: 1 }
       : { createdAt: 1, _id: 1 };
@@ -563,12 +706,11 @@ export const communityGroupService = {
         .lean(),
       CommunityGroupMember.countDocuments(filter),
     ]);
+    const meta = paginationMeta(safePage, safeLimit, total);
     return {
       items: rows.map((row) => shapeMember(row, v.id)),
-      page: safePage,
-      limit: safeLimit,
-      total,
-      hasMore: safePage * safeLimit < total,
+      ...meta,
+      meta,
     };
   },
 
@@ -597,7 +739,33 @@ export const communityGroupService = {
       return { member: shapeMember(updated || { ...actor, ...updates }, v.id) };
     }
 
-    requireGroupRole(actor, ADMIN_ROLES, 'Only group owners/admins can manage members');
+    // An invited user may activate ONLY themselves (accepting their
+    // own invite); nobody else can do it for them (see below).
+    if (
+      String(targetUserId) === v.id &&
+      keys.length === 1 &&
+      keys[0] === 'status' &&
+      updates.status === 'active' &&
+      actor?.status === 'invited'
+    ) {
+      const accepted = await this.acceptInvite(viewer, slug);
+      return {
+        member: {
+          userId: v.id,
+          user: { id: v.id },
+          role: actor.role,
+          status: 'active',
+        },
+        ...accepted,
+      };
+    }
+
+    // Owner/admin/moderator manage member status (approve/ban/unban);
+    // role changes stay owner/admin-only. Hierarchy checked below.
+    requireGroupRole(actor, MOD_ROLES, 'Only group owners/admins/moderators can manage members');
+    if (updates.role !== undefined) {
+      requireGroupRole(actor, ADMIN_ROLES, 'Only group owners/admins can change member roles');
+    }
     const target = await membershipOf(group._id, targetUserId);
     if (!target) throw ApiError.notFound('Member not found in this group', 'GROUP_MEMBER_NOT_FOUND');
     if (target.role === 'owner') {
@@ -622,8 +790,28 @@ export const communityGroupService = {
     if (updates.status !== undefined && updates.status !== target.status) {
       const from = target.status;
       const to = updates.status;
+      // An invite can only be accepted by the invited user themself
+      // (POST accept-invite / join / PATCH own status) — an admin
+      // must not silently turn an invitee into a member.
+      if (from === 'invited' && to === 'active' && String(targetUserId) !== v.id) {
+        throw ApiError.forbidden(
+          'Only the invited user can accept this invitation',
+          'INVITE_ACCEPT_REQUIRED'
+        );
+      }
+      // Unban does NOT restore membership: the row is deleted and
+      // the user must rejoin / request again like anyone else.
+      if (from === 'banned' && to === 'active') {
+        await CommunityGroupMember.deleteOne({ _id: target._id });
+        await recountMemberCount(group._id);
+        return {
+          member: { userId: String(targetUserId), status: 'removed' },
+          unbanned: true,
+          removed: true,
+        };
+      }
       const allowed =
-        (to === 'active' && ['pending', 'invited', 'banned'].includes(from)) ||
+        (to === 'active' && from === 'pending') ||
         (to === 'banned' && ['active', 'pending', 'invited'].includes(from));
       if (!allowed) {
         throw ApiError.badRequest(
@@ -635,7 +823,7 @@ export const communityGroupService = {
       setOps.status = to;
       if (to === 'active') {
         setOps.joinedAt = new Date();
-        becameActive = from === 'pending' || from === 'invited';
+        becameActive = from === 'pending';
       }
       if (to === 'banned') setOps.role = 'member';
     }
@@ -818,12 +1006,12 @@ export const communityGroupService = {
         .lean(),
       Post.countDocuments(filter),
     ]);
+    const meta = paginationMeta(safePage, safeLimit, total);
     return {
-      items: await withViewerState(rows, v.id),
-      page: safePage,
-      limit: safeLimit,
-      total,
-      hasMore: safePage * safeLimit < total,
+      items: (await withViewerState(rows, v.id)).map(shapeGroupPost),
+      ...meta,
+      meta,
+      nextCursor: null,
     };
   },
 
@@ -849,9 +1037,13 @@ export const communityGroupService = {
         media: data.media || [],
         bookMeta: data.bookMeta,
         groupId: group._id,
+        groupPrivacy: group.privacy,
       },
       v
     );
+    if (!needsApproval) {
+      await notifyNewGroupPost(group, post, { ...v, role: membership.role });
+    }
     if (needsApproval) {
       const mods = await CommunityGroupMember.find({
         group: group._id,
@@ -876,7 +1068,7 @@ export const communityGroupService = {
           )
       );
     }
-    return { post };
+    return { post: shapeGroupPost(post) };
   },
 
   async pinGroupPost(viewer, slug, postId, pinned) {
@@ -901,7 +1093,19 @@ export const communityGroupService = {
     if (!post) throw ApiError.notFound('Post not found', 'POST_NOT_FOUND');
     const next = typeof pinned === 'boolean' ? pinned : !post.pinnedInGroup;
     await Post.updateOne({ _id: postId }, { $set: { pinnedInGroup: next } });
-    return { postId: String(postId), pinnedInGroup: next };
+    const updated = await Post.findOne({ _id: postId, groupId: group._id, deletedAt: null })
+      .populate('authorId', 'fullName username avatarUrl role')
+      .populate('mediaIds', 'url providerFileId alt width height')
+      .lean();
+    const shaped = shapeGroupPost(
+      updated ? (await withViewerState([updated], v.id))[0] : { ...post, pinnedInGroup: next }
+    );
+    return {
+      post: shaped,
+      postId: String(postId),
+      isPinned: next,
+      pinnedInGroup: next,
+    };
   },
 
   async approveGroupPost(viewer, slug, postId) {
@@ -941,7 +1145,16 @@ export const communityGroupService = {
       link: `/posts/${post._id}`,
       idempotencyKey: `community-group-post-approved:${post._id}`,
     });
-    return { post };
+    const [authorMembership, authorUser] = await Promise.all([
+      membershipOf(group._id, post.authorId),
+      User.findById(post.authorId).select('username').lean(),
+    ]);
+    await notifyNewGroupPost(group, post, {
+      id: String(post.authorId?._id || post.authorId),
+      role: authorMembership?.role || null,
+      username: authorUser?.username || null,
+    });
+    return { post: shapeGroupPost(post) };
   },
 
   async rejectGroupPost(viewer, slug, postId) {
@@ -974,5 +1187,38 @@ export const communityGroupService = {
       idempotencyKey: `community-group-post-rejected:${post._id}`,
     });
     return { rejected: true, postId: String(postId) };
+  },
+
+  /** Report a group to site admins (existing Report model / admin queue). */
+  async reportGroup(viewer, slug, data) {
+    const v = normalizeViewer(viewer);
+    const group = await loadGroup(slug);
+    const membership = await membershipOf(group._id, v.id);
+    if (membership?.status === 'banned') {
+      throw ApiError.forbidden('You are banned from this group', 'GROUP_BANNED');
+    }
+    if (group.privacy === 'private' && membership?.status !== 'active') {
+      throw ApiError.forbidden('This is a private group', 'GROUP_PRIVATE');
+    }
+    return createGroupReport(v.id, 'community_group', group._id, data);
+  },
+
+  /** Report a published post inside a group to site admins. */
+  async reportGroupPost(viewer, slug, postId, data) {
+    const v = normalizeViewer(viewer);
+    const group = await loadGroup(slug);
+    if (!mongoose.isValidObjectId(postId)) {
+      throw ApiError.badRequest('Invalid identifier format', null, 'INVALID_OBJECT_ID');
+    }
+    const post = await Post.findOne({
+      _id: postId,
+      groupId: group._id,
+      status: 'published',
+      deletedAt: null,
+    }).lean();
+    if (!post) throw ApiError.notFound('Post not found', 'POST_NOT_FOUND');
+    // Same visibility gate as reading the post (private/banned -> 404).
+    await assertCanViewPost(post, v);
+    return createGroupReport(v.id, 'post', post._id, data);
   },
 };

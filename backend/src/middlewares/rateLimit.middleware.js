@@ -160,3 +160,10 @@ export const groupAddMembersRateLimiter = rateLimit({
   keyGenerator: userOrIpKey,
   message: { error: 'Adding members too fast, please slow down.', code: 'RATE_LIMITED' },
 });
+
+// Content reports: enough for genuine moderation help, not report spam.
+export const reportRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Too many reports this hour, please slow down.', code: 'RATE_LIMITED' },
+});

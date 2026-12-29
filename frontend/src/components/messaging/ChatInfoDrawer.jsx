@@ -4,9 +4,11 @@ import {
   Archive,
   Bell,
   BellOff,
+  Camera,
   FileText,
   HardDrive,
   Image as ImageIcon,
+  Megaphone,
   Mic,
   Pin,
   ShieldCheck,
@@ -42,6 +44,9 @@ export function ChatInfoDrawer({
   const setGroupMemberRole = useMessagingStore((s) => s.setGroupMemberRole);
   const [roleBusyId, setRoleBusyId] = useState(null);
   const updateGroupInfo = useMessagingStore((s) => s.updateGroupInfo);
+  const updateGroupPhoto = useMessagingStore((s) => s.updateGroupPhoto);
+  const [announcementDraft, setAnnouncementDraft] = useState(null);
+  const [settingsBusy, setSettingsBusy] = useState('');
   const convId = conversation?.id;
 
   useEffect(() => {
@@ -50,6 +55,7 @@ export function ChatInfoDrawer({
     setShared({ media: null, files: null, voice: null });
     setCandidates([]);
     setAddOpen(false);
+    setAnnouncementDraft(null);
     ['media', 'files', 'voice'].forEach((kind) => {
       conversationsApi.listAttachments(convId, kind, currentUserId)
         .then((items) => alive && setShared((prev) => ({ ...prev, [kind]: items })))
@@ -114,7 +120,7 @@ export function ChatInfoDrawer({
           <h2 className="text-base font-bold text-ink">{title}</h2>
           <p className="text-xs text-ink-muted mt-0.5">
             {conversation.type === 'group'
-              ? `${(conversation.members || []).length} ${isBangla ? 'জন সদস্য' : 'members'}`
+              ? `${(conversation.members || []).length}/250 ${isBangla ? 'জন সদস্য' : 'members'}`
               : conversation.participant?.online
                 ? isBangla
                   ? 'এখন সক্রিয়'
@@ -301,11 +307,171 @@ export function ChatInfoDrawer({
           ))}
       </div>
 
+      {/* Group settings: announcement for everyone, controls for admins */}
+      {conversation.type === 'group' &&
+        (isGroupAdmin || conversation.announcement || conversation.onlyAdminsCanSend) && (
+          <div className="p-4 space-y-3 border-b border-line">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted flex items-center gap-1.5">
+              <Megaphone className="h-3.5 w-3.5" />
+              {isBangla ? 'গ্রুপ সেটিংস' : 'Group settings'}
+            </h3>
+
+            {isGroupAdmin ? (
+              <>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-line bg-surface hover:bg-surface-muted text-xs font-medium text-ink cursor-pointer">
+                  <Camera className="h-4 w-4 text-secondary" />
+                  <span>
+                    {settingsBusy === 'photo'
+                      ? isBangla
+                        ? 'ছবি আপলোড হচ্ছে…'
+                        : 'Uploading photo…'
+                      : isBangla
+                        ? 'গ্রুপের ছবি বদলান'
+                        : 'Change group photo'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    className="sr-only"
+                    disabled={settingsBusy === 'photo'}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      if (!file.type.startsWith('image/') || file.size > 10 * 1024 * 1024) {
+                        toast.error(
+                          isBangla
+                            ? '১০ মেগাবাইটের কম একটি ছবি বেছে নিন।'
+                            : 'Choose an image under 10 MB.'
+                        );
+                        return;
+                      }
+                      setSettingsBusy('photo');
+                      updateGroupPhoto(conversation.id, file)
+                        .then(() =>
+                          toast.success(
+                            isBangla ? 'গ্রুপের ছবি বদলেছে।' : 'Group photo updated.'
+                          )
+                        )
+                        .catch((err) => toast.error(err?.message || 'Failed.'))
+                        .finally(() => setSettingsBusy(''));
+                    }}
+                  />
+                </label>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="group-announcement"
+                    className="text-xs font-medium text-ink"
+                  >
+                    {isBangla ? 'ঘোষণা' : 'Announcement'}
+                  </label>
+                  <textarea
+                    id="group-announcement"
+                    rows={2}
+                    value={announcementDraft ?? conversation.announcement ?? ''}
+                    onChange={(e) => setAnnouncementDraft(e.target.value)}
+                    placeholder={
+                      isBangla
+                        ? 'সবার জন্য একটি ঘোষণা লিখুন…'
+                        : 'Write an announcement for everyone…'
+                    }
+                    className="w-full rounded-xl border border-line bg-bg p-2.5 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/30 resize-y"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      settingsBusy === 'announcement' ||
+                      (announcementDraft ?? conversation.announcement ?? '') ===
+                        (conversation.announcement ?? '')
+                    }
+                    onClick={() => {
+                      setSettingsBusy('announcement');
+                      updateGroupInfo(conversation.id, {
+                        announcement: (announcementDraft ?? '').trim(),
+                      })
+                        .then(() => {
+                          setAnnouncementDraft(null);
+                          toast.success(
+                            isBangla ? 'ঘোষণা সংরক্ষিত হয়েছে।' : 'Announcement saved.'
+                          );
+                        })
+                        .catch((err) => toast.error(err?.message || 'Failed.'))
+                        .finally(() => setSettingsBusy(''));
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-[#0084FF] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {isBangla ? 'ঘোষণা সংরক্ষণ করুন' : 'Save announcement'}
+                  </button>
+                </div>
+
+                {[
+                  {
+                    key: 'onlyAdminsCanSend',
+                    value: Boolean(conversation.onlyAdminsCanSend),
+                    label: isBangla
+                      ? 'শুধু অ্যাডমিনরা মেসেজ পাঠাতে পারবেন'
+                      : 'Only admins can send messages',
+                  },
+                  {
+                    key: 'inviteEnabled',
+                    value: conversation.inviteEnabled !== false,
+                    label: isBangla
+                      ? 'সদস্যরা নতুন সদস্য যোগ করতে পারবেন'
+                      : 'Members can add new members',
+                  },
+                ].map((setting) => (
+                  <label
+                    key={setting.key}
+                    className="flex items-center justify-between gap-3 text-xs font-medium text-ink cursor-pointer"
+                  >
+                    <span>{setting.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={setting.value}
+                      disabled={settingsBusy === setting.key}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setSettingsBusy(setting.key);
+                        updateGroupInfo(conversation.id, { [setting.key]: next })
+                          .then(() =>
+                            toast.success(
+                              isBangla ? 'সেটিং সংরক্ষিত হয়েছে।' : 'Setting saved.'
+                            )
+                          )
+                          .catch((err) => toast.error(err?.message || 'Failed.'))
+                          .finally(() => setSettingsBusy(''));
+                      }}
+                      className="h-4 w-4 accent-primary cursor-pointer shrink-0"
+                    />
+                  </label>
+                ))}
+              </>
+            ) : (
+              <>
+                {conversation.announcement && (
+                  <p className="text-xs text-ink leading-relaxed whitespace-pre-wrap rounded-xl bg-accent/10 border border-accent/30 p-2.5">
+                    {conversation.announcement}
+                  </p>
+                )}
+                {conversation.onlyAdminsCanSend && (
+                  <p className="text-[11px] text-ink-muted">
+                    {isBangla
+                      ? 'এই গ্রুপে শুধু অ্যাডমিনরা মেসেজ পাঠাতে পারেন।'
+                      : 'Only admins can send messages in this group.'}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
       {/* Group Members */}
       {conversation.type === 'group' && (
         <div className="p-4 space-y-3 border-b border-line">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            {isBangla ? 'গ্রুপ সদস্যবৃন্দ' : 'Group Members'}
+            {isBangla ? 'গ্রুপ সদস্যবৃন্দ' : 'Group Members'} (
+            {(conversation.members || []).length}/250)
           </h3>
           {isGroupAdmin && (
             <div className="flex gap-2">

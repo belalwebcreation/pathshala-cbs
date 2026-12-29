@@ -9,7 +9,7 @@ export const createDirectConversationSchema = z.object({
 export const createGroupSchema = z.object({
   name: z.string().trim().min(2).max(100),
   description: z.string().trim().max(500).optional().default(''),
-  memberIds: z.array(objectIdSchema).max(100).default([]),
+  memberIds: z.array(objectIdSchema).max(249).default([]), // + creator = 250 cap
 });
 
 export const updateGroupSchema = z.object({
@@ -21,7 +21,7 @@ export const updateGroupSchema = z.object({
 });
 
 export const addGroupMembersSchema = z.object({
-  memberIds: z.array(objectIdSchema).min(1).max(50),
+  memberIds: z.array(objectIdSchema).min(1).max(250),
 });
 
 export const groupMemberRoleSchema = z.object({

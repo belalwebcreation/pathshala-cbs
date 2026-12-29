@@ -592,6 +592,24 @@ export const useMessagingStore = create((set, get) => ({
     return group;
   },
 
+  updateGroupPhoto: async (conversationId, file) => {
+    const group = await groupsApi.updatePhoto(
+      conversationId,
+      file,
+      get().currentUserId
+    );
+    if (group?.id) {
+      set((state) => ({
+        conversations: state.conversations.map((c) =>
+          c.id === conversationId ? mergeConversation(c, group) : c
+        ),
+      }));
+    } else {
+      await get().loadConversationDetail(conversationId).catch(() => {});
+    }
+    return group;
+  },
+
   addGroupMembers: async (conversationId, memberIds) => {
     const result = await groupsApi.addMembers(conversationId, memberIds);
     await get().loadConversationDetail(conversationId).catch(() => {});

@@ -13,7 +13,7 @@ export function PrivacyBadge({ privacy, isBangla }) {
 }
 
 export function RoleBadge({ role, isBangla }) {
-  if (role === 'admin') {
+  if (role === 'admin' || role === 'owner') {
     return (
       <Badge tone="accent">
         <Crown className="h-3 w-3" />

@@ -84,6 +84,7 @@ export function getAdminNavGroups(t) {
         { to: ROUTES.ADMIN_COMMENTS, label: t.adminNav.comments, icon: MessageCircle },
         { to: ROUTES.ADMIN_CATEGORIES, label: t.adminNav.categories, icon: FolderKanban },
         { to: ROUTES.ADMIN_ANNOUNCEMENTS, label: t.adminNav.announcements, icon: Megaphone },
+        { to: ROUTES.ADMIN_COMMUNITY_GROUPS, label: t.adminNav.communityGroups || 'Community Groups', icon: Users },
       ],
     },
     {

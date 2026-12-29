@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-export const REPORT_TARGET_TYPES = ['post', 'comment', 'user'];
+export const REPORT_TARGET_TYPES = ['post', 'comment', 'user', 'community_group'];
 export const REPORT_REASONS = ['spam', 'harassment', 'hate_speech', 'misinformation', 'inappropriate', 'copyright', 'other'];
 export const REPORT_STATUSES = ['open', 'reviewing', 'resolved', 'dismissed'];
 

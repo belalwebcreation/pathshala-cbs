@@ -7,12 +7,14 @@ import { UserBlock } from '../models/UserBlock.js';
 import { ApiError } from '../utils/ApiError.js';
 import {
   MODERATOR_ROLES,
+  assertActiveGroupMember,
   assertCommentsAllowed,
   getBannedAuthorIds,
   getBlockedIds,
   getFollowingIds,
-  getVisibleGroupIds,
-  groupVisibilityCondition,
+  getGroupMembership,
+  groupVisibilityConditionForViewer,
+  isActiveGroupAdmin,
   hiddenAuthorConditions,
   isModerator,
   loadInteractablePost,
@@ -211,7 +213,8 @@ function joinedPostCondition(cond) {
         out['post.authorId'] = new mongoose.Types.ObjectId(String(value));
       }
     } else {
-      out[key] = value;
+      // e.g. groupPrivacy from groupVisibilityConditionForViewer
+      out[`post.${key}`] = value;
     }
   }
   return out;
@@ -224,6 +227,11 @@ export async function countableCommentReactions(commentId, authorId) {
     commentId,
     userId: { $ne: authorId },
   });
+}
+
+async function parentPostGroupId(comment) {
+  const post = await Post.findById(comment.postId).select('groupId').lean();
+  return post?.groupId ? String(post.groupId._id || post.groupId) : null;
 }
 
 export const commentService = {
@@ -297,7 +305,7 @@ export const commentService = {
       // Comments on private-group posts the viewer cannot see are
       // excluded from profile comment lists as well.
       postMatch.$and = [
-        joinedPostCondition(groupVisibilityCondition(await getVisibleGroupIds(v))),
+        joinedPostCondition(await groupVisibilityConditionForViewer(v)),
       ];
       for (const cond of await hiddenAuthorConditions(v)) {
         Object.assign(postMatch, joinedPostCondition(cond));
@@ -644,6 +652,12 @@ export const commentService = {
     }
     // Same community switch as create/reply (moderators exempt inside).
     await assertCommentsAllowed(user);
+    // Banned/removed/pending author cannot edit their comment on a
+    // group post (site moderators exempt).
+    if (!MODERATOR_ROLES.has(user.role)) {
+      const groupId = await parentPostGroupId(comment);
+      if (groupId) await assertActiveGroupMember(groupId, user.id);
+    }
 
     comment.content = content;
     comment.mentions = extractMentions(content);
@@ -663,8 +677,20 @@ export const commentService = {
     const comment = await Comment.findOne({ _id: commentId, deletedAt: null });
     if (!comment) throw ApiError.notFound('Comment not found');
 
-    if (String(comment.authorId) !== String(user.id) && !MODERATOR_ROLES.has(user.role)) {
-      throw ApiError.forbidden('Only the author or a moderator can delete this comment');
+    const isAuthor = String(comment.authorId) === String(user.id);
+    const isSiteModerator = MODERATOR_ROLES.has(user.role);
+    if (!isAuthor && !isSiteModerator) {
+      // Group owner/admin/moderator may delete comments in their group.
+      const groupId = await parentPostGroupId(comment);
+      const membership = groupId ? await getGroupMembership(groupId, user.id) : null;
+      if (!isActiveGroupAdmin(membership)) {
+        throw ApiError.forbidden('Only the author or a moderator can delete this comment');
+      }
+    } else if (isAuthor && !isSiteModerator) {
+      // Banned/removed/pending author cannot delete their comment on
+      // a group post.
+      const groupId = await parentPostGroupId(comment);
+      if (groupId) await assertActiveGroupMember(groupId, user.id);
     }
 
     // Parent delete cascades to its replies; counts drop by 1 + replies.

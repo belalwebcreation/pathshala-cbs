@@ -11,6 +11,7 @@ export function privacyLabel(privacy, isBangla) {
 }
 
 export function roleLabel(role, isBangla) {
+  if (role === 'owner') return isBangla ? 'গ্রুপ মালিক' : 'Group owner';
   if (role === 'admin') return isBangla ? 'অ্যাডমিন' : 'Admin';
   if (role === 'moderator') return isBangla ? 'মডারেটর' : 'Moderator';
   return isBangla ? 'সদস্য' : 'Member';
@@ -36,7 +37,12 @@ export function rulesLines(rules) {
   return [];
 }
 
-export const isGroupAdmin = (group) => group?.myRole === 'admin';
+// The creator's role is 'owner' (above admin); both count as admin/mod.
+export const isGroupOwner = (group, userId) =>
+  group?.myRole === 'owner' ||
+  Boolean(userId && group?.ownerId && String(group.ownerId) === String(userId));
+export const isGroupAdmin = (group) =>
+  group?.myRole === 'owner' || group?.myRole === 'admin';
 export const isGroupMod = (group) =>
-  group?.myRole === 'admin' || group?.myRole === 'moderator';
+  isGroupAdmin(group) || group?.myRole === 'moderator';
 export const isActiveMember = (group) => group?.myStatus === 'active';

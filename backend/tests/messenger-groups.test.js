@@ -314,3 +314,67 @@ test('updateGroupPhoto: admin only, https URL, private chat rejected', async () 
     (err) => err.statusCode === 404
   );
 });
+
+test('messenger group cap: 250 total in createGroup and addGroupMembers', async () => {
+  const fakeIds = (n, start = 0) =>
+    Array.from({ length: n }, (_, i) =>
+      `507f1f77bcf86cd79945${String(1000 + start + i).padStart(4, '0')}`.slice(0, 24));
+  // 250 invitees + creator = 251 > cap, rejected before other gates.
+  await assert.rejects(
+    () => messagingService.createGroup(A, { name: 'Big', memberIds: fakeIds(250) }),
+    (err) => err.statusCode === 400 && err.code === 'GROUP_MEMBER_LIMIT'
+  );
+  // 249 invitees + creator = 250 is within the cap (fails later on
+  // member availability, proving the cap did not reject it).
+  await assert.rejects(
+    () => messagingService.createGroup(A, { name: 'Big', memberIds: fakeIds(249) }),
+    (err) => err.code !== 'GROUP_MEMBER_LIMIT'
+  );
+
+  mutual(A, B);
+  mutual(A, C);
+  mutual(A, D);
+  const group = await messagingService.createGroup(A, { name: 'G', memberIds: [B] });
+  // Pad to 249 active participants directly, then one more fits (250).
+  for (const userId of fakeIds(247, 500)) {
+    store.participants.push({
+      _id: nextId(), conversationId: group._id, userId, role: 'member',
+      leftAt: null, unreadCount: 0, createdAt: new Date().toISOString(),
+    });
+  }
+  assert.equal(
+    store.participants.filter((p) => String(p.conversationId) === String(group._id) && !p.leftAt).length,
+    249
+  );
+  const added = await messagingService.addGroupMembers(group._id, A, [C]);
+  assert.equal(added.added, 1);
+  // At the cap: any further new member is rejected; re-adding an
+  // existing member stays a no-op.
+  await assert.rejects(
+    () => messagingService.addGroupMembers(group._id, A, [D]),
+    (err) => err.statusCode === 400 && err.code === 'GROUP_MEMBER_LIMIT'
+  );
+  const noop = await messagingService.addGroupMembers(group._id, A, [C]);
+  assert.equal(noop.added, 0);
+});
+
+test('updateGroup settings: admin-gated, all fields persist', async () => {
+  mutual(A, B);
+  const group = await messagingService.createGroup(A, { name: 'G', memberIds: [B] });
+  await assert.rejects(
+    () => messagingService.updateGroup(group._id, B, { name: 'Hacked' }),
+    (err) => err.statusCode === 403
+  );
+  const updated = await messagingService.updateGroup(group._id, A, {
+    name: 'Renamed',
+    description: 'new description',
+    announcement: 'read this',
+    onlyAdminsCanSend: true,
+    inviteEnabled: false,
+  });
+  assert.equal(updated.name, 'Renamed');
+  assert.equal(updated.description, 'new description');
+  assert.equal(updated.announcement, 'read this');
+  assert.equal(updated.onlyAdminsCanSend, true);
+  assert.equal(updated.inviteEnabled, false);
+});

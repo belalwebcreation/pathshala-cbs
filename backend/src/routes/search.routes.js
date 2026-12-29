@@ -10,8 +10,7 @@ import {
   getBannedAuthorIds,
   getBlockedIds,
   getFollowingIds,
-  getVisibleGroupIds,
-  groupVisibilityCondition,
+  groupVisibilityConditionForViewer,
   hiddenAuthorConditions,
   isModerator,
   normalizeViewer,
@@ -56,7 +55,7 @@ router.get(
       visibilityCondition(viewer, followingIds),
       // Private community-group posts never surface in search for
       // non-members (pending/invited/banned included).
-      groupVisibilityCondition(await getVisibleGroupIds(viewer)),
+      await groupVisibilityConditionForViewer(viewer),
       ...(await hiddenAuthorConditions(viewer)),
     ];
 

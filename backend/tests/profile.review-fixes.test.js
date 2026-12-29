@@ -927,6 +927,7 @@ test('reactionsReceived: comment delete tree decrements, admin restore re-increm
   patch(Comment, 'updateMany', async () => ({ modifiedCount: 1 }));
   patch(Comment, 'updateOne', async () => ({ modifiedCount: 1 }));
   patch(Post, 'updateOne', async () => ({ modifiedCount: 1 }));
+  patch(Post, 'findById', () => query(() => ({ groupId: null })));
   try {
     const result = await commentService.deleteComment(COMMENT, { id: B, role: 'member' });
     assert.equal(result.deletedCount, 2);
@@ -937,7 +938,7 @@ test('reactionsReceived: comment delete tree decrements, admin restore re-increm
     assert.equal(userById(B).stats.reactionsReceived, 3, 'parent reactions count again');
     assert.equal(userById(F).stats.reactionsReceived, 0, 'reply stays removed');
   } finally {
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 7; i += 1) {
       const [model, method, original] = originals.pop();
       model[method] = original;
     }

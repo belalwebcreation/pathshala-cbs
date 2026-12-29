@@ -74,13 +74,17 @@ function GroupCard({ group, isBangla, onJoin, joinBusy }) {
                 isLoading={joinBusy}
                 onClick={() => onJoin(group)}
               >
-                {group.privacy === 'private'
+                {group.myStatus === 'invited'
                   ? isBangla
-                    ? 'যোগ দিতে অনুরোধ'
-                    : 'Request to join'
-                  : isBangla
-                    ? 'যোগ দিন'
-                    : 'Join group'}
+                    ? 'আমন্ত্রণ গ্রহণ করুন'
+                    : 'Accept invite'
+                  : group.privacy === 'private'
+                    ? isBangla
+                      ? 'যোগ দিতে অনুরোধ'
+                      : 'Request to join'
+                    : isBangla
+                      ? 'যোগ দিন'
+                      : 'Join group'}
               </Button>
             ) : (
               <Link
@@ -338,9 +342,18 @@ export function CommunityGroupsPage() {
   const handleJoin = async (group) => {
     setJoinBusySlug(group.slug);
     try {
-      await communityGroupsApi.join(group.slug);
+      if (group.myStatus === 'invited') {
+        try {
+          await communityGroupsApi.acceptInvite(group.slug);
+        } catch (err) {
+          if (err?.status !== 404 && err?.status !== 405) throw err;
+          await communityGroupsApi.join(group.slug);
+        }
+      } else {
+        await communityGroupsApi.join(group.slug);
+      }
       toast.success(
-        group.privacy === 'private'
+        group.myStatus !== 'invited' && group.privacy === 'private'
           ? isBangla
             ? 'যোগ দেওয়ার অনুরোধ পাঠানো হয়েছে।'
             : 'Join request sent.'

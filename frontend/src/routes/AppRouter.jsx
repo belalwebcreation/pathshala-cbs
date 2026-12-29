@@ -184,6 +184,11 @@ const AdminAuditLogsPage = lazy(() =>
 const AdminContentPage = lazy(() =>
   import('@/pages/admin/AdminContentPage').then((m) => ({ default: m.AdminContentPage }))
 );
+const AdminCommunityGroupsPage = lazy(() =>
+  import('@/pages/admin/AdminCommunityGroupsPage').then((m) => ({
+    default: m.AdminCommunityGroupsPage,
+  }))
+);
 const AdminSettingsPage = lazy(() =>
   import('@/pages/admin/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage }))
 );
@@ -258,6 +263,7 @@ export function AppRouter() {
           <Route path={ROUTES.ADMIN_AUDIT_LOGS} element={<AdminAuditLogsPage />} />
           <Route path={ROUTES.ADMIN_SETTINGS} element={<AdminSettingsPage />} />
           <Route path={ROUTES.ADMIN_CONTENT} element={<AdminContentPage />} />
+          <Route path={ROUTES.ADMIN_COMMUNITY_GROUPS} element={<AdminCommunityGroupsPage />} />
         </Route>
         </Route>
 

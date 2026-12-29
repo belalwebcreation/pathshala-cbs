@@ -7,12 +7,23 @@ import { logger } from './utils/logger.js';
 import { startAutoCleanJob } from './jobs/autoClean.job.js';
 import { startOrphanMediaJob } from './jobs/orphanMedia.job.js';
 import { startNotificationCleanupJob } from './jobs/notificationCleanup.job.js';
+import { backfillGroupPostPrivacy } from './services/feedAccess.service.js';
 
 let server;
 
 async function bootstrap() {
   try {
     await connectDatabase();
+
+    // Sync denormalized Post.groupPrivacy for legacy group posts so
+    // feed filtering needs no public-group-id fetch. Idempotent and
+    // normally a no-op; never block boot on it.
+    try {
+      const updated = await backfillGroupPostPrivacy();
+      if (updated) logger.info(`Backfilled groupPrivacy on ${updated} group post(s)`);
+    } catch (err) {
+      logger.warn('groupPrivacy backfill skipped:', err.message);
+    }
 
     const app = createApp();
     server = http.createServer(app);

@@ -25,7 +25,10 @@ function buildDirectKey(userA, userB) {
  * follow is removed; they are hidden from the inbox and sending is blocked
  * until the follow becomes mutual again.
  */
+export const MAX_MESSENGER_GROUP_MEMBERS = 250;
+
 /** Attach persisted reactions to lean messages (refresh-proof hydration). */
+
 export function attachMessageReactions(items, reactionRows) {
   const byMessage = new Map();
   for (const r of reactionRows || []) {
@@ -1078,6 +1081,13 @@ export const messagingService = {
 
   async createGroup(creatorId, { name, description = '', memberIds = [] }) {
     const uniqueMemberIds = [...new Set(memberIds.map(String))].filter((id) => id !== String(creatorId));
+    if (uniqueMemberIds.length + 1 > MAX_MESSENGER_GROUP_MEMBERS) {
+      throw ApiError.badRequest(
+        `Messenger groups are limited to ${MAX_MESSENGER_GROUP_MEMBERS} members`,
+        null,
+        'GROUP_MEMBER_LIMIT'
+      );
+    }
     await assertGroupMembersAllowed(creatorId, uniqueMemberIds);
     await assertMutualFollowForGroup(creatorId, uniqueMemberIds);
     const group = await Conversation.create({
@@ -1221,6 +1231,13 @@ export const messagingService = {
     const existingIds = new Set(existing.map((r) => String(r.userId)));
     // Already-active members are a no-op and are not re-gated.
     const newIds = uniqueIds.filter((id) => !existingIds.has(id));
+    if (existing.length + newIds.length > MAX_MESSENGER_GROUP_MEMBERS) {
+      throw ApiError.badRequest(
+        `Messenger groups are limited to ${MAX_MESSENGER_GROUP_MEMBERS} members`,
+        null,
+        'GROUP_MEMBER_LIMIT'
+      );
+    }
     await assertGroupMembersAllowed(actorId, newIds, existing.map((r) => r.userId));
     await assertMutualFollowForGroup(actorId, newIds);
     const ops = newIds.map((uid) => ({
