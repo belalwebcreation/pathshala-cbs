@@ -31,6 +31,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { randomToken, sha256 } from '../utils/crypto.js';
 import { logger } from '../utils/logger.js';
 import { createRefreshTokenPair, signAccessToken } from './token.service.js';
+import { disconnectUserSockets } from '../sockets/index.js';
 
 const BCRYPT_ROUNDS = 12;
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 60 minutes
@@ -419,6 +420,7 @@ export const authService = {
   /** Revoke every session of the user (all devices, including this one). */
   async logoutAll(userId) {
     const result = await sessionRepository.revokeAllForUser(userId, 'logout_all');
+    disconnectUserSockets(userId, 'logout_all');
     return { revokedCount: result?.modifiedCount ?? 0 };
   },
 
@@ -514,6 +516,7 @@ export const authService = {
       );
     }
     await sessionRepository.revokeAllForUser(user._id, 'password_reset');
+    disconnectUserSockets(user._id, 'password_reset');
     return { reset: true };
   },
 
@@ -552,6 +555,7 @@ export const authService = {
     // Every existing session dies; the client signs in again with the
     // new password (simplest correct behaviour across devices).
     await sessionRepository.revokeAllForUser(userId, 'password_change');
+    disconnectUserSockets(userId, 'password_change');
     return { changed: true };
   },
 
@@ -646,6 +650,11 @@ export const authService = {
       {
         $set: {
           deletedAt: now,
+          // Free the real email (unique index) so the person can
+          // register again, and leave no personal data behind.
+          email: `deleted_${userId}@deleted.invalid`,
+          hasRealEmail: false,
+          emailVerified: false,
           fullName: 'Deleted member',
           bio: '',
           location: '',
@@ -667,6 +676,7 @@ export const authService = {
         },
       }
     );
+    disconnectUserSockets(userId, 'account_deleted');
     return { deleted: true };
   },
 

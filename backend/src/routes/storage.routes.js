@@ -13,6 +13,14 @@ function storageSettingsUrl(status) {
   return `${origin}/settings/storage?drive=${status}`;
 }
 
+function storageFinalizeUrl(code, state) {
+  const origin = (env.clientOrigins[0] || 'http://localhost:5173').replace(/\/+$/, '');
+  // Fragment, not query: fragments are never sent to servers or written
+  // to access logs, and the frontend clears it before finalizing.
+  const fragment = new URLSearchParams({ drive_code: code, drive_state: state });
+  return `${origin}/settings/storage#${fragment.toString()}`;
+}
+
 const router = Router();
 
 router.get('/providers', (_req, res) => {
@@ -28,23 +36,37 @@ router.get(
   })
 );
 
-// OAuth callback verifies signed state bound to userId — never exposes tokens to frontend JS.
-// Browser flow: always redirect back to frontend storage settings, never raw JSON.
+// OAuth callback NEVER saves the connection by itself: the signed
+// state alone cannot prove who clicked Allow in the browser. It only
+// hands code+state to the frontend (URL fragment), which finalizes
+// while signed in; the server then requires state user == signed-in
+// user. Browser flow always redirects, never raw JSON.
 router.get('/google/callback', async (req, res) => {
-  try {
-    const code = String(req.query.code || '');
-    const state = String(req.query.state || '');
-    if (req.query.error || !code || !state) {
-      return res.redirect(storageSettingsUrl('error'));
-    }
-    await storageService.handleGoogleCallback({ code, state });
-    return res.redirect(storageSettingsUrl('connected'));
-  } catch (err) {
-    return res.redirect(
-      storageSettingsUrl(err?.code === 'DRIVE_ALREADY_CONNECTED_ELSEWHERE' ? 'already_connected' : 'error')
-    );
+  const code = String(req.query.code || '');
+  const state = String(req.query.state || '');
+  if (req.query.error || !code || !state) {
+    return res.redirect(storageSettingsUrl('error'));
   }
+  return res.redirect(storageFinalizeUrl(code, state));
 });
+
+router.post(
+  '/google/finalize',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const code = String(req.body?.code || '');
+    const state = String(req.body?.state || '');
+    if (!code || !state) {
+      throw ApiError.badRequest('Drive connection code is missing', null, 'DRIVE_FINALIZE_MISSING');
+    }
+    const result = await storageService.finalizeGoogleConnect({
+      userId: req.user.id,
+      code,
+      state,
+    });
+    res.json(result);
+  })
+);
 
 router.get(
   '/google/status',

@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Conversation } from '../models/Conversation.js';
 import { ConversationParticipant } from '../models/ConversationParticipant.js';
 import { Follow } from '../models/Follow.js';
@@ -274,6 +275,42 @@ export async function assertPrivateChatAllowed(userA, userB) {
   }
 }
 
+/**
+ * Group-add gate: nobody may pull a member into a group across a
+ * block (either direction, against the actor, existing members, or
+ * fellow invitees) or against that member's allowMessages setting.
+ * Without this, a blocked person could add their victim to a group
+ * and message them there. Mutual follow is deliberately NOT required
+ * for groups (community groups are open), block/privacy is the line.
+ */
+export async function assertGroupMembersAllowed(actorId, memberIds, existingMemberIds = []) {
+  const invitees = [...new Set(memberIds.map(String))].filter((id) => id !== String(actorId));
+  if (!invitees.length) return;
+  const users = await User.find({ _id: { $in: invitees }, deletedAt: null })
+    .select('_id status privacy.allowMessages')
+    .lean();
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  for (const id of invitees) {
+    const user = byId.get(id);
+    if (!user || user.status === 'banned' || user.status === 'suspended') {
+      throw ApiError.badRequest('One or more members are not available', null, 'INVALID_GROUP_MEMBER');
+    }
+    if (user.privacy?.allowMessages === false) {
+      throw ApiError.forbidden('This member is not accepting messages', 'MESSAGES_NOT_ALLOWED');
+    }
+  }
+  const others = [...new Set([String(actorId), ...existingMemberIds.map(String), ...invitees])];
+  const blocked = await UserBlock.exists({
+    $or: [
+      { blockerId: { $in: invitees }, blockedId: { $in: others } },
+      { blockerId: { $in: others }, blockedId: { $in: invitees } },
+    ],
+  });
+  if (blocked) {
+    throw ApiError.forbidden('Messaging is unavailable due to a block setting', 'USER_BLOCKED');
+  }
+}
+
 async function otherPrivateId(conversation, userId) {
   return (
     conversation.directKey?.split(':').find((id) => id !== String(userId)) ||
@@ -422,55 +459,63 @@ export const messagingService = {
 
   async listConversations(userId, { page = 1, limit = 20 }) {
     const skip = (page - 1) * limit;
-    // Fetch all memberships first: non-mutual private chats are hidden
-    // (data kept), so paging must happen after that filter.
-    const memberships = await ConversationParticipant.find({ userId, leftAt: null })
-      .sort({ isPinned: -1, updatedAt: -1 })
-      .lean();
+    // Mutual-follow ids first (ids only), then ONE aggregation does
+    // the visibility filter, sort and pagination in the database —
+    // previously every membership+conversation was loaded into memory
+    // and sliced in JS, which slows down as the inbox grows.
+    const [iFollow, followsMe] = await Promise.all([
+      Follow.find({ followerId: userId }).select('followingId').lean(),
+      Follow.find({ followingId: userId }).select('followerId').lean(),
+    ]);
+    const followerIds = new Set(followsMe.map((f) => String(f.followerId)));
+    const visibleDirectKeys = iFollow
+      .map((f) => String(f.followingId))
+      .filter((id) => followerIds.has(id))
+      .map((id) => buildDirectKey(userId, id));
 
-    const convIds = memberships.map((m) => m.conversationId);
-    const conversations = convIds.length
-      ? await Conversation.find({ _id: { $in: convIds } }).lean()
-      : [];
-
-    const convMap = new Map(conversations.map((c) => [String(c._id), c]));
-    const items = memberships
-      .map((m) => {
-        const conv = convMap.get(String(m.conversationId));
-        if (!conv) return null;
-        return {
-          ...conv,
-          membership: {
-            role: m.role,
-            isPinned: m.isPinned,
-            isMuted: m.isMuted,
-            isArchived: m.isArchived,
-            unreadCount: m.unreadCount,
-            lastReadAt: m.lastReadAt,
-          },
-        };
-      })
-      .filter(Boolean);
-
-    const privateOtherIds = items
-      .filter((c) => c.type === 'private' && c.directKey)
-      .map((c) => c.directKey.split(':').find((id) => id !== String(userId)))
-      .filter(Boolean);
-    const mutualIds = await mutualOtherIds(userId, privateOtherIds);
-    const visible = items.filter((c) => {
-      if (c.type !== 'private') return true;
-      const otherId = c.directKey?.split(':').find((id) => id !== String(userId));
-      // Legacy private rows without a directKey stay visible; gated sends
-      // still protect them.
-      return !otherId || mutualIds.has(otherId);
-    });
-
-    visible.sort((a, b) => {
-      const pin = (b.membership.isPinned ? 1 : 0) - (a.membership.isPinned ? 1 : 0);
-      if (pin) return pin;
-      return new Date(b.lastMessageAt || b.updatedAt || 0) - new Date(a.lastMessageAt || a.updatedAt || 0);
-    });
-    const pageItems = visible.slice(skip, skip + limit);
+    const [result] = await ConversationParticipant.aggregate([
+      { $match: { userId: new mongoose.Types.ObjectId(String(userId)), leftAt: null } },
+      {
+        $lookup: {
+          from: 'conversations',
+          localField: 'conversationId',
+          foreignField: '_id',
+          as: 'conv',
+        },
+      },
+      { $unwind: '$conv' },
+      {
+        $match: {
+          $or: [
+            { 'conv.type': { $ne: 'private' } },
+            // Legacy private rows without a directKey stay visible;
+            // gated sends still protect them.
+            { 'conv.directKey': { $exists: false } },
+            { 'conv.directKey': null },
+            { 'conv.directKey': { $in: visibleDirectKeys } },
+          ],
+        },
+      },
+      { $sort: { isPinned: -1, 'conv.lastMessageAt': -1, 'conv.updatedAt': -1 } },
+      {
+        $facet: {
+          items: [{ $skip: skip }, { $limit: limit }],
+          total: [{ $count: 'count' }],
+        },
+      },
+    ]);
+    const total = result?.total?.[0]?.count || 0;
+    const pageItems = (result?.items || []).map((row) => ({
+      ...row.conv,
+      membership: {
+        role: row.role,
+        isPinned: row.isPinned,
+        isMuted: row.isMuted,
+        isArchived: row.isArchived,
+        unreadCount: row.unreadCount,
+        lastReadAt: row.lastReadAt,
+      },
+    }));
     // Attach participants in ONE query (names + live presence) so the
     // client never fires a detail request per private chat (N+1 = slow inbox).
     const pageIds = pageItems.map((c) => c._id);
@@ -489,8 +534,8 @@ export const messagingService = {
       items: pageItems.map((c) => ({ ...c, participants: byConv.get(String(c._id)) || [] })),
       page,
       limit,
-      total: visible.length,
-      hasMore: skip + pageItems.length < visible.length,
+      total,
+      hasMore: skip + pageItems.length < total,
     };
   },
 
@@ -996,14 +1041,7 @@ export const messagingService = {
 
   async createGroup(creatorId, { name, description = '', memberIds = [] }) {
     const uniqueMemberIds = [...new Set(memberIds.map(String))].filter((id) => id !== String(creatorId));
-    if (uniqueMemberIds.length) {
-      const valid = await User.find({
-        _id: { $in: uniqueMemberIds }, deletedAt: null, status: { $ne: 'banned' },
-      }).select('_id').lean();
-      if (valid.length !== uniqueMemberIds.length) {
-        throw ApiError.badRequest('One or more members are not available', null, 'INVALID_GROUP_MEMBER');
-      }
-    }
+    await assertGroupMembersAllowed(creatorId, uniqueMemberIds);
     const group = await Conversation.create({
       type: 'group',
       name,
@@ -1048,13 +1086,11 @@ export const messagingService = {
     if (actor.role !== 'admin') {
       throw ApiError.forbidden('Only group administrators can add members');
     }
-    const uniqueIds = [...new Set(memberIds.map(String))];
-    const valid = await User.find({
-      _id: { $in: uniqueIds }, deletedAt: null, status: { $ne: 'banned' },
-    }).select('_id').lean();
-    if (valid.length !== uniqueIds.length) {
-      throw ApiError.badRequest('One or more members are not available', null, 'INVALID_GROUP_MEMBER');
-    }
+    const uniqueIds = [...new Set(memberIds.map(String))].filter((id) => id !== String(actorId));
+    const existing = await ConversationParticipant.find({ conversationId: groupId, leftAt: null })
+      .select('userId')
+      .lean();
+    await assertGroupMembersAllowed(actorId, uniqueIds, existing.map((r) => r.userId));
     const ops = uniqueIds.map((uid) => ({
       updateOne: {
         filter: { conversationId: groupId, userId: uid },

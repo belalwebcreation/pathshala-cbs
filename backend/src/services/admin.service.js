@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { MEMBER_STATUS, ROLES } from '../constants/index.js';
+import { canModerateMember, MEMBER_STATUS, ROLES } from '../constants/index.js';
 import { Announcement } from '../models/Announcement.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { BookReview } from '../models/BookReview.js';
@@ -14,7 +14,7 @@ import { Reaction } from '../models/Reaction.js';
 import { Report } from '../models/Report.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
-import { emitToPost } from '../sockets/index.js';
+import { disconnectUserSockets, emitToPost } from '../sockets/index.js';
 import { countableCommentReactions, softDeleteCommentTree } from './comment.service.js';
 import { adjustReactionsReceived } from './userStats.service.js';
 import { notifyAnnouncement } from './notification.service.js';
@@ -219,8 +219,11 @@ export const adminService = {
     }
     const member = await User.findOne({ _id: memberId, deletedAt: null });
     if (!member) throw ApiError.notFound('Member not found');
-    if (member.role === ROLES.SUPER_ADMIN && actor.role !== ROLES.SUPER_ADMIN) {
-      throw ApiError.forbidden('Only a super admin can change a super admin', 'ROLE_FORBIDDEN');
+    if (!canModerateMember(actor.role, member.role)) {
+      throw ApiError.forbidden(
+        'You cannot change the status of a member with an equal or higher role',
+        'ROLE_FORBIDDEN'
+      );
     }
     const allowed = {
       [MEMBER_STATUS.ACTIVE]: [MEMBER_STATUS.PENDING, MEMBER_STATUS.SUSPENDED, MEMBER_STATUS.BANNED],
@@ -240,6 +243,10 @@ export const adminService = {
     const fromStatus = member.status;
     member.status = toStatus;
     await member.save();
+    if (toStatus !== MEMBER_STATUS.ACTIVE) {
+      // Ban/suspend must cut live sockets too, not just future logins.
+      disconnectUserSockets(member._id, `account_${toStatus}`);
+    }
     const actionMap = {
       [MEMBER_STATUS.ACTIVE]:
         fromStatus === MEMBER_STATUS.PENDING ? 'member_approved' : 'member_restored',
@@ -279,6 +286,8 @@ export const adminService = {
     }
     member.role = role;
     await member.save();
+    // Live sockets carry the old role; force a reconnect with the new one.
+    disconnectUserSockets(member._id, 'role_changed');
     await auditAndModerate(
       actor,
       'MEMBER_ROLE_CHANGED',

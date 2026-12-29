@@ -9,6 +9,24 @@ export const ROLES = Object.freeze({
 
 export const ALL_ROLES = Object.freeze(Object.values(ROLES));
 
+// Moderation hierarchy: an actor may only change the status of a
+// member ranked strictly below them (a moderator must not ban an
+// admin, an admin must not ban another admin). Super admins may act
+// on anyone except themself.
+export const ROLE_RANK = Object.freeze({
+  [ROLES.SUPER_ADMIN]: 5,
+  [ROLES.ADMIN]: 4,
+  [ROLES.MODERATOR]: 3,
+  [ROLES.CONTENT_MODERATOR]: 2,
+  [ROLES.COMMUNITY_MANAGER]: 1,
+  [ROLES.MEMBER]: 0,
+});
+
+export function canModerateMember(actorRole, targetRole) {
+  if (actorRole === ROLES.SUPER_ADMIN) return true;
+  return (ROLE_RANK[actorRole] ?? -1) > (ROLE_RANK[targetRole] ?? 0);
+}
+
 export const MEMBER_STATUS = Object.freeze({
   PENDING: 'pending',
   ACTIVE: 'active',

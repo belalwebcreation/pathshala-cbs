@@ -1,7 +1,7 @@
 import { Server } from 'socket.io';
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
-import { COOKIE_NAMES } from '../constants/index.js';
+import { COOKIE_NAMES, MEMBER_STATUS } from '../constants/index.js';
 import { ConversationParticipant } from '../models/ConversationParticipant.js';
 import { Follow } from '../models/Follow.js';
 import { Message } from '../models/Message.js';
@@ -145,8 +145,10 @@ export function initSocketServer(httpServer) {
     },
   });
 
-  // Authenticate every Socket.IO connection via HTTP-only cookie or handshake token
-  io.use((socket, next) => {
+  // Authenticate every Socket.IO connection via HTTP-only cookie or
+  // handshake token, AND re-check account status: a banned/suspended/
+  // deleted member's still-valid access token must not open a socket.
+  io.use(async (socket, next) => {
     try {
       const cookies = parseCookieHeader(socket.handshake.headers?.cookie);
       const token =
@@ -155,8 +157,18 @@ export function initSocketServer(httpServer) {
         return next(new Error('Authentication required'));
       }
       const payload = verifyAccessToken(token);
+      const user = await User.findById(payload.sub)
+        .select('role status deletedAt')
+        .lean()
+        .catch(() => null);
+      if (!user || user.deletedAt) {
+        return next(new Error('Account not found'));
+      }
+      if (user.status === MEMBER_STATUS.BANNED || user.status === MEMBER_STATUS.SUSPENDED) {
+        return next(new Error('Account is not active'));
+      }
       socket.userId = String(payload.sub);
-      socket.userRole = payload.role;
+      socket.userRole = user.role;
       return next();
     } catch {
       return next(new Error('Invalid or expired socket token'));
@@ -166,13 +178,14 @@ export function initSocketServer(httpServer) {
   io.on('connection', async (socket) => {
     const { userId } = socket;
     socket.join(`user:${userId}`);
+    socket.typingState = new Map(); // conversationId -> last typing:start emit
+    if (!liveSockets.has(userId)) liveSockets.set(userId, new Map());
+    liveSockets.get(userId).set(socket.id, socket);
     // Privacy: users who hide online status are never broadcast, and a
     // snapshot only contains audience members (mutual follows +
     // conversation partners) who allow it.
     await applyPrivacyFlags(socket);
-    socket.typingState = new Map(); // conversationId -> last typing:start emit
-    if (!liveSockets.has(userId)) liveSockets.set(userId, new Map());
-    liveSockets.get(userId).set(socket.id, socket);
+    if (!socket.connected) return; // revoked while connecting
 
     const isFirstSocket = !onlineUsers.has(userId);
     if (isFirstSocket) onlineUsers.set(userId, new Set());
@@ -409,4 +422,24 @@ export function getOnlineUserIds() {
 export function evictUserFromConversation(userId, conversationId) {
   if (!io) return;
   io.in(`user:${userId}`).socketsLeave(`conv:${conversationId}`);
+}
+
+/**
+ * Force-disconnect every live socket of a user. Called when the
+ * account is banned/suspended, sessions are revoked (logout-all,
+ * password reset/change, account deletion) or the role changes, so a
+ * still-open socket cannot keep receiving messages on a dead session.
+ */
+export function disconnectUserSockets(userId, reason = 'session_revoked') {
+  const sockets = liveSockets.get(String(userId));
+  if (!sockets?.size) return 0;
+  let count = 0;
+  for (const socket of [...sockets.values()]) {
+    try {
+      socket.emit('auth:revoked', { reason });
+      socket.disconnect(true);
+      count += 1;
+    } catch { /* already gone */ }
+  }
+  return count;
 }

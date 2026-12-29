@@ -59,6 +59,12 @@ function SessionBootstrap() {
       hasConnectedOnce = true;
     };
     const onDisconnect = () => messaging().setSocketConnected(false);
+    // Server cut this socket (ban/suspend/logout-all/password change/
+    // deletion): drop the local session instead of reconnect-looping.
+    const onAuthRevoked = () => {
+      disconnectSocket();
+      useAuthStore.getState().clearSession();
+    };
     const onConnectError = () => messaging().setSocketConnected(false);
     const onPresence = (payload) => messaging().applyPresence(payload);
     const onPresenceSnapshot = (payload) =>
@@ -142,6 +148,7 @@ function SessionBootstrap() {
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
+    socket.on('auth:revoked', onAuthRevoked);
     socket.on('connect_error', onConnectError);
     socket.on('presence:update', onPresence);
     socket.on('presence:snapshot', onPresenceSnapshot);
@@ -186,6 +193,7 @@ function SessionBootstrap() {
       if (notificationRefreshTimer) clearTimeout(notificationRefreshTimer);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
+      socket.off('auth:revoked', onAuthRevoked);
       socket.off('connect_error', onConnectError);
       socket.off('presence:update', onPresence);
       socket.off('presence:snapshot', onPresenceSnapshot);

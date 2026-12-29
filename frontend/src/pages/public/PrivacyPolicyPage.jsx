@@ -13,8 +13,8 @@ const SECTIONS = [
   {
     titleBn: '২. ব্যক্তিগত Google Drive স্টোরেজ',
     titleEn: '2. Personal Google Drive Storage',
-    descBn: 'মেসেজিং মিডিয়ার জন্য আপনি চাইলে নিজের Google Drive কানেক্ট করতে পারবেন। আমরা সর্বনিম্ন প্রয়োজনীয় পারমিশন (যেমন drive.file) ব্যবহার করি এবং কোনো ফাইল ডিফল্টভাবে পাবলিক করা হয় না। OAuth টোকেন ব্যাকএন্ডে এনক্রিপ্ট করে রাখা হয়।',
-    descEn: 'For messaging media, you may optionally connect your personal Google Drive using the narrowest practical scope (e.g., drive.file). Uploaded files stay private and OAuth tokens are encrypted server-side.',
+    descBn: 'মেসেজিং মিডিয়ার জন্য আপনি চাইলে নিজের Google Drive কানেক্ট করতে পারবেন। আমরা সর্বনিম্ন প্রয়োজনীয় পারমিশন (যেমন drive.file) ব্যবহার করি এবং OAuth টোকেন ব্যাকএন্ডে এনক্রিপ্ট করে রাখা হয়। একটি গুরুত্বপূর্ণ ব্যতিক্রম: যাকে ফাইল পাঠাচ্ছেন তার Drive কানেক্ট করা না থাকলে, ফাইলটি দেখানোর জন্য আপনার Drive-এ ওই একটি ফাইলে “লিংক জানা যে কেউ দেখতে পারবে” (anyone with the link) পারমিশন চালু হতে পারে — অর্থাৎ লিংকটি কারো হাতে গেলে তিনি লগইন ছাড়াই ফাইলটি দেখতে পারবেন। মেসেজ ডিলিট, ব্লক বা আনফলো করলে এই লিংক পারমিশন তুলে নেওয়া হয়। সংবেদনশীল ফাইলের ক্ষেত্রে প্রাপকের Drive কানেক্ট আছে কিনা নিশ্চিত হয়ে পাঠান।',
+    descEn: 'For messaging media, you may optionally connect your personal Google Drive using the narrowest practical scope (e.g., drive.file), and OAuth tokens are encrypted server-side. One important exception: if the person you send a file to has not connected their own Drive, showing them the file may switch on an “anyone with the link” permission for that single file in your Drive — meaning anyone who obtains the link could view it without signing in. Deleting the message, blocking, or unfollowing revokes that link permission. For sensitive files, make sure the recipient has Drive connected before sending.',
   },
   {
     titleBn: '৩. ব্যক্তিগত বার্তা ও নিরাপত্তা',

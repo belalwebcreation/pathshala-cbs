@@ -1345,6 +1345,11 @@ export const storageApi = {
   async googleDisconnect() {
     return post('/storage/google/disconnect');
   },
+  // Complete a Drive connect while signed in; the server requires the
+  // OAuth state to belong to this same account (anti account-linking).
+  async googleFinalize(code, state) {
+    return post('/storage/google/finalize', { code, state });
+  },
   /**
    * Direct browser -> Google Drive resumable upload. Our server only
    * issues the pre-authorized session URL; file bytes go straight to

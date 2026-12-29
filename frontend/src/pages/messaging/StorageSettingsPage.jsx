@@ -57,6 +57,48 @@ export function StorageSettingsPage() {
   const [confirmClean, setConfirmClean] = useState(false);
   const driveParamHandled = useRef(false);
 
+  // Drive OAuth return: the callback redirects here with code+state in
+  // the URL fragment (never sent to a server/log). Clear the fragment
+  // immediately, then finalize while signed in — the server rejects a
+  // state that belongs to a different account.
+  const driveFinalizeHandled = useRef(false);
+  useEffect(() => {
+    if (driveFinalizeHandled.current) return;
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const code = fragment.get('drive_code');
+    const state = fragment.get('drive_state');
+    if (!code || !state) return;
+    driveFinalizeHandled.current = true;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    setIsBusy(true);
+    storageApi
+      .googleFinalize(code, state)
+      .then(async () => {
+        toast.success(
+          isBangla ? 'Google Drive সফলভাবে কানেক্ট হয়েছে।' : 'Google Drive connected successfully.'
+        );
+        await loadStorage().catch(() => {});
+      })
+      .catch((err) => {
+        const already = err?.code === 'DRIVE_ALREADY_CONNECTED_ELSEWHERE';
+        const mismatch = err?.code === 'DRIVE_OAUTH_USER_MISMATCH';
+        toast.error(
+          already
+            ? isBangla
+              ? 'এই Google Drive অন্য একটি পাঠশালা CBS অ্যাকাউন্টে ইতিমধ্যে কানেক্ট করা আছে। অন্য Google অ্যাকাউন্ট বেছে নিন।'
+              : 'This Google Drive is already connected to another Pathshala CBS account. Choose a different Google account.'
+            : mismatch
+              ? isBangla
+                ? 'এই Drive কানেকশন অন্য অ্যাকাউন্ট থেকে শুরু হয়েছিল, তাই সম্পন্ন করা হয়নি। নিজের অ্যাকাউন্ট থেকে আবার চেষ্টা করুন।'
+                : 'This Drive connection was started by a different account, so it was not completed. Start again from your own account.'
+              : isBangla
+                ? 'Google Drive কানেক্ট করা যায়নি। আবার চেষ্টা করুন।'
+                : 'Could not connect Google Drive. Please try again.'
+        );
+      })
+      .finally(() => setIsBusy(false));
+  }, [isBangla, loadStorage]);
+
   useEffect(() => {
     const drive = searchParams.get('drive');
     if (!drive || driveParamHandled.current) return;

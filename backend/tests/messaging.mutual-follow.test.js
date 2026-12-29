@@ -172,6 +172,27 @@ patch(ConversationParticipant, 'bulkWrite', async (ops) => {
 });
 patch(ConversationParticipant, 'updateMany', async () => ({}));
 
+// Minimal interpreter for the listConversations aggregation pipeline
+// ($match membership -> $lookup conv -> $unwind -> $match visible ->
+// $sort -> $facet skip/limit/count) over the in-memory store.
+patch(ConversationParticipant, 'aggregate', async (pipeline) => {
+  const matchStage = pipeline[0].$match;
+  let rows = store.participants
+    .filter((p) => String(p.userId) === String(matchStage.userId) && p.leftAt == null)
+    .map((p) => ({ ...p, conv: store.conversations.find((c) => String(c._id) === String(p.conversationId)) }))
+    .filter((r) => r.conv);
+  const visible = pipeline.find((st, i) => i > 0 && st.$match)?.$match.$or || [];
+  const directKeys = visible.find((c) => c['conv.directKey']?.$in)?.['conv.directKey'].$in || [];
+  rows = rows.filter(
+    (r) => r.conv.type !== 'private' || !r.conv.directKey || directKeys.includes(r.conv.directKey)
+  );
+  rows.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
+  const facet = pipeline.find((st) => st.$facet).$facet;
+  const skip = facet.items.find((st) => st.$skip)?.$skip || 0;
+  const limit = facet.items.find((st) => st.$limit)?.$limit ?? rows.length;
+  return [{ items: rows.slice(skip, skip + limit), total: rows.length ? [{ count: rows.length }] : [] }];
+});
+
 patch(Message, 'create', async (doc) => {
   const created = { _id: nextId(), createdAt: new Date(), ...doc };
   store.messages.push(created);

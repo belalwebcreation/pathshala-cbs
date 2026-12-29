@@ -451,6 +451,25 @@ export const storageService = {
     return { url: drive.buildAuthUrl(state), scope: DRIVE_MINIMAL_SCOPE };
   },
 
+  /**
+   * Finalize a Drive connect ONLY for the signed-in member who started
+   * it. The OAuth callback itself never saves anything: it redirects
+   * the code+state to the frontend (fragment), which calls this while
+   * authenticated. Without this binding, an attacker could send their
+   * own connect link to a victim, get them to click Allow, and attach
+   * the victim's Drive to the attacker's account.
+   */
+  async finalizeGoogleConnect({ userId: signedInUserId, code, state }) {
+    const stateUserId = verifyOAuthState(state);
+    if (String(stateUserId) !== String(signedInUserId)) {
+      throw ApiError.forbidden(
+        'This Drive connection was started by a different account and was not completed.',
+        'DRIVE_OAUTH_USER_MISMATCH'
+      );
+    }
+    return this.handleGoogleCallback({ code, state });
+  },
+
   async handleGoogleCallback({ code, state }) {
     const userId = verifyOAuthState(state);
     const drive = getStorageProvider('google_drive');

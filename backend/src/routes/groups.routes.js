@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
+import { groupAddMembersRateLimiter, groupCreateRateLimiter } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { messagingService } from '../services/messaging.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -16,6 +17,7 @@ router.use(requireAuth);
 
 router.post(
   '/',
+  groupCreateRateLimiter,
   validate(createGroupSchema),
   asyncHandler(async (req, res) => {
     const group = await messagingService.createGroup(req.user.id, req.body);
@@ -34,6 +36,7 @@ router.patch(
 
 router.post(
   '/:id/members',
+  groupAddMembersRateLimiter,
   validate(addGroupMembersSchema),
   asyncHandler(async (req, res) => {
     const result = await messagingService.addGroupMembers(

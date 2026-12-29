@@ -345,8 +345,14 @@ export const userService = {
     const scored = candidates.map((u) => {
       const sharedInterests = (u.interests || []).filter((x) => iSet.has(String(x).toLowerCase()));
       const sharedGenres = (u.favoriteGenres || []).filter((x) => gSet.has(String(x).toLowerCase()));
-      return { ...u, privacy: safePrivacyFlags(u), sharedInterests, sharedGenres,
+      const privacy = safePrivacyFlags(u);
+      const item = { ...u, privacy, sharedInterests, sharedGenres,
         matchScore: sharedInterests.length * 2 + sharedGenres.length * 3 };
+      // Privacy settings must hold here too: never leak a hidden
+      // location, and raw lastSeenAt never leaves the server.
+      if (!privacy.showLocation) delete item.location;
+      delete item.lastSeenAt;
+      return item;
     }).sort((a, b) => b.matchScore - a.matchScore || (b.stats?.followersCount || 0) - (a.stats?.followersCount || 0));
     const items = scored.slice(0, Math.min(50, Math.max(1, Number(limit) || 24)));
     const flags = await followFlagsFor(viewerId, items.map((u) => u._id));

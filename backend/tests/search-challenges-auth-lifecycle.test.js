@@ -328,5 +328,8 @@ test('delete account: password proof, anonymize, cleanup calls', async () => {
   assert.equal(postsSoftDeleted, true);
   assert.ok(finalUpdate.$set.deletedAt instanceof Date);
   assert.equal(finalUpdate.$set.fullName, 'Deleted member');
+  // Real email is freed/anonymized so it can register again.
+  assert.equal(finalUpdate.$set.email, `deleted_${NORMAL}@deleted.invalid`);
+  assert.equal(finalUpdate.$set.hasRealEmail, false);
   assert.ok('passwordHash' in finalUpdate.$unset);
 });

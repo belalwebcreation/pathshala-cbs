@@ -1,5 +1,13 @@
 import rateLimit from 'express-rate-limit';
 
+// Authenticated limiters key by signed-in user (they run after
+// requireAuth) so shared NAT/mobile IPs do not throttle each other
+// and one abusive account cannot hide behind IP rotation; falls back
+// to the IPv6-normalized IP. normalizeIpForRateLimit is hoisted.
+function userOrIpKey(req) {
+  return req.user?.id ? `user:${req.user.id}` : `ip:${normalizeIpForRateLimit(req.ip)}`;
+}
+
 export const globalRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 min
   max: 300,
@@ -12,32 +20,32 @@ export const globalRateLimiter = rateLimit({
 });
 
 export const messageRateLimiter = rateLimit({
-  windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  windowMs: 60 * 1000, max: 60, keyGenerator: userOrIpKey, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Sending too fast, please slow down.', code: 'RATE_LIMITED' },
 });
 export const reactionRateLimiter = rateLimit({
-  windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
+  windowMs: 60 * 1000, max: 120, keyGenerator: userOrIpKey, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Too many reactions, please slow down.', code: 'RATE_LIMITED' },
 });
 export const uploadRateLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  windowMs: 60 * 60 * 1000, max: 60, keyGenerator: userOrIpKey, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Too many uploads this hour.', code: 'RATE_LIMITED' },
 });
 
 // Storage file-access is hit once per media render, so the ceiling is
 // generous; it exists to stop link-scraping loops, not normal browsing.
 export const storageAccessRateLimiter = rateLimit({
-  windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
+  windowMs: 60 * 1000, max: 120, keyGenerator: userOrIpKey, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Too many file access requests, please slow down.', code: 'RATE_LIMITED' },
 });
 // Direct-upload completion: one per upload (init is capped at 60/hour),
 // with headroom for retries.
 export const storageCompleteRateLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
+  windowMs: 60 * 60 * 1000, max: 120, keyGenerator: userOrIpKey, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Too many uploads this hour.', code: 'RATE_LIMITED' },
 });
 export const searchRateLimiter = rateLimit({
-  windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  windowMs: 60 * 1000, max: 60, keyGenerator: userOrIpKey, standardHeaders: true, legacyHeaders: false,
   message: { error: 'Searching too fast, please slow down.', code: 'RATE_LIMITED' },
 });
 
@@ -107,12 +115,7 @@ export const loginRateLimiter = rateLimit({
   },
 });
 
-// Feed write limiters. Keyed by signed-in user when available (these run
-// after requireAuth) so shared NAT/mobile IPs do not throttle each other;
-// falls back to the IPv6-normalized IP.
-function userOrIpKey(req) {
-  return req.user?.id ? `user:${req.user.id}` : `ip:${normalizeIpForRateLimit(req.ip)}`;
-}
+// Feed write limiters (user-keyed, see userOrIpKey above).
 
 export const postCreateRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
@@ -144,4 +147,16 @@ export const notificationWriteRateLimiter = rateLimit({
   windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
   keyGenerator: userOrIpKey,
   message: { error: 'Too many notification updates, please slow down.', code: 'RATE_LIMITED' },
+});
+
+// Group creation / member adding: spam-group and mass-add abuse caps.
+export const groupCreateRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Too many groups created this hour.', code: 'RATE_LIMITED' },
+});
+export const groupAddMembersRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Adding members too fast, please slow down.', code: 'RATE_LIMITED' },
 });
