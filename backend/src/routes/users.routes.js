@@ -44,6 +44,11 @@ router.get(
   })
 );
 
+// Reading-partner suggestions; must precede GET /:id.
+router.get('/reading-partners', requireAuth, asyncHandler(async (req, res) => {
+  res.json(await userService.listReadingPartners(req.user.id, { limit: req.query.limit }));
+}));
+
 // Must precede GET /:id so "check-username" is not read as a username.
 router.get(
   '/check-username',

@@ -332,6 +332,28 @@ async function profilePresence(user, viewer, flags) {
 }
 
 export const userService = {
+  async listReadingPartners(viewerId, { limit = 24 } = {}) {
+    const me = await User.findById(viewerId).select('interests favoriteGenres').lean();
+    if (!me) throw new ApiError(404, 'USER_NOT_FOUND', 'User not found');
+    const myInterests = me.interests || []; const myGenres = me.favoriteGenres || [];
+    const blocked = await getBlockedIds(viewerId);
+    const candidates = await User.find({
+      _id: { $nin: [viewerId, ...blocked] }, status: MEMBER_STATUS.ACTIVE, deletedAt: null,
+    }).select(PUBLIC_PROFILE_FIELDS).limit(200).lean();
+    const lower = (a) => new Set(a.map((x) => String(x).toLowerCase()));
+    const iSet = lower(myInterests); const gSet = lower(myGenres);
+    const scored = candidates.map((u) => {
+      const sharedInterests = (u.interests || []).filter((x) => iSet.has(String(x).toLowerCase()));
+      const sharedGenres = (u.favoriteGenres || []).filter((x) => gSet.has(String(x).toLowerCase()));
+      return { ...u, privacy: safePrivacyFlags(u), sharedInterests, sharedGenres,
+        matchScore: sharedInterests.length * 2 + sharedGenres.length * 3 };
+    }).sort((a, b) => b.matchScore - a.matchScore || (b.stats?.followersCount || 0) - (a.stats?.followersCount || 0));
+    const items = scored.slice(0, Math.min(50, Math.max(1, Number(limit) || 24)));
+    const flags = await followFlagsFor(viewerId, items.map((u) => u._id));
+    for (const u of items) Object.assign(u, flags.get(String(u._id)) || {});
+    return { items, myInterests, myGenres };
+  },
+
   async listMembers({ q = '', interest = '', genre = '', sort = 'recent', page = 1, limit = 12, viewerId = null, viewer = null }) {
     const v = normalizeViewer(viewer) || (viewerId ? { id: String(viewerId) } : null);
     const filter = { deletedAt: null, status: 'active' };

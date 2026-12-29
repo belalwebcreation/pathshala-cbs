@@ -116,6 +116,9 @@ const DiscussionsPage = lazy(() =>
 const ChallengesPage = lazy(() =>
   import('@/pages/member/ChallengesPage').then((m) => ({ default: m.ChallengesPage }))
 );
+const ReadingPartnersPage = lazy(() =>
+  import('@/pages/member/ReadingPartnersPage').then((m) => ({ default: m.ReadingPartnersPage }))
+);
 const MessagingPage = lazy(() =>
   import('@/pages/messaging/MessagingPage').then((m) => ({ default: m.MessagingPage }))
 );
@@ -211,6 +214,7 @@ export function AppRouter() {
           <Route path={ROUTES.READING_LISTS} element={<ReadingListsPage />} />
           <Route path={ROUTES.DISCUSSIONS} element={<DiscussionsPage />} />
           <Route path={ROUTES.CHALLENGES} element={<ChallengesPage />} />
+          <Route path={ROUTES.READING_PARTNERS} element={<ReadingPartnersPage />} />
           <Route element={<RequireAdmin />}><Route path={ROUTES.MEMBERS} element={<MemberDirectoryPage />} /></Route>
           <Route path={ROUTES.PROFILE} element={<ProfilePage />} />
           <Route path={ROUTES.MEMBER_PROFILE} element={<ProfilePage />} />

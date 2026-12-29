@@ -11,8 +11,10 @@ import { UserMenu } from '@/components/navigation/UserMenu';
 import { MessengerPanel } from '@/components/messaging/MessengerPanel';
 import { NotificationPanel } from '@/components/notifications/NotificationPanel';
 import { Badge } from '@/components/common/Badge';
+import { Avatar } from '@/components/common/Avatar';
 import {
   getMemberNavItems,
+  getTopNavItems,
   getMobileBottomNavItems,
 } from '@/components/navigation/navConfig';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -59,6 +61,7 @@ export function MemberLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const navItems = getMemberNavItems(t, user?.role);
+  const topItems = getTopNavItems(t);
   const bottomItems = getMobileBottomNavItems(t);
   const isWideWorkspace =
     location.pathname.startsWith(ROUTES.MESSAGES) ||
@@ -68,7 +71,7 @@ export function MemberLayout() {
     <div className="min-h-screen bg-bg text-ink flex flex-col">
       {/* Sticky top app bar */}
       <header className="sticky top-0 z-40 h-16 border-b border-line bg-surface/90 backdrop-blur-md">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-full flex items-center justify-between gap-3">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-full grid grid-cols-[1fr_auto] lg:grid-cols-[1fr_auto_1fr] items-center gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -79,9 +82,7 @@ export function MemberLayout() {
               <Menu className="h-4 w-4" />
             </button>
             <BrandLogo to={ROUTES.FEED} compact={false} className="shrink-0 [&>span:last-child]:hidden min-[480px]:[&>span:last-child]:flex" />
-          </div>
-
-          <form onSubmit={handleSearchSubmit} className="hidden md:flex flex-1 max-w-md mx-4" role="search">
+          <form onSubmit={handleSearchSubmit} className="hidden md:flex flex-1 max-w-[280px]" role="search">
             <label className="relative w-full">
               <span className="sr-only">{t.actions.searchPlaceholder}</span>
               <Search
@@ -97,8 +98,29 @@ export function MemberLayout() {
               />
             </label>
           </form>
+          </div>
 
-          <div className="flex items-center gap-2">
+          {/* Facebook-style center navigation */}
+          <nav aria-label="Primary" className="hidden lg:flex items-stretch h-full">
+            {topItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink key={item.to} to={item.to} title={item.label} aria-label={item.label}
+                  className={({ isActive }) => cn(
+                    'relative flex w-[104px] xl:w-[120px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors rounded-lg my-1',
+                    isActive ? 'text-primary' : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                  )}>
+                  {({ isActive }) => (<>
+                    <Icon className="h-6 w-6" />
+                    <span className="truncate max-w-full px-1">{item.label}</span>
+                    {isActive && <span className="absolute -bottom-1 inset-x-0 h-[3px] rounded-full bg-primary" />}
+                  </>)}
+                </NavLink>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-2 justify-self-end">
             <Link
               to={ROUTES.EXPLORE}
               aria-label={t.actions.searchPlaceholder}
@@ -134,7 +156,7 @@ export function MemberLayout() {
               </button>
             </div>
             <nav className="space-y-1 flex-1" aria-label="Mobile member navigation">
-              {navItems.map((item) => {
+              {[...topItems, ...navItems].map((item) => {
                 const Icon = item.icon;
                 return (
                   <NavLink
@@ -184,6 +206,10 @@ export function MemberLayout() {
         {/* Desktop left navigation sidebar */}
         <aside className="hidden lg:block">
           <div className="sticky top-21 space-y-4">
+            <Link to={ROUTES.PROFILE} className="flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-surface-muted transition-colors">
+              <Avatar src={user?.avatarUrl} name={user?.fullName} size="sm" />
+              <span className="font-semibold text-[15px] text-ink truncate">{user?.fullName}</span>
+            </Link>
             <nav className="p-1 space-y-0.5" aria-label="Member navigation">
               {navItems.map((item) => {
                 const Icon = item.icon;

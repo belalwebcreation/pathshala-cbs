@@ -830,6 +830,10 @@ export const usersApi = {
     const data = await patch('/users/settings', privacy);
     return data.privacy;
   },
+  async listReadingPartners(params = {}) {
+    const data = await get('/users/reading-partners', params);
+    return { items: (data.items || []).map(normalizeUser), myInterests: data.myInterests || [], myGenres: data.myGenres || [] };
+  },
   async toggleFollow(id) {
     return post(`/users/${id}/follow`);
   },

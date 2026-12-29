@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trophy,
+  HeartHandshake,
   User,
   UserCog,
   Users,
@@ -27,19 +28,26 @@ import {
 } from 'lucide-react';
 import { ROUTES } from '@/constants/routes';
 
-export function getMemberNavItems(t, userRole) {
-  const isAdmin = ['super_admin','admin','moderator','content_moderator','community_manager'].includes(userRole);
+export function getTopNavItems(t) {
   return [
     { to: ROUTES.FEED, label: t.nav.feed, icon: Home },
     { to: ROUTES.EXPLORE, label: t.nav.explore, icon: Compass },
     { to: ROUTES.BOOK_REVIEWS, label: t.nav.reviews, icon: BookOpen },
     { to: ROUTES.READING_LISTS, label: t.nav.readingLists, icon: Bookmark },
+    { to: ROUTES.READING_PARTNERS, label: t.nav.readingPartners, icon: HeartHandshake },
+  ];
+}
+
+// Left sidebar (Facebook-style): profile shortcuts only. Settings lives
+// in the avatar menu, so it is intentionally absent here.
+export function getMemberNavItems(t, userRole) {
+  const isAdmin = ['super_admin','admin','moderator','content_moderator','community_manager'].includes(userRole);
+  return [
     { to: ROUTES.DISCUSSIONS, label: t.nav.discussions, icon: MessagesSquare },
     { to: ROUTES.CHALLENGES, label: t.nav.challenges, icon: Trophy },
-    ...(isAdmin ? [{ to: ROUTES.MEMBERS, label: t.nav.members, icon: Users }] : []),
     { to: ROUTES.GROUPS, label: t.nav.groups, icon: Sparkles },
-    { to: ROUTES.STORAGE_SETTINGS, label: t.nav.storage, icon: HardDrive },
-    { to: ROUTES.SETTINGS, label: t.nav.settings, icon: Settings },
+    { to: ROUTES.SAVED_POSTS, label: t.nav.saved, icon: Bookmark },
+    ...(isAdmin ? [{ to: ROUTES.MEMBERS, label: t.nav.members, icon: Users }] : []),
   ];
 }
 
@@ -47,8 +55,8 @@ export function getMobileBottomNavItems(t) {
   return [
     { to: ROUTES.FEED, label: t.nav.feed, icon: Home },
     { to: ROUTES.EXPLORE, label: t.nav.explore, icon: Compass },
-    { to: ROUTES.DISCUSSIONS, label: t.nav.discussions, icon: MessagesSquare },
-    { to: ROUTES.NOTIFICATIONS, label: t.nav.notifications, icon: Bell },
+    { to: ROUTES.READING_PARTNERS, label: t.nav.readingPartners, icon: HeartHandshake },
+    { to: ROUTES.MESSAGES, label: t.nav.messages, icon: MessageSquare },
     { to: ROUTES.PROFILE, label: t.nav.profile, icon: User },
   ];
 }

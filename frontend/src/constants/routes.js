@@ -22,6 +22,7 @@ export const ROUTES = {
   READING_LISTS: '/reading-lists',
   DISCUSSIONS: '/discussions',
   CHALLENGES: '/challenges',
+  READING_PARTNERS: '/reading-partners',
   MEMBERS: '/members',
   PROFILE: '/profile',
   MEMBER_PROFILE: '/members/:username',
