@@ -23,6 +23,7 @@ import {
   visibilityCondition,
 } from './feedAccess.service.js';
 import { createNotification } from './notification.service.js';
+import { adjustReactionsReceived } from './userStats.service.js';
 import { emitToPost, emitToUsers, getOnlineUsers } from '../sockets/index.js';
 import { logger } from '../utils/logger.js';
 
@@ -51,6 +52,15 @@ function mediaShape(doc) {
     id: doc._id, url: doc.url, publicId: doc.providerFileId,
     alt: doc.alt || '', width: doc.width, height: doc.height,
   };
+}
+
+/** Reactions on a post that count toward the author's profile stat
+ *  (everyone's except the author's own). */
+async function countablePostReactions(post) {
+  return Reaction.countDocuments({
+    postId: post._id,
+    userId: { $ne: post.authorId },
+  });
 }
 
 // Sort keys per feed. _id is the tiebreaker so keyset pagination is stable
@@ -623,9 +633,13 @@ export const postService = {
     }
 
     // Keep author postsCount in sync across draft <-> published moves.
+    // reactionsReceived likewise only counts reactions on published
+    // posts, so it moves by the post's countable reaction total.
     if (prevStatus !== post.status) {
       const delta = post.status === 'published' ? 1 : -1;
       await User.updateOne({ _id: post.authorId }, { $inc: { 'stats.postsCount': delta } });
+      const countable = await countablePostReactions(post);
+      await adjustReactionsReceived(post.authorId, delta * countable);
     }
 
     // A draft going live is a new post for the feed audience, exactly
@@ -662,6 +676,8 @@ export const postService = {
       throw ApiError.forbidden('Only the author or a moderator can delete this post');
     }
 
+    const countableReactions =
+      post.status === 'published' ? await countablePostReactions(post) : 0;
     post.deletedAt = new Date();
     await post.save();
     const mediaDocs = await PostMedia.find({ postId: post._id, provider: 'cloudinary' }).lean();
@@ -671,6 +687,7 @@ export const postService = {
     await PostMedia.deleteMany({ postId: post._id });
     if (post.status === 'published') {
       await User.updateOne({ _id: post.authorId }, { $inc: { 'stats.postsCount': -1 } });
+      await adjustReactionsReceived(post.authorId, -countableReactions);
     }
     const payload = { postId: String(post._id), authorId: String(post.authorId) };
     emitToPost(post._id, 'post:deleted', payload);
@@ -713,6 +730,7 @@ export const postService = {
         { _id: postId },
         { $inc: { [`reactionCounts.${type}`]: -1, totalReactions: -1 } }
       );
+      await adjustReactionsReceived(post.authorId, -1, userId);
       reaction = null;
     } else {
       const previous = await Reaction.findOneAndUpdate(
@@ -763,6 +781,7 @@ export const postService = {
 
     emitToPost(postId, 'post:reaction', { postId: String(postId), actorId: userId, ...result });
     if (isNewReaction) {
+      await adjustReactionsReceived(post.authorId, 1, userId);
       await createNotification({
         recipientId: post.authorId,
         actorId: userId,

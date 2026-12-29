@@ -207,6 +207,7 @@ test('feedAudienceIds respects visibility, blocks, banned, moderators', async ()
 test('parent comment delete cascades to replies, counts 1+replies per author', async () => {
   const { commentService } = await import('../src/services/comment.service.js');
   const { Comment } = await import('../src/models/Comment.js');
+  const { CommentReaction } = await import('../src/models/CommentReaction.js');
   const { Post } = await import('../src/models/Post.js');
   const { User } = await import('../src/models/User.js');
 
@@ -224,6 +225,7 @@ test('parent comment delete cascades to replies, counts 1+replies per author', a
   await withStubs([
     [Comment, 'findOne', async () => parent],
     [Comment, 'find', () => chain(findCalls++ === 0 ? replies : [])],
+    [CommentReaction, 'find', () => chain([])],
     [Comment, 'updateMany', async (filter) => { updateManyFilter = filter; return { modifiedCount: 2 }; }],
     [Comment, 'updateOne', async (_f, u) => { incs.push(['comment', u.$inc]); return {}; }],
     [Post, 'updateOne', async (_f, u) => { incs.push(['post', u.$inc]); return {}; }],
@@ -245,6 +247,7 @@ test('admin remove of parent comment cascades the same way', async () => {
   const { adminService } = await import('../src/services/admin.service.js');
   const { AuditLog } = await import('../src/models/AuditLog.js');
   const { Comment } = await import('../src/models/Comment.js');
+  const { CommentReaction } = await import('../src/models/CommentReaction.js');
   const { ModerationAction } = await import('../src/models/ModerationAction.js');
   const { Post } = await import('../src/models/Post.js');
   const { User } = await import('../src/models/User.js');
@@ -260,6 +263,7 @@ test('admin remove of parent comment cascades the same way', async () => {
     [Comment, 'find', () => chain(findCalls++ === 0
       ? [{ _id: REPLY_ID, authorId: OTHER, parentCommentId: COMMENT_ID }]
       : [])],
+    [CommentReaction, 'find', () => chain([])],
     [Comment, 'updateMany', async () => ({ modifiedCount: 1 })],
     [Post, 'updateOne', async (_f, u) => { incs.push(['post', u.$inc]); return {}; }],
     [User, 'updateOne', async (f, u) => { incs.push([String(f._id), u.$inc]); return {}; }],

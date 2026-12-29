@@ -277,6 +277,53 @@ export const useFeedStore = create((set, get) => ({
 
   setCurrentUser: (user) => set({ currentUser: user }),
 
+  /**
+   * Username/name/avatar change: rewrite the author on every cached
+   * copy (all slices, saved, drafts, detail, comment threads) so no
+   * stale @old-username links survive an Edit Profile save.
+   */
+  syncAuthorProfile: (user) => {
+    if (!user?.id) return;
+    const patchAuthor = (author) =>
+      author && String(author.id) === String(user.id)
+        ? {
+            ...author,
+            fullName: user.fullName || author.fullName,
+            username: user.username || author.username,
+            avatarUrl: user.avatarUrl ?? author.avatarUrl,
+          }
+        : author;
+    const patchComments = (comments) =>
+      (comments || []).map((c) => ({
+        ...c,
+        author: patchAuthor(c.author),
+        replies: patchComments(c.replies),
+      }));
+    const patchPost = (post) =>
+      post
+        ? { ...post, author: patchAuthor(post.author), comments: patchComments(post.comments) }
+        : post;
+    set((state) => {
+      const feedSlices = Object.fromEntries(
+        Object.entries(state.feedSlices).map(([name, slice]) => [
+          name,
+          { ...slice, posts: slice.posts.map(patchPost) },
+        ])
+      );
+      return {
+        feedSlices,
+        posts: feedSlices.main.posts,
+        savedPosts: state.savedPosts.map(patchPost),
+        drafts: state.drafts.map(patchPost),
+        detailPost: patchPost(state.detailPost),
+        currentUser:
+          state.currentUser && String(state.currentUser.id) === String(user.id)
+            ? { ...state.currentUser, ...user }
+            : state.currentUser,
+      };
+    });
+  },
+
   loadFeed: async (params = {}, { append = false, slice: sliceName = 'main' } = {}) => {
     const state = get();
     const slice = state.feedSlices[sliceName] || emptySlice();

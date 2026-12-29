@@ -121,6 +121,7 @@ patch(User, 'countDocuments', async (q) =>
 );
 
 patch(UserBlock, 'exists', async () => null);
+patch(UserBlock, 'find', () => chain([]));
 
 patch(Conversation, 'findOne', (q) =>
   chain(store.conversations.find((c) => matches(c, q)) || null)
@@ -195,6 +196,8 @@ patch(Notification, 'countDocuments', async (q) =>
   store.notifications.filter((n) => matches(n, q)).length
 );
 patch(NotificationPreference, 'findOne', () => chain(null));
+patch(Notification, 'find', () => chain([]));
+patch(Notification, 'deleteMany', async () => ({ deletedCount: 0 }));
 
 after(() => {
   for (const [model, method, original] of originals) model[method] = original;
@@ -337,7 +340,11 @@ test('listConversations hides non-mutual private chats, keeps mutual + groups', 
 
 test('toggleFollow one-way: mutual false, follow notification, no conversation', async () => {
   const result = await userService.toggleFollow(A, B);
-  assert.deepEqual(result, { following: true, mutual: false });
+  assert.equal(result.following, true);
+  assert.equal(result.mutual, false);
+  assert.deepEqual(result.followState, {
+    isFollowing: true, followsMe: false, isMutual: false,
+  });
   assert.equal(store.conversations.length, 0);
   assert.equal(store.notifications.length, 1);
   const [note] = store.notifications;
@@ -383,7 +390,11 @@ test('unfollow returns mutual false and keeps the conversation data', async () =
   mutual(A, B);
   const conv = await messagingService.getOrCreateDirect(A, B);
   const result = await userService.toggleFollow(A, B);
-  assert.deepEqual(result, { following: false, mutual: false });
+  assert.equal(result.following, false);
+  assert.equal(result.mutual, false);
+  assert.deepEqual(result.followState, {
+    isFollowing: false, followsMe: true, isMutual: false,
+  });
   assert.equal(store.conversations.length, 1);
   assert.equal(String(store.conversations[0]._id), String(conv._id));
   const { items } = await messagingService.listConversations(B, {

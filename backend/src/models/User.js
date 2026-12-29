@@ -70,6 +70,30 @@ const userSchema = new mongoose.Schema(
     },
     avatarUrl: { type: String, default: '' },
     coverUrl: { type: String, default: '' },
+    // Cloudinary publicIds for profile images uploaded through
+    // POST /users/profile/media (feed/profile images live on Cloudinary,
+    // never proxied through Render; Messenger files stay on Drive).
+    // select:false so they never leak in public/profile payloads; the
+    // media service selects them explicitly (+avatarPublicId) to clean
+    // up the previous image on replace/remove.
+    avatarPublicId: { type: String, default: '', select: false },
+    coverPublicId: { type: String, default: '', select: false },
+    // Username change bookkeeping: cooldown is enforced from
+    // usernameChangedAt (null = never changed, first change is free)
+    // and previous usernames stay reserved via usernameHistory so an
+    // old profile link cannot be claimed by someone else.
+    usernameChangedAt: { type: Date, default: null },
+    usernameHistory: {
+      type: [
+        {
+          _id: false,
+          username: { type: String, trim: true, lowercase: true },
+          changedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      select: false,
+    },
     bio: { type: String, trim: true, maxlength: 240, default: '' },
     location: { type: String, trim: true, maxlength: 80, default: '' },
     dateOfBirth: { type: Date, select: false },
@@ -119,6 +143,9 @@ const userSchema = new mongoose.Schema(
         delete ret.passwordHash;
         delete ret.googleId;
         delete ret.facebookId;
+        delete ret.avatarPublicId;
+        delete ret.coverPublicId;
+        delete ret.usernameHistory;
         delete ret.__v;
         return ret;
       },
@@ -127,5 +154,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ fullName: 'text', username: 'text', bio: 'text' });
+// Reserved previous usernames (check-username / rename collision check).
+userSchema.index({ 'usernameHistory.username': 1 });
 
 export const User = mongoose.model('User', userSchema);

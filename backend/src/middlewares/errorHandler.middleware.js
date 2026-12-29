@@ -31,6 +31,13 @@ export function errorHandler(err, _req, res, _next) {
       path: e.path,
       message: e.message,
     }));
+  } else if (err?.name === 'MulterError') {
+    statusCode = 400;
+    message =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'Uploaded file is too large'
+        : `Upload failed: ${err.message}`;
+    code = err.code === 'LIMIT_FILE_SIZE' ? 'FILE_TOO_LARGE' : 'UPLOAD_FAILED';
   } else if (err?.code === 11000) {
     statusCode = 409;
     const dupFields = Object.keys(err.keyPattern || {});

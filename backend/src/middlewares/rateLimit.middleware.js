@@ -127,6 +127,14 @@ export const commentRateLimiter = rateLimit({
 
 // Notification endpoints: badge/list polling is frequent but bounded;
 // mutations (read/unread/delete/clear/preferences) get a tighter cap.
+// Username availability checks are typed-keystroke frequent but must
+// not become a username-enumeration firehose.
+export const usernameCheckRateLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Checking too fast, please slow down.', code: 'RATE_LIMITED' },
+});
+
 export const notificationReadRateLimiter = rateLimit({
   windowMs: 60 * 1000, max: 120, standardHeaders: true, legacyHeaders: false,
   keyGenerator: userOrIpKey,

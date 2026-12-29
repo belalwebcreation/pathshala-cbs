@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import { MEMBER_STATUS, ROLES } from '../constants/index.js';
+import { MEMBER_STATUS, RESERVED_USERNAMES, ROLES } from '../constants/index.js';
 import { exchangeFacebookCode, verifyFacebookAccessToken } from '../integrations/facebook/facebookAuth.client.js';
 import { verifyGoogleIdToken } from '../integrations/google/googleAuth.client.js';
 import { sessionRepository } from '../repositories/session.repository.js';
@@ -41,7 +41,7 @@ async function generateUniqueUsername(seed) {
     .slice(0, 22);
   const base = cleaned.length >= 3 ? cleaned : 'reader';
 
-  if (!(await userRepository.isUsernameTaken(base))) {
+  if (!RESERVED_USERNAMES.has(base) && !(await userRepository.isUsernameTaken(base))) {
     return base;
   }
 
@@ -72,7 +72,14 @@ async function issueSession(user, { userAgent = '', ipAddress = '' }, existingFa
   return { accessToken, refreshToken: rawToken };
 }
 
-function toSafeAuthUser(user) {
+/**
+ * The signed-in member's own payload (login/register/refresh/auth-me).
+ * Includes their own location, full privacy preferences and join date
+ * so profile/settings screens do not need a second fetch; never email,
+ * provider ids, password hash or Cloudinary publicIds.
+ */
+export function toSafeAuthUser(user) {
+  const privacy = user.privacy || {};
   return {
     id: String(user._id),
     fullName: user.fullName,
@@ -87,12 +94,23 @@ function toSafeAuthUser(user) {
     avatarUrl: user.avatarUrl || '',
     coverUrl: user.coverUrl || '',
     bio: user.bio || '',
+    location: user.location || '',
+    privacy: {
+      showLocation: privacy.showLocation !== false,
+      showReadingLists: privacy.showReadingLists !== false,
+      allowMessages: privacy.allowMessages !== false,
+      showOnlineStatus: privacy.showOnlineStatus !== false,
+      showLastSeen: privacy.showLastSeen !== false,
+      readReceipts: privacy.readReceipts !== false,
+    },
     role: user.role,
     status: user.status,
     onboardingCompleted: Boolean(user.onboardingCompleted),
     interests: user.interests || [],
     favoriteGenres: user.favoriteGenres || [],
     stats: user.stats || {},
+    createdAt: user.createdAt || null,
+    usernameChangedAt: user.usernameChangedAt || null,
   };
 }
 

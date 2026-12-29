@@ -3,7 +3,9 @@ import { ApiError } from '../../utils/ApiError.js';
 import { StorageProviderInterface } from './StorageProvider.interface.js';
 
 /**
- * Cloudinary storage — used ONLY for news feed post photos.
+ * Cloudinary storage — used ONLY for news feed post photos and profile
+ * avatar/cover images, served straight from Cloudinary's CDN (never
+ * proxied through the Render backend, to protect its bandwidth).
  * Messaging attachments stay on each member's personal Google Drive.
  */
 export class CloudinaryStorageProvider extends StorageProviderInterface {
@@ -31,12 +33,19 @@ export class CloudinaryStorageProvider extends StorageProviderInterface {
     return cloudinary;
   }
 
-  async uploadFile({ buffer, folder = 'pathshala-cbs/posts' } = {}) {
+  async uploadFile({ buffer, folder = 'pathshala-cbs/posts', transformation } = {}) {
     const client = this.#client();
     if (!buffer?.length) throw ApiError.badRequest('Empty file', null, 'EMPTY_FILE');
     const result = await new Promise((resolve, reject) => {
       const stream = client.uploader.upload_stream(
-        { folder, resource_type: 'image' },
+        {
+          folder,
+          resource_type: 'image',
+          // Incoming transformation (profile avatar/cover): Cloudinary
+          // stores only the resized/cropped version, so a 10 MB phone
+          // photo never becomes the stored/served asset.
+          ...(transformation ? { transformation } : {}),
+        },
         (error, uploaded) => (error ? reject(error) : resolve(uploaded))
       );
       stream.end(buffer);

@@ -384,6 +384,7 @@ test('polish: draft publish emits feed:new-post; cleared bookMeta returns null',
     [User, 'updateOne', async (filter, update) => { incs.push(update); return {}; }],
     [CommunitySettings, 'findOne', () => chain({ postingEnabled: true })],
     [Reaction, 'find', () => chain([])],
+    [Reaction, 'countDocuments', async () => 0],
     [Bookmark, 'find', () => chain([])],
   ], async () => {
     const updated = await postService.updatePost(POST_ID, viewer, {

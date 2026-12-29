@@ -63,7 +63,7 @@ export function FollowButton({ member, disabled = false, size = 'sm' }) {
   const handleClick = async () => {
     setBusy(true);
     try {
-      const result = await toggleFollow(member.username);
+      const result = await toggleFollow(member.username, member);
       if (!result) return;
       if (result.following && result.mutual) {
         toast.success(

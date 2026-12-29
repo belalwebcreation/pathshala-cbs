@@ -19,6 +19,7 @@ import {
   visibilityCondition,
 } from './feedAccess.service.js';
 import { createNotification, extractMentions, notifyMentions } from './notification.service.js';
+import { adjustReactionsReceived } from './userStats.service.js';
 import { emitToPost } from '../sockets/index.js';
 import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
 import mongoose from 'mongoose';
@@ -127,10 +128,30 @@ export async function softDeleteCommentTree(comment, now = new Date()) {
     const key = String(row.authorId?._id || row.authorId);
     byAuthor.set(key, (byAuthor.get(key) || 0) + 1);
   }
+  // Reactions on the deleted comments stop counting toward each
+  // author's stats.reactionsReceived (self-reactions never counted).
+  const authorByCommentId = new Map(
+    deleted.map((row) => [String(row._id), String(row.authorId?._id || row.authorId)])
+  );
+  const reactionRows = await CommentReaction.find({
+    commentId: { $in: deleted.map((row) => row._id) },
+  })
+    .select('commentId userId')
+    .lean();
+  const reactionsByAuthor = new Map();
+  for (const row of reactionRows) {
+    const authorId = authorByCommentId.get(String(row.commentId));
+    if (!authorId || String(row.userId) === authorId) continue;
+    reactionsByAuthor.set(authorId, (reactionsByAuthor.get(authorId) || 0) + 1);
+  }
+
   await Promise.all([
     Post.updateOne(
       { _id: comment.postId },
       { $inc: { commentCount: -deleted.length } }
+    ),
+    ...[...reactionsByAuthor].map(([authorId, count]) =>
+      adjustReactionsReceived(authorId, -count)
     ),
     ...[...byAuthor].map(([authorId, count]) =>
       User.updateOne({ _id: authorId }, { $inc: { 'stats.commentsCount': -count } })
@@ -179,6 +200,15 @@ function joinedPostCondition(cond) {
     }
   }
   return out;
+}
+
+/** Reactions on one comment that count toward the author's profile
+ *  stat (everyone's except the author's own). Used on admin restore. */
+export async function countableCommentReactions(commentId, authorId) {
+  return CommentReaction.countDocuments({
+    commentId,
+    userId: { $ne: authorId },
+  });
 }
 
 export const commentService = {
@@ -646,6 +676,7 @@ export const commentService = {
     const removed = await CommentReaction.findOneAndDelete({ commentId, userId: v.id });
     if (removed) {
       await Comment.updateOne({ _id: commentId }, { $inc: { reactionCount: -1 } });
+      await adjustReactionsReceived(comment.authorId, -1, v.id);
       return { reacted: false };
     }
 
@@ -656,6 +687,7 @@ export const commentService = {
       return { reacted: true, type }; // concurrent insert already counted
     }
     await Comment.updateOne({ _id: commentId }, { $inc: { reactionCount: 1 } });
+    await adjustReactionsReceived(comment.authorId, 1, v.id);
     return { reacted: true, type };
   },
 };

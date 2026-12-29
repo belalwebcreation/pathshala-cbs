@@ -87,3 +87,15 @@ export const ADMIN_ROLES = Object.freeze([
   ROLES.CONTENT_MODERATOR,
   ROLES.COMMUNITY_MANAGER,
 ]);
+
+// Route/brand words nobody may claim as a username (profile URLs are
+// /members/:username, and several collide with API/page paths).
+export const RESERVED_USERNAMES = new Set([
+  'admin', 'administrator', 'api', 'auth', 'login', 'logout', 'register',
+  'signup', 'signin', 'profile', 'settings', 'members', 'member', 'users',
+  'user', 'me', 'check-username', 'pathshala', 'pathshala-cbs', 'support',
+  'help', 'moderator', 'mod', 'official', 'system', 'root', 'null',
+  'undefined', 'feed', 'messages', 'notifications', 'search', 'reviews',
+  'reading-lists', 'groups', 'posts', 'comments', 'about', 'privacy',
+  'terms', 'guidelines',
+]);

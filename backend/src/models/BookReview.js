@@ -21,5 +21,7 @@ const bookReviewSchema = new mongoose.Schema(
 );
 
 bookReviewSchema.index({ bookTitle: 'text', bookAuthor: 'text', review: 'text' });
+// One author's reviews on their profile, newest first (cursor pages).
+bookReviewSchema.index({ authorId: 1, deletedAt: 1, createdAt: -1, _id: -1 });
 
 export const BookReview = mongoose.model('BookReview', bookReviewSchema);

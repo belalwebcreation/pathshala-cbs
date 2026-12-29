@@ -216,8 +216,10 @@ test('toggleReaction: atomic branches, counters only on change, notification on 
     [Notification, 'findById', () => chain({ _id: OTHER, actorId: { _id: VIEWER, fullName: 'Viewer' } })],
     [Notification, 'countDocuments', async () => 1],
     [NotificationPreference, 'findOne', () => chain(null)],
+    [User, 'updateOne', async (_f, update) => { userIncs.push(update.$inc); return {}; }],
     ...extra,
   ];
+  let userIncs = [];
 
   // Toggle off: findOneAndDelete hits, counters decrement once.
   let incs = [];
@@ -228,10 +230,13 @@ test('toggleReaction: atomic branches, counters only on change, notification on 
     const result = await postService.toggleReaction(POST_ID, viewer, 'like');
     assert.equal(result.reaction, null);
     assert.deepEqual(incs, [{ 'reactionCounts.like': -1, totalReactions: -1 }]);
+    // Author's profile stat drops with the removed reaction.
+    assert.deepEqual(userIncs, [{ 'stats.reactionsReceived': -1 }]);
   });
 
   // New reaction: upsert inserts, counters increment, author notified.
   incs = [];
+  userIncs = [];
   const notifications = [];
   await withStubs(baseStubs([
     [Reaction, 'findOneAndDelete', async () => null],
@@ -248,10 +253,12 @@ test('toggleReaction: atomic branches, counters only on change, notification on 
     assert.equal(notifications[0].type, 'reaction');
     assert.equal(String(notifications[0].recipientId), AUTHOR);
     assert.equal(notifications[0].link, `/posts/${POST_ID}`);
+    assert.deepEqual(userIncs, [{ 'stats.reactionsReceived': 1 }]);
   });
 
   // E11000 race: no counter change, stored reaction reported, no throw.
   incs = [];
+  userIncs = [];
   await withStubs(baseStubs([
     [Reaction, 'findOneAndDelete', async () => null],
     [Reaction, 'findOneAndUpdate', () => chain(null)],
@@ -262,6 +269,7 @@ test('toggleReaction: atomic branches, counters only on change, notification on 
     const result = await postService.toggleReaction(POST_ID, viewer, 'love');
     assert.equal(result.reaction, 'love');
     assert.deepEqual(incs, []);
+    assert.deepEqual(userIncs, []);
   });
 
   // Blocked author's post: 404 before any reaction write.
@@ -431,6 +439,7 @@ test('draft->published update adjusts postsCount; admin moderate counters', asyn
     [CommunitySettings, 'findOne', () => chain({ postingEnabled: true })],
     [User, 'updateOne', async (_f, u) => { incs.push(u.$inc); return {}; }],
     [Reaction, 'find', () => chain([])],
+    [Reaction, 'countDocuments', async () => 0],
     [Bookmark, 'find', () => chain([])],
   ], async () => {
     const updated = await postService.updatePost(POST_ID, viewer, { status: 'published' });
@@ -449,16 +458,21 @@ test('draft->published update adjusts postsCount; admin moderate counters', asyn
   };
   await withStubs([
     [Post, 'findById', async () => published],
-    [User, 'updateOne', async (_f, u) => { incs.push(u.$inc); return {}; }],
+    [User, 'updateOne', async (_f, u) => { incs.push(u.$inc); return { modifiedCount: 1 }; }],
+    [Reaction, 'countDocuments', async () => 2],
     [AuditLog, 'create', async () => ({})],
     [ModerationAction, 'create', async () => ({})],
   ], async () => {
     await adminService.moderatePost({ id: OTHER, role: 'admin' }, POST_ID, 'remove', 'spam', '127.0.0.1');
-    assert.deepEqual(incs, [{ 'stats.postsCount': -1 }]);
+    assert.deepEqual(incs, [
+      { 'stats.postsCount': -1 },
+      { 'stats.reactionsReceived': -2 },
+    ]);
   });
 
   // Admin remove of a reply decrements commentCount/commentsCount/replyCount.
   const commentIncs = [];
+  const { CommentReaction } = await import('../src/models/CommentReaction.js');
   const reply = {
     _id: MEDIA_ID, postId: POST_ID, authorId: AUTHOR, parentCommentId: OTHER, deletedAt: null,
     async save() { return this; }, toObject() { return { _id: MEDIA_ID }; },
@@ -466,6 +480,7 @@ test('draft->published update adjusts postsCount; admin moderate counters', asyn
   await withStubs([
     [Comment, 'findById', async () => reply],
     [Comment, 'find', () => chain([])], // no live replies under it
+    [CommentReaction, 'find', () => chain([])],
     [Comment, 'updateOne', async (_f, u) => { commentIncs.push(u.$inc); return {}; }],
     [Post, 'updateOne', async (_f, u) => { commentIncs.push(u.$inc); return {}; }],
     [User, 'updateOne', async (_f, u) => { commentIncs.push(u.$inc); return {}; }],

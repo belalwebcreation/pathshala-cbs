@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Ban,
+  Bookmark,
   BookOpen,
   Calendar,
+  Copy,
+  FileText,
   Flag,
   MapPin,
   Lock,
   MessageSquare,
   Pencil,
+  Settings,
+  Share2,
   Star,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card } from '@/components/common/Card';
@@ -18,10 +25,12 @@ import { Badge } from '@/components/common/Badge';
 import { Avatar } from '@/components/common/Avatar';
 import { Button } from '@/components/common/Button';
 import { FollowButton } from '@/components/common/FollowButton';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { PostCardSkeleton } from '@/components/common/Skeleton';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useMessagingStore } from '@/store/useMessagingStore';
+import { useAuthStore } from '@/store/useAuthStore';
 import { reportsApi, usersApi } from '@/services/api';
 import { PostCard } from '@/components/posts/PostCard';
 import { useMemberStore } from '@/store/useMemberStore';
@@ -29,7 +38,8 @@ import { useFeedStore } from '@/store/useFeedStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { BOOK_GENRES, READING_INTERESTS } from '@/constants/onboarding';
 import { ROUTES } from '@/constants/routes';
-import { getReactionTotal } from '@/utils/reactions';
+import { getReactionTotal, POST_TYPE_LABELS } from '@/utils/reactions';
+import { presenceLabel } from '@/utils/presence';
 import { cn, formatRelativeDate } from '@/utils/cn';
 import {
   followBackRequiredText,
@@ -42,6 +52,19 @@ const PROFILE_TABS = [
   { key: 'reviews', bn: 'বই পর্যালোচনা', en: 'Book Reviews' },
   { key: 'readingLists', bn: 'পাঠতালিকা', en: 'Reading Lists' },
   { key: 'about', bn: 'বিস্তারিত', en: 'About' },
+];
+
+const POST_TYPE_FILTERS = ['general', 'discussion', 'review', 'question', 'quote', 'announcement'];
+
+// Must match the backend Report reason enum.
+const REPORT_REASONS = [
+  { key: 'spam', bn: 'স্প্যাম', en: 'Spam' },
+  { key: 'harassment', bn: 'হয়রানি', en: 'Harassment' },
+  { key: 'hate_speech', bn: 'ঘৃণামূলক বক্তব্য', en: 'Hate speech' },
+  { key: 'misinformation', bn: 'ভুল তথ্য', en: 'Misinformation' },
+  { key: 'inappropriate', bn: 'অনুপযুক্ত আচরণ/কনটেন্ট', en: 'Inappropriate content' },
+  { key: 'copyright', bn: 'কপিরাইট লঙ্ঘন', en: 'Copyright violation' },
+  { key: 'other', bn: 'অন্যান্য', en: 'Other' },
 ];
 
 const SHELF_LABELS = {
@@ -66,6 +89,15 @@ export function ProfilePage() {
   const loadProfile = useMemberStore((s) => s.loadProfile);
   const loadReviews = useMemberStore((s) => s.loadReviews);
   const loadReadingLists = useMemberStore((s) => s.loadReadingLists);
+  const deleteBookReview = useMemberStore((s) => s.deleteBookReview);
+  const viewerRole = useAuthStore((s) => s.user?.role);
+  const isAdminViewer = viewerRole === 'admin' || viewerRole === 'super_admin';
+  const savedCount = useFeedStore(
+    (s) => s.savedPosts.filter((post) => s.bookmarkedIds.includes(post.id)).length
+  );
+  const draftsCount = useFeedStore((s) => s.drafts.length);
+  const loadSaved = useFeedStore((s) => s.loadSaved);
+  const loadDrafts = useFeedStore((s) => s.loadDrafts);
   const startDirectConversation = useMessagingStore((s) => s.startDirectConversation);
   const navigate = useNavigate();
 
@@ -79,44 +111,142 @@ export function ProfilePage() {
   const profileLoadedQueryKey = useFeedStore((s) => s.feedSlices.profile.loadedQueryKey);
   const loadFeed = useFeedStore((s) => s.loadFeed);
   const loadMoreFeed = useFeedStore((s) => s.loadMoreFeed);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [activeTab, setActiveTab] = useState('posts');
+  // Load state is keyed by username: navigating to another profile
+  // never flashes the previous profile's error/not-found state.
+  const [profileLoad, setProfileLoad] = useState({ key: null, loading: true, error: null });
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Tab + post-type live in the URL (?tab=reviews&type=quote): deep
+  // links work, Back restores the tab, and a profile link without
+  // params resets to Posts.
+  const tabParam = searchParams.get('tab');
+  const activeTab = PROFILE_TABS.some((t) => t.key === tabParam) ? tabParam : 'posts';
+  const typeParam = searchParams.get('type');
+  const postTypeFilter = POST_TYPE_FILTERS.includes(typeParam) ? typeParam : '';
+  const setActiveTab = useCallback(
+    (tab) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (tab === 'posts') next.delete('tab');
+          else next.set('tab', tab);
+          return next;
+        },
+        { replace: false }
+      );
+    },
+    [setSearchParams]
+  );
+  const setPostTypeFilter = useCallback(
+    (type) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (type) next.set('type', type);
+          else next.delete('type');
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+  const [reportOpen, setReportOpen] = useState(false);
+  const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
+  const [isBlocking, setIsBlocking] = useState(false);
+  const [lightbox, setLightbox] = useState(null); // { url, alt }
+  const [reviewToDelete, setReviewToDelete] = useState(null);
+  const [isDeletingReview, setIsDeletingReview] = useState(false);
+  const [followList, setFollowList] = useState(null);
+  const followListSeqRef = useRef(0);
 
   const targetUsername = username || currentUsername;
   const member = members.find((m) => m.username === targetUsername);
+  const isLoading = profileLoad.key !== targetUsername || profileLoad.loading;
+  const error = profileLoad.key === targetUsername ? profileLoad.error : null;
 
-  useEffect(() => {
-    if (!targetUsername) return;
-    setIsLoading(true);
-    setError(null);
-    loadProfile(targetUsername)
-      .catch(setError)
-      .finally(() => setIsLoading(false));
+  const retryProfile = useCallback(() => {
+    if (!targetUsername) return Promise.resolve();
+    setProfileLoad({ key: targetUsername, loading: true, error: null });
     loadReviews().catch(() => {});
     if (!username || username === currentUsername) {
       loadReadingLists().catch(() => {});
     }
+    return loadProfile(targetUsername)
+      .then(() => setProfileLoad({ key: targetUsername, loading: false, error: null }))
+      .catch((err) => setProfileLoad({ key: targetUsername, loading: false, error: err }));
   }, [targetUsername, username, currentUsername, loadProfile, loadReviews, loadReadingLists]);
+
+  useEffect(() => {
+    retryProfile();
+  }, [retryProfile]);
+
   const isOwn = targetUsername === currentUsername;
   const isFollowing = followingUsernames.includes(targetUsername);
-  const isBlocked = blockedUsernames.includes(targetUsername);
+  // API verdict (member.isBlocked) wins; session list is the fallback
+  // for payloads that do not report block state.
+  const isBlocked = member?.isBlocked ?? blockedUsernames.includes(targetUsername);
+
+  // Unknown member: non-admins go back to the feed with a toast;
+  // admins stay and see the not-found state (they may be checking a
+  // removed/suspended account).
+  const notFoundToastRef = useRef('');
+  useEffect(() => {
+    if (!username || isOwn || isAdminViewer || isLoading) return;
+    if (error?.status !== 404 && member) return;
+    if (!error && member) return;
+    if (error && error.status !== 404) return;
+    if (notFoundToastRef.current !== targetUsername) {
+      notFoundToastRef.current = targetUsername;
+      toast.error(
+        isBangla ? 'সদস্যকে খুঁজে পাওয়া যায়নি।' : 'Member not found.'
+      );
+    }
+    navigate(ROUTES.FEED, { replace: true });
+  }, [username, isOwn, isAdminViewer, isLoading, error, member, targetUsername, isBangla, navigate]);
+
+  // Own quick-hub counts (saved / drafts), loaded quietly.
+  useEffect(() => {
+    if (!isOwn) return;
+    loadSaved().catch(() => {});
+    loadDrafts().catch(() => {});
+  }, [isOwn, loadSaved, loadDrafts]);
+
+  // Lightbox: Escape closes.
+  useEffect(() => {
+    if (!lightbox) return undefined;
+    const onKey = (event) => {
+      if (event.key === 'Escape') setLightbox(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [lightbox]);
 
   const memberId = member?.id;
+  const profilePostsParams = useMemo(
+    () => ({ authorId: memberId, ...(postTypeFilter ? { postType: postTypeFilter } : {}) }),
+    [memberId, postTypeFilter]
+  );
   useEffect(() => {
-    if (memberId) loadFeed({ authorId: memberId }, { slice: 'profile' }).catch(() => {});
-  }, [memberId, loadFeed]);
+    if (memberId) loadFeed(profilePostsParams, { slice: 'profile' }).catch(() => {});
+  }, [memberId, profilePostsParams, loadFeed]);
 
   const memberPosts = useMemo(
-    () => posts.filter((p) => p.author.username === targetUsername),
-    [posts, targetUsername]
+    () =>
+      posts.filter(
+        (p) =>
+          // Author id is authoritative (survives username changes);
+          // username only as a fallback for unpopulated authors.
+          (memberId && String(p.author.id) === String(memberId)) ||
+          (!p.author.id && p.author.username === targetUsername)
+      ).filter((p) => !postTypeFilter || p.postType === postTypeFilter),
+    [posts, memberId, targetUsername, postTypeFilter]
   );
 
   // The slice may still hold the previous profile's page while this
-  // one loads; only paginate/show-empty once it belongs to memberId.
+  // one loads; only paginate/show-empty once it belongs to this query.
   const postsBelongToMember =
     Boolean(memberId) &&
-    profileLoadedQueryKey === JSON.stringify({ authorId: memberId });
+    profileLoadedQueryKey === JSON.stringify(profilePostsParams);
 
   /* ----- Comments tab: GET /users/:id/comments, cursor paginated.
      (Deriving from loaded posts' threads showed almost nothing:
@@ -272,8 +402,13 @@ export function ProfilePage() {
   ]);
 
   const memberReviews = useMemo(
-    () => bookReviews.filter((r) => r.reviewerUsername === targetUsername),
-    [bookReviews, targetUsername]
+    () =>
+      bookReviews.filter(
+        (r) =>
+          (memberId && String(r.reviewerId) === String(memberId)) ||
+          (!r.reviewerId && r.reviewerUsername === targetUsername)
+      ),
+    [bookReviews, memberId, targetUsername]
   );
 
   const memberShelves = useMemo(
@@ -288,9 +423,11 @@ export function ProfilePage() {
 
   if (isLoading && !member) return <LoadingState rows={2} />;
   if (error && !member && error.status !== 404) {
-    return <ErrorState error={error} onRetry={() => window.location.reload()} />;
+    return <ErrorState error={error} onRetry={retryProfile} />;
   }
   if (!member) {
+    // Non-admins are being redirected to /feed by the effect above.
+    if (username && !isOwn && !isAdminViewer) return <LoadingState rows={2} />;
     return (
       <EmptyState
         title={isBangla ? 'সদস্যকে খুঁজে পাওয়া যায়নি' : 'Member not found'}
@@ -317,12 +454,152 @@ export function ProfilePage() {
     .map((id) => BOOK_GENRES.find((item) => item.id === id))
     .filter(Boolean);
 
+  const profileUrl = `${window.location.origin}/members/${member.username}`;
+  const ogDescription =
+    member.bio ||
+    (isBangla
+      ? `${member.fullName} — পাঠশালা CBS-এর সদস্য।`
+      : `${member.fullName} — member of Pathshala CBS.`);
+  const ogImage = member.coverUrl || member.avatarUrl || '';
+
+  const handleCopyProfileLink = async () => {
+    try {
+      await navigator.clipboard.writeText(profileUrl);
+      toast.success(isBangla ? 'প্রোফাইলের লিংক কপি হয়েছে!' : 'Profile link copied!');
+    } catch {
+      toast.info(profileUrl);
+    }
+  };
+  const handleShareProfile = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${member.fullName} (@${member.username}) — Pathshala CBS`,
+          text: ogDescription,
+          url: profileUrl,
+        });
+        return;
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+    handleCopyProfileLink();
+  };
+
+  // Presence only when the payload carries it and privacy allows.
+  const showOnline = member.privacy?.showOnlineStatus !== false;
+  const showLastSeen = member.privacy?.showLastSeen !== false;
+  const presenceText =
+    (typeof member.online === 'boolean' && showOnline) ||
+    (member.lastSeen && showLastSeen)
+      ? presenceLabel(
+          {
+            online: showOnline ? member.online : false,
+            lastSeen: showLastSeen ? member.lastSeen : null,
+          },
+          isBangla
+        )
+      : '';
+
+  const followersCount = member.followersCount ?? member.stats?.followersCount ?? null;
+  const followingCount = member.followingCount ?? member.stats?.followingCount ?? null;
+
+  const openFollowList = async (kind) => {
+    const seq = (followListSeqRef.current += 1);
+    setFollowList({ kind, items: [], hasMore: false, nextCursor: null, page: 1, isLoading: true, isLoadingMore: false, error: null });
+    try {
+      const api = kind === 'followers' ? usersApi.listFollowers : usersApi.listFollowing;
+      const result = await api(member.id, { limit: 30 });
+      if (followListSeqRef.current !== seq) return;
+      setFollowList({ kind, items: result.items, hasMore: result.hasMore, nextCursor: result.nextCursor, page: result.page || 1, isLoading: false, isLoadingMore: false, error: null });
+    } catch (err) {
+      if (followListSeqRef.current !== seq) return;
+      setFollowList((v) => (v ? { ...v, isLoading: false, error: err } : v));
+    }
+  };
+  const loadMoreFollowList = async () => {
+    if (!followList || followList.isLoadingMore || !followList.hasMore) return;
+    const { kind } = followList;
+    const seq = followListSeqRef.current;
+    setFollowList((v) => ({ ...v, isLoadingMore: true }));
+    try {
+      const api = kind === 'followers' ? usersApi.listFollowers : usersApi.listFollowing;
+      const result = await api(member.id, {
+        limit: 30,
+        ...(followList.nextCursor ? { cursor: followList.nextCursor } : { page: followList.page + 1 }),
+      });
+      if (followListSeqRef.current !== seq) return;
+      setFollowList((v) => {
+        if (!v || v.kind !== kind) return v;
+        const seen = new Set(v.items.map((u) => u.id));
+        return {
+          ...v,
+          items: [...v.items, ...result.items.filter((u) => !seen.has(u.id))],
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor,
+          page: result.page || v.page + 1,
+          isLoadingMore: false,
+        };
+      });
+    } catch (err) {
+      if (followListSeqRef.current !== seq) return;
+      setFollowList((v) => (v ? { ...v, isLoadingMore: false } : v));
+      toast.error(err?.message || (isBangla ? 'লোড করা যায়নি।' : 'Could not load more.'));
+    }
+  };
+
+  const handleToggleBlock = async () => {
+    setIsBlocking(true);
+    try {
+      const blocked = await toggleBlock(member.username);
+      setBlockConfirmOpen(false);
+      toast.success(
+        blocked
+          ? isBangla
+            ? 'সদস্যকে ব্লক করা হয়েছে।'
+            : 'Member blocked.'
+          : isBangla
+            ? 'ব্লক সরানো হয়েছে।'
+            : 'Member unblocked.'
+      );
+    } catch (err) {
+      toast.error(err?.message || 'Failed.');
+    } finally {
+      setIsBlocking(false);
+    }
+  };
+
+  const handleDeleteReview = async () => {
+    if (!reviewToDelete) return;
+    setIsDeletingReview(true);
+    try {
+      await deleteBookReview(reviewToDelete.id);
+      setReviewToDelete(null);
+      toast.success(isBangla ? 'রিভিউটি মুছে ফেলা হয়েছে।' : 'Review deleted.');
+    } catch (err) {
+      toast.error(err?.message || (isBangla ? 'রিভিউ মোছা যায়নি।' : 'Could not delete review.'));
+    } finally {
+      setIsDeletingReview(false);
+    }
+  };
+
   return (
     <>
       <Helmet>
         <title>
           {member.fullName} (@{member.username}) — {isBangla ? 'পাঠশালা CBS' : 'Pathshala CBS'}
         </title>
+        <meta name="description" content={ogDescription} />
+        <link rel="canonical" href={profileUrl} />
+        <meta property="og:type" content="profile" />
+        <meta property="og:title" content={`${member.fullName} (@${member.username}) — Pathshala CBS`} />
+        <meta property="og:description" content={ogDescription} />
+        <meta property="og:url" content={profileUrl} />
+        {ogImage && <meta property="og:image" content={ogImage} />}
+        <meta name="twitter:card" content={ogImage ? 'summary_large_image' : 'summary'} />
+        <meta name="twitter:title" content={`${member.fullName} (@${member.username}) — Pathshala CBS`} />
+        <meta name="twitter:description" content={ogDescription} />
+        {ogImage && <meta name="twitter:image" content={ogImage} />}
       </Helmet>
 
       <div className="space-y-5">
@@ -330,23 +607,48 @@ export function ProfilePage() {
         <Card className="overflow-hidden">
           <div className="h-36 sm:h-48 w-full relative bg-gradient-to-r from-primary via-secondary to-primary">
             {member.coverUrl && (
-              <img
-                src={member.coverUrl}
-                alt={`${member.fullName} cover`}
-                className="w-full h-full object-cover"
-              />
+              <button
+                type="button"
+                className="block w-full h-full cursor-zoom-in"
+                aria-label={isBangla ? 'কভার ছবি বড় করে দেখুন' : 'View cover photo'}
+                onClick={() => setLightbox({ url: member.coverUrl, alt: `${member.fullName} cover` })}
+              >
+                <img
+                  src={member.coverUrl}
+                  alt={`${member.fullName} cover`}
+                  className="w-full h-full object-cover"
+                />
+              </button>
             )}
           </div>
 
           <div className="px-5 sm:px-6 pb-6">
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 -mt-10 sm:-mt-12 relative z-10">
               <div className="flex items-end gap-4">
-                <Avatar
-                  src={member.avatarUrl}
-                  name={member.fullName}
-                  size="xl"
-                  className="ring-4 ring-surface rounded-full"
-                />
+                {member.avatarUrl ? (
+                  <button
+                    type="button"
+                    className="cursor-zoom-in rounded-full shrink-0"
+                    aria-label={isBangla ? 'প্রোফাইল ছবি বড় করে দেখুন' : 'View profile photo'}
+                    onClick={() => setLightbox({ url: member.avatarUrl, alt: member.fullName })}
+                  >
+                    <Avatar
+                      src={member.avatarUrl}
+                      name={member.fullName}
+                      size="xl"
+                      online={typeof member.online === 'boolean' && showOnline ? member.online : undefined}
+                      className="ring-4 ring-surface rounded-full"
+                    />
+                  </button>
+                ) : (
+                  <Avatar
+                    src={member.avatarUrl}
+                    name={member.fullName}
+                    size="xl"
+                    online={typeof member.online === 'boolean' && showOnline ? member.online : undefined}
+                    className="ring-4 ring-surface rounded-full"
+                  />
+                )}
                 <div className="pb-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="text-xl sm:text-2xl font-bold text-ink">{member.fullName}</h1>
@@ -361,10 +663,40 @@ export function ProfilePage() {
                     )}
                   </div>
                   <p className="text-sm text-ink-muted">@{member.username}</p>
+                  {presenceText && (
+                    <p className="text-xs text-ink-muted inline-flex items-center gap-1.5 mt-0.5">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'h-2 w-2 rounded-full',
+                          member.online && showOnline ? 'bg-success' : 'bg-slate-400'
+                        )}
+                      />
+                      {presenceText}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleShareProfile}
+                  aria-label={isBangla ? 'প্রোফাইল শেয়ার করুন' : 'Share profile'}
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>{isBangla ? 'শেয়ার' : 'Share'}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={handleCopyProfileLink}
+                  aria-label={isBangla ? 'প্রোফাইলের লিংক কপি করুন' : 'Copy profile link'}
+                  title={isBangla ? 'লিংক কপি করুন' : 'Copy link'}
+                >
+                  <Copy className="h-4 w-4 text-ink-muted" />
+                </Button>
                 {isOwn ? (
                   <Link to={ROUTES.EDIT_PROFILE}>
                     <Button variant="primary" size="sm">
@@ -467,24 +799,8 @@ export function ProfilePage() {
                       variant="ghost"
                       size="icon"
                       aria-label={isBangla ? 'রিপোর্ট করুন' : 'Report member'}
-                      onClick={async () => {
-                        try {
-                          await reportsApi.create({ targetType: 'user', targetId: member.id, reason: 'other' });
-                          toast.success(
-                            isBangla
-                              ? 'রিপোর্টটি মডারেশন টিমের কাছে পাঠানো হয়েছে।'
-                              : 'Report sent to the moderation team.'
-                          );
-                        } catch (err) {
-                          toast.error(
-                            err?.status === 409
-                              ? isBangla
-                                ? 'আপনি ইতিমধ্যে এই সদস্যকে রিপোর্ট করেছেন।'
-                                : 'You already have an open report for this member.'
-                              : err?.message || 'Report failed.'
-                          );
-                        }
-                      }}
+                      title={isBangla ? 'রিপোর্ট করুন' : 'Report member'}
+                      onClick={() => setReportOpen(true)}
                     >
                       <Flag className="h-4 w-4 text-warning" />
                     </Button>
@@ -493,22 +809,16 @@ export function ProfilePage() {
                       variant="ghost"
                       size="icon"
                       aria-label={isBlocked ? 'Unblock member' : 'Block member'}
-                      onClick={async () => {
-                        try {
-                          const blocked = await toggleBlock(member.username);
-                          toast.success(
-                            blocked
-                              ? isBangla
-                                ? 'সদস্যকে ব্লক করা হয়েছে।'
-                                : 'Member blocked.'
-                              : isBangla
-                                ? 'ব্লক সরানো হয়েছে।'
-                                : 'Member unblocked.'
-                          );
-                        } catch (err) {
-                          toast.error(err?.message || 'Failed.');
-                        }
-                      }}
+                      title={
+                        isBlocked
+                          ? isBangla
+                            ? 'আনব্লক করুন'
+                            : 'Unblock member'
+                          : isBangla
+                            ? 'ব্লক করুন'
+                            : 'Block member'
+                      }
+                      onClick={() => (isBlocked ? handleToggleBlock() : setBlockConfirmOpen(true))}
                     >
                       <Ban className={cn('h-4 w-4', isBlocked ? 'text-danger' : 'text-ink-muted')} />
                     </Button>
@@ -536,11 +846,29 @@ export function ProfilePage() {
             </div>
 
             {/* Stats row */}
-            <div className="grid grid-cols-3 gap-3 max-w-md mt-5 pt-4 border-t border-line">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-3 max-w-xl mt-5 pt-4 border-t border-line">
               <div>
                 <p className="text-lg font-bold text-ink">{member.stats?.postsCount ?? memberPosts.length}</p>
                 <p className="text-xs text-ink-muted">{isBangla ? 'মোট পোস্ট' : 'Posts'}</p>
               </div>
+              <button
+                type="button"
+                onClick={() => openFollowList('followers')}
+                className="text-left cursor-pointer rounded-lg hover:bg-surface-muted -m-1 p-1 transition-colors"
+                aria-label={isBangla ? 'ফলোয়ারদের তালিকা দেখুন' : 'View followers'}
+              >
+                <p className="text-lg font-bold text-ink">{followersCount ?? '—'}</p>
+                <p className="text-xs text-ink-muted">{isBangla ? 'ফলোয়ার' : 'Followers'}</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => openFollowList('following')}
+                className="text-left cursor-pointer rounded-lg hover:bg-surface-muted -m-1 p-1 transition-colors"
+                aria-label={isBangla ? 'ফলো করা সদস্যদের তালিকা দেখুন' : 'View following'}
+              >
+                <p className="text-lg font-bold text-ink">{followingCount ?? '—'}</p>
+                <p className="text-xs text-ink-muted">{isBangla ? 'ফলো করছেন' : 'Following'}</p>
+              </button>
               <div>
                 <p className="text-lg font-bold text-ink">{member.stats?.commentsCount ?? memberComments.length}</p>
                 <p className="text-xs text-ink-muted">{isBangla ? 'মোট মন্তব্য' : 'Comments'}</p>
@@ -554,6 +882,57 @@ export function ProfilePage() {
             </div>
           </div>
         </Card>
+
+        {error && error.status !== 404 && (
+          <Card className="p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-ink">
+            <span>
+              {isBangla
+                ? 'সর্বশেষ তথ্য লোড করা যায়নি — আগের তথ্যই দেখানো হচ্ছে।'
+                : 'Could not refresh this profile — showing the last loaded data.'}
+            </span>
+            <Button variant="outline" size="sm" onClick={retryProfile} isLoading={isLoading}>
+              {isBangla ? 'আবার চেষ্টা করুন' : 'Retry'}
+            </Button>
+          </Card>
+        )}
+
+        {isOwn && (
+          <div className="grid grid-cols-3 gap-3">
+            <Link to={ROUTES.SAVED_POSTS} className="block">
+              <Card className="p-4 h-full hover:bg-surface-muted transition-colors">
+                <Bookmark className="h-5 w-5 text-secondary" />
+                <p className="text-sm font-semibold text-ink mt-2">
+                  {isBangla ? 'সংরক্ষিত পোস্ট' : 'Saved Posts'}
+                </p>
+                <p className="text-xs text-ink-muted">
+                  {savedCount} {isBangla ? 'টি সংরক্ষিত' : 'saved'}
+                </p>
+              </Card>
+            </Link>
+            <Link to={ROUTES.CREATE_POST} className="block">
+              <Card className="p-4 h-full hover:bg-surface-muted transition-colors">
+                <FileText className="h-5 w-5 text-secondary" />
+                <p className="text-sm font-semibold text-ink mt-2">
+                  {isBangla ? 'আমার ড্রাফট' : 'My Drafts'}
+                </p>
+                <p className="text-xs text-ink-muted">
+                  {draftsCount} {isBangla ? 'টি ড্রাফট' : 'drafts'}
+                </p>
+              </Card>
+            </Link>
+            <Link to={ROUTES.SETTINGS} className="block">
+              <Card className="p-4 h-full hover:bg-surface-muted transition-colors">
+                <Settings className="h-5 w-5 text-secondary" />
+                <p className="text-sm font-semibold text-ink mt-2">
+                  {isBangla ? 'সেটিংস' : 'Settings'}
+                </p>
+                <p className="text-xs text-ink-muted">
+                  {isBangla ? 'অ্যাকাউন্ট ও প্রাইভেসি' : 'Account & privacy'}
+                </p>
+              </Card>
+            </Link>
+          </div>
+        )}
 
         {isBlocked && !isOwn && (
           <Card className="p-4 border-danger/35 bg-danger/10 text-sm text-ink">
@@ -594,6 +973,37 @@ export function ProfilePage() {
         {/* Tab Panels */}
         {activeTab === 'posts' && (
           <div className="space-y-4">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1" role="group" aria-label={isBangla ? 'পোস্টের ধরন' : 'Post type filter'}>
+              <button
+                type="button"
+                onClick={() => setPostTypeFilter('')}
+                aria-pressed={!postTypeFilter}
+                className={cn(
+                  'px-3 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap cursor-pointer shrink-0 transition-colors',
+                  !postTypeFilter
+                    ? 'bg-secondary text-white border-secondary'
+                    : 'bg-surface text-ink-muted border-line hover:text-ink'
+                )}
+              >
+                {isBangla ? 'সব পোস্ট' : 'All posts'}
+              </button>
+              {POST_TYPE_FILTERS.map((type) => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => setPostTypeFilter(type)}
+                  aria-pressed={postTypeFilter === type}
+                  className={cn(
+                    'px-3 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap cursor-pointer shrink-0 transition-colors',
+                    postTypeFilter === type
+                      ? 'bg-secondary text-white border-secondary'
+                      : 'bg-surface text-ink-muted border-line hover:text-ink'
+                  )}
+                >
+                  {isBangla ? POST_TYPE_LABELS[type].bn : POST_TYPE_LABELS[type].en}
+                </button>
+              ))}
+            </div>
             {(isLoadingPosts || !postsBelongToMember) &&
             memberPosts.length === 0 &&
             !postsError ? (
@@ -605,16 +1015,41 @@ export function ProfilePage() {
               <ErrorState
                 error={postsError}
                 onRetry={() =>
-                  memberId && loadFeed({ authorId: memberId }, { slice: 'profile' }).catch(() => {})
+                  memberId && loadFeed(profilePostsParams, { slice: 'profile' }).catch(() => {})
                 }
               />
             ) : memberPosts.length === 0 ? (
               <EmptyState
-                title={isBangla ? 'এখনো কোনো পোস্ট নেই' : 'No posts yet'}
+                title={
+                  postTypeFilter
+                    ? isBangla
+                      ? 'এই ধরনের কোনো পোস্ট নেই'
+                      : 'No posts of this type'
+                    : isBangla
+                      ? 'এখনো কোনো পোস্ট নেই'
+                      : 'No posts yet'
+                }
                 description={
-                  isBangla
-                    ? 'এই সদস্য এখনো কোনো পাবলিক পোস্ট প্রকাশ করেননি।'
-                    : 'This member has not published any public posts yet.'
+                  postTypeFilter
+                    ? isBangla
+                      ? 'অন্য ধরন বেছে দেখুন অথবা সব পোস্ট দেখুন।'
+                      : 'Try another type, or view all posts.'
+                    : isBangla
+                      ? 'এই সদস্য এখনো কোনো পাবলিক পোস্ট প্রকাশ করেননি।'
+                      : 'This member has not published any public posts yet.'
+                }
+                action={
+                  postTypeFilter ? (
+                    <Button variant="outline" size="sm" onClick={() => setPostTypeFilter('')}>
+                      {isBangla ? 'সব পোস্ট দেখুন' : 'View all posts'}
+                    </Button>
+                  ) : isOwn ? (
+                    <Link to={ROUTES.CREATE_POST}>
+                      <Button variant="primary" size="sm">
+                        {isBangla ? 'প্রথম পোস্ট লিখুন' : 'Write your first post'}
+                      </Button>
+                    </Link>
+                  ) : null
                 }
               />
             ) : (
@@ -731,25 +1166,71 @@ export function ProfilePage() {
                 }
               />
             ) : (
-              memberReviews.map((rev) => (
-                <Card key={rev.id} className="p-5 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h3 className="text-base font-bold text-ink">{rev.bookTitle}</h3>
-                      <p className="text-xs text-ink-muted">{rev.author}</p>
-                    </div>
-                    <div className="inline-flex items-center gap-0.5 text-amber-500">
-                      {Array.from({ length: 5 }).map((_, i) => (
-                        <Star
-                          key={i}
-                          className={cn('h-4 w-4', i < rev.rating ? 'fill-current' : 'opacity-30')}
+              memberReviews.map((rev) => {
+                const genreMeta = BOOK_GENRES.find((g) => g.id === rev.genre);
+                return (
+                  <Card key={rev.id} className="p-5 flex flex-col sm:flex-row gap-5">
+                    {rev.coverUrl && (
+                      <button
+                        type="button"
+                        className="shrink-0 cursor-zoom-in"
+                        aria-label={isBangla ? 'বইয়ের প্রচ্ছদ বড় করে দেখুন' : 'View book cover'}
+                        onClick={() => setLightbox({ url: rev.coverUrl, alt: rev.bookTitle })}
+                      >
+                        <img
+                          src={rev.coverUrl}
+                          alt={rev.bookTitle}
+                          loading="lazy"
+                          className="w-full sm:w-28 h-40 sm:h-36 rounded-xl object-cover border border-line"
                         />
-                      ))}
+                      </button>
+                    )}
+                    <div className="flex-1 min-w-0 space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-bold text-ink">{rev.bookTitle}</h3>
+                          <p className="text-xs text-ink-muted">{rev.author}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex items-center gap-0.5 text-amber-500" aria-label={`${rev.rating}/5`}>
+                            {Array.from({ length: 5 }).map((_, i) => (
+                              <Star
+                                key={i}
+                                className={cn('h-4 w-4', i < rev.rating ? 'fill-current' : 'opacity-30')}
+                              />
+                            ))}
+                          </div>
+                          {isOwn && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={isBangla ? 'রিভিউ মুছুন' : 'Delete review'}
+                              title={isBangla ? 'রিভিউ মুছুন' : 'Delete review'}
+                              onClick={() => setReviewToDelete(rev)}
+                            >
+                              <Trash2 className="h-4 w-4 text-danger" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                        {(genreMeta || rev.genre) && (
+                          <Badge tone="secondary">
+                            {genreMeta ? (isBangla ? genreMeta.labelBn : genreMeta.labelEn) : rev.genre}
+                          </Badge>
+                        )}
+                        {rev.createdAt && <span>{formatRelativeDate(rev.createdAt, lang)}</span>}
+                      </div>
+                      <p className="text-sm text-ink leading-relaxed">{rev.review}</p>
+                      {rev.readingExperience && (
+                        <p className="text-xs text-ink-muted italic border-l-2 border-accent pl-3">
+                          {rev.readingExperience}
+                        </p>
+                      )}
                     </div>
-                  </div>
-                  <p className="text-sm text-ink leading-relaxed">{rev.review}</p>
-                </Card>
-              ))
+                  </Card>
+                );
+              })
             )}
           </div>
         )}
@@ -793,38 +1274,373 @@ export function ProfilePage() {
 
         {activeTab === 'about' && (
           <Card className="p-6 space-y-5">
-            <div className="space-y-2">
-              <h2 className="text-sm font-semibold text-ink">
-                {isBangla ? 'পাঠ্য আগ্রহ' : 'Reading Interests'}
-              </h2>
-              <div className="flex flex-wrap gap-2">
-                {interestLabels.map((item) => (
-                  <Badge key={item.id} tone="primary">
-                    {isBangla ? item.labelBn : item.labelEn}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-            <div className="space-y-2">
-              <h2 className="text-sm font-semibold text-ink">
-                {isBangla ? 'প্রিয় বইয়ের ধারা' : 'Favorite Book Genres'}
-              </h2>
-              <div className="flex flex-wrap gap-2">
-                {genreLabels.map((item) => (
-                  <Badge key={item.id} tone="secondary">
-                    {isBangla ? item.labelBn : item.labelEn}
-                  </Badge>
-                ))}
-              </div>
-            </div>
+            {interestLabels.length === 0 && genreLabels.length === 0 && !member.bio ? (
+              <EmptyState
+                icon={BookOpen}
+                title={isBangla ? 'বিস্তারিত এখনো যোগ করা হয়নি' : 'Nothing here yet'}
+                description={
+                  isOwn
+                    ? isBangla
+                      ? 'বায়ো, পাঠ্য আগ্রহ ও প্রিয় বইয়ের ধারা যোগ করলে সদস্যরা আপনাকে সহজে চিনতে পারবেন।'
+                      : 'Add a bio, reading interests and favorite genres so members can get to know you.'
+                    : isBangla
+                      ? 'এই সদস্য এখনো বিস্তারিত তথ্য যোগ করেননি।'
+                      : 'This member has not added any details yet.'
+                }
+                action={
+                  isOwn && (
+                    <Link to={ROUTES.EDIT_PROFILE}>
+                      <Button variant="primary" size="sm">
+                        <Pencil className="h-3.5 w-3.5" />
+                        {isBangla ? 'প্রোফাইল সম্পূর্ণ করুন' : 'Complete your profile'}
+                      </Button>
+                    </Link>
+                  )
+                }
+              />
+            ) : (
+              <>
+                {member.bio && (
+                  <div className="space-y-2">
+                    <h2 className="text-sm font-semibold text-ink">{isBangla ? 'বায়ো' : 'Bio'}</h2>
+                    <p className="text-sm text-ink leading-relaxed">{member.bio}</p>
+                  </div>
+                )}
+                {interestLabels.length > 0 && (
+                  <div className="space-y-2">
+                    <h2 className="text-sm font-semibold text-ink">
+                      {isBangla ? 'পাঠ্য আগ্রহ' : 'Reading Interests'}
+                    </h2>
+                    <div className="flex flex-wrap gap-2">
+                      {interestLabels.map((item) => (
+                        <Badge key={item.id} tone="primary">
+                          {isBangla ? item.labelBn : item.labelEn}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {genreLabels.length > 0 && (
+                  <div className="space-y-2">
+                    <h2 className="text-sm font-semibold text-ink">
+                      {isBangla ? 'প্রিয় বইয়ের ধারা' : 'Favorite Book Genres'}
+                    </h2>
+                    <div className="flex flex-wrap gap-2">
+                      {genreLabels.map((item) => (
+                        <Badge key={item.id} tone="secondary">
+                          {isBangla ? item.labelBn : item.labelEn}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {isOwn && (interestLabels.length === 0 || genreLabels.length === 0 || !member.bio) && (
+                  <Link to={ROUTES.EDIT_PROFILE} className="inline-block">
+                    <Button variant="outline" size="sm">
+                      <Pencil className="h-3.5 w-3.5" />
+                      {isBangla ? 'বাকি তথ্য যোগ করুন' : 'Add the missing details'}
+                    </Button>
+                  </Link>
+                )}
+              </>
+            )}
             <p className="text-xs text-ink-muted pt-3 border-t border-line">
               {isBangla
-                ? 'সদস্যদের ব্যক্তিগত ইমেইল ঠিকানা কখনোই পাবলিক প্রোফাইলে প্রকাশ করা হয় না।'
+                ? 'সদস্যদের ব্যক্তিগত ইমেইল ঠিকানা কখনোই পাবলিক প্রোফাইলে প্রকাশ করা হয় না।'
                 : 'Private email addresses are never shown on public member profiles.'}
             </p>
           </Card>
         )}
       </div>
+
+      <ReportMemberModal
+        open={reportOpen}
+        member={member}
+        isBangla={isBangla}
+        onClose={() => setReportOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={blockConfirmOpen}
+        title={isBangla ? `${member.fullName}-কে ব্লক করবেন?` : `Block ${member.fullName}?`}
+        description={
+          isBangla
+            ? 'ব্লক করলে তিনি আপনাকে মেসেজ পাঠাতে বা ফলো করতে পারবেন না, এবং আপনাদের follow সম্পর্ক ছিন্ন হয়ে যাবে। পরে যেকোনো সময় আনব্লক করতে পারবেন।'
+            : 'They will no longer be able to message or follow you, and your follow connection will be removed. You can unblock anytime.'
+        }
+        confirmLabel={isBangla ? 'ব্লক করুন' : 'Block'}
+        isLoading={isBlocking}
+        onConfirm={handleToggleBlock}
+        onCancel={() => setBlockConfirmOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(reviewToDelete)}
+        title={isBangla ? 'রিভিউটি মুছে ফেলবেন?' : 'Delete this review?'}
+        description={
+          reviewToDelete
+            ? isBangla
+              ? `“${reviewToDelete.bookTitle}” রিভিউটি স্থায়ীভাবে মুছে যাবে।`
+              : `Your review of “${reviewToDelete.bookTitle}” will be permanently deleted.`
+            : ''
+        }
+        confirmLabel={isBangla ? 'মুছে ফেলুন' : 'Delete'}
+        isLoading={isDeletingReview}
+        onConfirm={handleDeleteReview}
+        onCancel={() => setReviewToDelete(null)}
+      />
+
+      {followList && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="presentation"
+          onClick={() => {
+            followListSeqRef.current += 1;
+            setFollowList(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={followList.kind === 'followers' ? 'Followers' : 'Following'}
+            className="w-full max-w-md max-h-[80vh] flex flex-col rounded-2xl border border-line bg-surface shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-line">
+              <h2 className="text-base font-semibold text-ink">
+                {followList.kind === 'followers'
+                  ? isBangla
+                    ? 'ফলোয়ার'
+                    : 'Followers'
+                  : isBangla
+                    ? 'ফলো করছেন'
+                    : 'Following'}
+              </h2>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={isBangla ? 'বন্ধ করুন' : 'Close'}
+                onClick={() => {
+                  followListSeqRef.current += 1;
+                  setFollowList(null);
+                }}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="overflow-y-auto px-3 py-2">
+              {followList.isLoading ? (
+                <LoadingState rows={2} />
+              ) : followList.error ? (
+                <ErrorState error={followList.error} onRetry={() => openFollowList(followList.kind)} />
+              ) : followList.items.length === 0 ? (
+                <EmptyState
+                  title={
+                    followList.kind === 'followers'
+                      ? isBangla
+                        ? 'এখনো কোনো ফলোয়ার নেই'
+                        : 'No followers yet'
+                      : isBangla
+                        ? 'কাউকে ফলো করেন না'
+                        : 'Not following anyone yet'
+                  }
+                />
+              ) : (
+                <ul className="divide-y divide-line">
+                  {followList.items.map((user) => (
+                    <li key={user.id} className="flex items-center gap-3 py-2.5 px-2">
+                      <Link
+                        to={`/members/${user.username}`}
+                        onClick={() => setFollowList(null)}
+                        className="flex items-center gap-3 min-w-0 flex-1"
+                      >
+                        <Avatar src={user.avatarUrl} name={user.fullName} size="md" />
+                        <span className="min-w-0">
+                          <span className="block text-sm font-semibold text-ink truncate">
+                            {user.fullName}
+                          </span>
+                          <span className="block text-xs text-ink-muted truncate">
+                            @{user.username}
+                          </span>
+                        </span>
+                      </Link>
+                      {user.username !== currentUsername && (
+                        <FollowButton member={user} />
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {followList.hasMore && !followList.isLoading && (
+                <div className="flex justify-center py-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={loadMoreFollowList}
+                    isLoading={followList.isLoadingMore}
+                  >
+                    {isBangla ? 'আরও দেখুন' : 'Load more'}
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lightbox && (
+        <div
+          className="fixed inset-0 z-[70] bg-slate-950/85 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.alt}
+          onClick={() => setLightbox(null)}
+        >
+          <button
+            type="button"
+            autoFocus
+            aria-label={isBangla ? 'বন্ধ করুন' : 'Close'}
+            className="absolute top-4 right-4 inline-flex h-10 w-10 items-center justify-center rounded-full bg-surface/90 text-ink cursor-pointer"
+            onClick={() => setLightbox(null)}
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightbox.url}
+            alt={lightbox.alt}
+            className="max-w-full max-h-[90vh] rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
     </>
+  );
+}
+
+function ReportMemberModal({ open, member, isBangla, onClose }) {
+  const [reason, setReason] = useState('spam');
+  const [details, setDetails] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    setReason('spam');
+    setDetails('');
+    const onKey = (event) => {
+      if (event.key === 'Escape') onClose?.();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open || !member) return null;
+
+  const submit = async () => {
+    setIsSubmitting(true);
+    try {
+      await reportsApi.create({
+        targetType: 'user',
+        targetId: member.id,
+        reason,
+        details: details.trim(),
+      });
+      toast.success(
+        isBangla
+          ? 'রিপোর্টটি মডারেশন টিমের কাছে পাঠানো হয়েছে।'
+          : 'Report sent to the moderation team.'
+      );
+      onClose?.();
+    } catch (err) {
+      toast.error(
+        err?.status === 409
+          ? isBangla
+            ? 'আপনি ইতিমধ্যে এই সদস্যকে রিপোর্ট করেছেন।'
+            : 'You already have an open report for this member.'
+          : err?.message || (isBangla ? 'রিপোর্ট পাঠানো যায়নি।' : 'Report failed.')
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+      role="presentation"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isBangla ? 'সদস্যকে রিপোর্ট করুন' : 'Report member'}
+        className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 space-y-4 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold text-ink">
+            {isBangla ? `${member.fullName}-কে রিপোর্ট করুন` : `Report ${member.fullName}`}
+          </h2>
+          <p className="text-sm text-ink-muted">
+            {isBangla
+              ? 'কারণটি বেছে নিন। রিপোর্টটি মডারেশন টিম পর্যালোচনা করবে; সদস্যটি জানতে পারবেন না কে রিপোর্ট করেছেন।'
+              : 'Choose a reason. The moderation team will review it; the member will not know who reported them.'}
+          </p>
+        </div>
+        <fieldset className="space-y-1.5">
+          <legend className="text-sm font-medium text-ink pb-1">
+            {isBangla ? 'কারণ' : 'Reason'}
+          </legend>
+          {REPORT_REASONS.map((item) => (
+            <label
+              key={item.key}
+              className={cn(
+                'flex items-center gap-2.5 rounded-xl border px-3 py-2 text-sm cursor-pointer transition-colors',
+                reason === item.key
+                  ? 'border-secondary bg-secondary/10 text-ink'
+                  : 'border-line text-ink-muted hover:text-ink'
+              )}
+            >
+              <input
+                type="radio"
+                name="report-reason"
+                value={item.key}
+                checked={reason === item.key}
+                onChange={() => setReason(item.key)}
+                className="h-4 w-4 accent-primary"
+              />
+              {isBangla ? item.bn : item.en}
+            </label>
+          ))}
+        </fieldset>
+        <div className="space-y-1">
+          <label htmlFor="report-details" className="block text-sm font-medium text-ink">
+            {isBangla ? 'বিস্তারিত (ঐচ্ছিক)' : 'Details (optional)'}
+          </label>
+          <textarea
+            id="report-details"
+            rows={3}
+            maxLength={500}
+            value={details}
+            onChange={(e) => setDetails(e.target.value)}
+            placeholder={
+              isBangla
+                ? 'কী ঘটেছে সংক্ষেপে লিখুন…'
+                : 'Briefly describe what happened…'
+            }
+            className="w-full p-3 rounded-xl border border-line bg-surface text-sm text-ink placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-secondary/25 focus:border-secondary resize-y"
+          />
+          <p className="text-right text-xs text-ink-muted">{details.length}/500</p>
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" size="sm" onClick={onClose} disabled={isSubmitting}>
+            {isBangla ? 'বাতিল' : 'Cancel'}
+          </Button>
+          <Button variant="danger" size="sm" onClick={submit} isLoading={isSubmitting}>
+            <Flag className="h-3.5 w-3.5" />
+            {isBangla ? 'রিপোর্ট পাঠান' : 'Send report'}
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }

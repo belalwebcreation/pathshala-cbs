@@ -28,4 +28,6 @@ const readingListItemSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+readingListItemSchema.index({ ownerId: 1, createdAt: -1, _id: -1 });
+
 export const ReadingListItem = mongoose.model('ReadingListItem', readingListItemSchema);

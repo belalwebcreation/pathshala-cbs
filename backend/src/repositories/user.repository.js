@@ -54,7 +54,10 @@ export const userRepository = {
   },
 
   async isUsernameTaken(username) {
-    const existing = await User.exists({ username: username.toLowerCase() });
+    const name = username.toLowerCase();
+    const existing = await User.exists({
+      $or: [{ username: name }, { 'usernameHistory.username': name }],
+    });
     return Boolean(existing);
   },
 

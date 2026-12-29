@@ -90,6 +90,26 @@ export function normalizeUser(user) {
       readReceipts: true,
     },
     stats: user.stats || {},
+    // Viewer-relative block state (profile/directory payloads).
+    // Undefined (not false) when the backend did not report it, so
+    // session-known block state is never wiped by a thinner payload.
+    isBlocked:
+      user.isBlocked != null
+        ? Boolean(user.isBlocked)
+        : user.blocked != null
+          ? Boolean(user.blocked)
+          : undefined,
+    followersCount: user.stats?.followersCount ?? user.followersCount ?? null,
+    followingCount: user.stats?.followingCount ?? user.followingCount ?? null,
+    // Presence, only when the payload actually carries it (privacy
+    // stripping happens server-side; undefined = unknown, hide UI).
+    online:
+      user.online != null
+        ? Boolean(user.online)
+        : user.isOnline != null
+          ? Boolean(user.isOnline)
+          : undefined,
+    lastSeen: user.lastSeenAt || user.lastSeen || null,
     // Viewer-relative follow state (profile/directory payloads); direct
     // messaging needs isMutual. Absent on auth payloads -> false.
     isFollowing: Boolean(user.isFollowing),
@@ -650,7 +670,8 @@ async function del(path, params) {
 function pageOf(data, normalize) {
   const raw = Array.isArray(data)
     ? data
-    : data?.items || data?.posts || data?.data || data?.comments || data?.reactions || [];
+    : data?.items || data?.posts || data?.data || data?.comments || data?.reactions ||
+      data?.users || data?.followers || data?.following || [];
   const list = Array.isArray(raw) ? raw : [];
   const nextCursor =
     (!Array.isArray(data) &&
@@ -782,7 +803,72 @@ export const usersApi = {
   async toggleBlock(id) {
     return post(`/users/${id}/block`);
   },
+  /**
+   * GET /users/check-username?username= -> { available } (tolerates
+   * { isAvailable } / { exists } / { taken }). Returns true/false, or
+   * null when the response carries no verdict.
+   */
+  async checkUsername(username, options = {}) {
+    const data = await get('/users/check-username', { username }, options);
+    if (data?.available != null) return Boolean(data.available);
+    if (data?.isAvailable != null) return Boolean(data.isAvailable);
+    if (data?.exists != null) return !data.exists;
+    if (data?.taken != null) return !data.taken;
+    return null;
+  },
+  /**
+   * POST /users/profile/media (multipart: file + kind=avatar|cover).
+   * Response may be { avatarUrl, coverUrl }, { url, kind }, or wrap
+   * either in { media } / { user }. Returns { avatarUrl?, coverUrl? }.
+   */
+  async uploadProfileMedia(kind, file, onProgress) {
+    const form = new FormData();
+    form.append('kind', kind);
+    form.append('file', file);
+    const { data } = await apiClient.post('/users/profile/media', form, {
+      timeout: 60000,
+      onUploadProgress: (event) => {
+        if (onProgress && event.total) onProgress(Math.round((event.loaded / event.total) * 100));
+      },
+    });
+    const body = data?.media || data?.user || data || {};
+    const out = {};
+    if (body.avatarUrl) out.avatarUrl = body.avatarUrl;
+    if (body.coverUrl) out.coverUrl = body.coverUrl;
+    if (body.url) out[body.kind === 'cover' || kind === 'cover' ? 'coverUrl' : 'avatarUrl'] = body.url;
+    if (!out.avatarUrl && !out.coverUrl) {
+      throw { status: 502, message: 'Upload succeeded but no image URL was returned.' };
+    }
+    return out;
+  },
+  /** GET /users/:id/followers|following -> pageOf(normalizeUser). */
+  async listFollowers(id, params = {}, options = {}) {
+    return pageOf(
+      await get(`/users/${encodeURIComponent(id)}/followers`, params, options),
+      normalizeFollowRow
+    );
+  },
+  async listFollowing(id, params = {}, options = {}) {
+    return pageOf(
+      await get(`/users/${encodeURIComponent(id)}/following`, params, options),
+      normalizeFollowRow
+    );
+  },
 };
+
+/** Follow rows may be bare users or { followerId|followingId|user: {...} }. */
+function normalizeFollowRow(row) {
+  if (!row) return null;
+  const user =
+    row.user && typeof row.user === 'object'
+      ? row.user
+      : row.followerId && typeof row.followerId === 'object'
+        ? row.followerId
+        : row.followingId && typeof row.followingId === 'object'
+          ? row.followingId
+          : row;
+  return normalizeUser(user);
+}
 
 /* ---------------- Posts & comments ---------------- */
 

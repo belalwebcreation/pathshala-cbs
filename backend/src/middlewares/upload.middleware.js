@@ -63,3 +63,22 @@ export const uploadPostImages = multer({
     return callback(null, true);
   },
 }).array('images', 4);
+
+/**
+ * Profile avatar/cover: one image, max 5 MB (Cloudinary resizes it on
+ * upload). Accepts any single file field name ('file', 'image',
+ * 'avatar', 'cover') so clients are not coupled to one name; the
+ * target slot comes from the `kind` body field (avatar|cover).
+ */
+export const uploadProfileImage = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter(_req, file, callback) {
+    if (!POST_IMAGE_MIME_TYPES.has(file.mimetype)) {
+      return callback(
+        ApiError.badRequest(`Unsupported image type: ${file.mimetype}`, null, 'UNSUPPORTED_MIME_TYPE')
+      );
+    }
+    return callback(null, true);
+  },
+}).any();

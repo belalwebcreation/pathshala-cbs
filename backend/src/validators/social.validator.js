@@ -24,8 +24,22 @@ export const updateProfileSchema = z.object({
     .optional(),
   bio: z.string().trim().max(240).optional(),
   location: z.string().trim().max(80).optional(),
-  avatarUrl: z.string().url().max(500).or(z.literal('')).optional(),
-  coverUrl: z.string().url().max(500).or(z.literal('')).optional(),
+  // https only: a profile image URL is rendered as <img src> for every
+  // visitor, so javascript:/data:/plain-http values must not be stored.
+  avatarUrl: z
+    .string()
+    .url()
+    .max(500)
+    .refine((u) => u.startsWith('https://'), 'Image URL must use https')
+    .or(z.literal(''))
+    .optional(),
+  coverUrl: z
+    .string()
+    .url()
+    .max(500)
+    .refine((u) => u.startsWith('https://'), 'Image URL must use https')
+    .or(z.literal(''))
+    .optional(),
   interests: z.array(z.string().trim().max(40)).max(15).optional(),
   favoriteGenres: z.array(z.string().trim().max(40)).max(15).optional(),
   onboardingCompleted: z.boolean().optional(),
@@ -153,6 +167,30 @@ export const reactionsQuerySchema = z.object({
   cursor: z.string().trim().min(1).max(512).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
   type: z.enum(REACTION_TYPES).optional(),
+});
+
+export const checkUsernameQuerySchema = z.object({
+  username: z.string().trim().min(1).max(60),
+});
+
+// Profile sub-resources (reading lists / reviews / followers /
+// following): cursor preferred, page kept for simple clients.
+export const profileListQuerySchema = z.object({
+  cursor: z.string().trim().min(1).max(512).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+
+export const userReadingListsQuerySchema = profileListQuerySchema.extend({
+  shelf: z.enum(SHELF_KEYS).optional(),
+});
+
+export const userReviewsQuerySchema = profileListQuerySchema.extend({
+  genre: z.string().trim().toLowerCase().max(60).optional(),
+});
+
+export const profileMediaKindParamsSchema = z.object({
+  kind: z.enum(['avatar', 'cover']),
 });
 
 export const searchQuerySchema = z.object({

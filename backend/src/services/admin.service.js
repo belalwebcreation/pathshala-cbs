@@ -10,11 +10,13 @@ import { DiscussionCategory } from '../models/DiscussionCategory.js';
 import { Message } from '../models/Message.js';
 import { ModerationAction } from '../models/ModerationAction.js';
 import { Post } from '../models/Post.js';
+import { Reaction } from '../models/Reaction.js';
 import { Report } from '../models/Report.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
 import { emitToPost } from '../sockets/index.js';
-import { softDeleteCommentTree } from './comment.service.js';
+import { countableCommentReactions, softDeleteCommentTree } from './comment.service.js';
+import { adjustReactionsReceived } from './userStats.service.js';
 import { notifyAnnouncement } from './notification.service.js';
 
 function escapeRegex(value) {
@@ -324,12 +326,20 @@ export const adminService = {
       post.isPinned = action === 'pin';
     }
     await post.save();
-    // Keep author postsCount in sync (mirrors postService.deletePost).
+    // Keep author postsCount in sync (mirrors postService.deletePost);
+    // reactionsReceived moves with it by the post's countable
+    // reactions (everyone's except the author's own).
     if (post.status === 'published' && (action === 'remove' || action === 'restore')) {
+      const delta = action === 'remove' ? -1 : 1;
       await User.updateOne(
         { _id: post.authorId },
-        { $inc: { 'stats.postsCount': action === 'remove' ? -1 : 1 } }
+        { $inc: { 'stats.postsCount': delta } }
       );
+      const countable = await Reaction.countDocuments({
+        postId: post._id,
+        userId: { $ne: post.authorId },
+      });
+      await adjustReactionsReceived(post.authorId, delta * countable);
     }
     const moderationAction = {
       remove: 'post_removed',
@@ -391,10 +401,13 @@ export const adminService = {
       comment.deletedAt = null;
       await comment.save();
       // Restore brings back this comment only; replies removed with it
-      // stay removed, so counts rise by exactly 1.
+      // stay removed, so counts rise by exactly 1. Its reactions count
+      // toward the author's reactionsReceived again too.
+      const countable = await countableCommentReactions(comment._id, comment.authorId);
       await Promise.all([
         Post.updateOne({ _id: comment.postId }, { $inc: { commentCount: 1 } }),
         User.updateOne({ _id: comment.authorId }, { $inc: { 'stats.commentsCount': 1 } }),
+        adjustReactionsReceived(comment.authorId, countable),
         ...(comment.parentCommentId
           ? [Comment.updateOne({ _id: comment.parentCommentId }, { $inc: { replyCount: 1 } })]
           : []),

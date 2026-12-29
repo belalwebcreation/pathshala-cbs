@@ -8,6 +8,7 @@ import {
   usersApi,
 } from '@/services/api';
 import { useAuthStore } from '@/store/useAuthStore';
+import { useFeedStore } from '@/store/useFeedStore';
 import {
   DEFAULT_NOTIFICATION_PREFS,
   matchesNotificationFilter,
@@ -20,8 +21,8 @@ import {
  * the load* actions and render Skeleton / EmptyState / error states.
  * Directory/profile payloads carry viewer-relative follow flags
  * (isFollowing/followsMe/isMutual); loadMembers/loadProfile sync
- * followingUsernames from them so buttons survive a refresh. Block state
- * remains session-known only.
+ * followingUsernames/blockedUsernames from them (isFollowing/isBlocked)
+ * so buttons survive a refresh.
  */
 const RECENT_SEARCH_KEY = 'pathshala-recent-searches';
 
@@ -41,6 +42,18 @@ function saveRecentSearches(items) {
   } catch {
     // storage unavailable — search history simply won't persist
   }
+}
+
+function syncBlocked(state, members) {
+  const blocked = new Set(state.blockedUsernames);
+  for (const m of members) {
+    // Only an explicit API verdict (isBlocked true/false) syncs;
+    // undefined means the payload did not report block state.
+    if (!m.username || m.isBlocked == null) continue;
+    if (m.isBlocked) blocked.add(m.username);
+    else blocked.delete(m.username);
+  }
+  return [...blocked];
 }
 
 function syncFollowing(state, members) {
@@ -126,16 +139,33 @@ function mergeFirstPage(existing, fresh) {
 }
 
 function applyFollowResult(set, username, result) {
-  set((state) => ({
-    followingUsernames: result.following
-      ? [...new Set([...state.followingUsernames, username])]
-      : state.followingUsernames.filter((u) => u !== username),
-    members: state.members.map((m) =>
-      m.username === username
-        ? { ...m, isFollowing: result.following, isMutual: Boolean(result.mutual) }
-        : m
-    ),
-  }));
+  set((state) => {
+    const wasFollowing = state.followingUsernames.includes(username);
+    const delta = result.following === wasFollowing ? 0 : result.following ? 1 : -1;
+    const bump = (m, key) =>
+      delta && m.stats?.[key] != null
+        ? {
+            ...m,
+            [key]: Math.max(0, (m[key] ?? m.stats[key]) + delta),
+            stats: { ...m.stats, [key]: Math.max(0, m.stats[key] + delta) },
+          }
+        : m;
+    return {
+      followingUsernames: result.following
+        ? [...new Set([...state.followingUsernames, username])]
+        : state.followingUsernames.filter((u) => u !== username),
+      members: state.members.map((m) => {
+        if (m.username === username) {
+          return bump(
+            { ...m, isFollowing: result.following, isMutual: Boolean(result.mutual) },
+            'followersCount'
+          );
+        }
+        if (m.username === state.currentUsername) return bump(m, 'followingCount');
+        return m;
+      }),
+    };
+  });
 }
 
 export const useMemberStore = create((set, get) => ({
@@ -179,6 +209,7 @@ export const useMemberStore = create((set, get) => ({
       set((state) => ({
         members: withMe,
         followingUsernames: syncFollowing(state, items),
+        blockedUsernames: syncBlocked(state, items),
         isLoading: false,
       }));
       return items;
@@ -195,6 +226,7 @@ export const useMemberStore = create((set, get) => ({
         ? state.members.map((m) => (m.id === profile.id ? { ...m, ...profile } : m))
         : [profile, ...state.members],
       followingUsernames: syncFollowing(state, [profile]),
+      blockedUsernames: syncBlocked(state, [profile]),
     }));
     return profile;
   },
@@ -415,21 +447,62 @@ export const useMemberStore = create((set, get) => ({
   updateOwnProfile: async (updates) => {
     const { avatarUrl, coverUrl, ...rest } = updates;
     const payload = { ...rest };
-    // Blob previews cannot be persisted; only real URLs go to the API.
-    if (avatarUrl && !avatarUrl.startsWith('blob:')) payload.avatarUrl = avatarUrl;
-    if (coverUrl && !coverUrl.startsWith('blob:')) payload.coverUrl = coverUrl;
+    // Blob previews cannot be persisted; real URLs and explicit
+    // '' (photo removed) go to the API.
+    if (avatarUrl !== undefined && !String(avatarUrl).startsWith('blob:')) {
+      payload.avatarUrl = avatarUrl;
+    }
+    if (coverUrl !== undefined && !String(coverUrl).startsWith('blob:')) {
+      payload.coverUrl = coverUrl;
+    }
+    const previousUsername = get().currentUsername;
     const user = await usersApi.updateProfile(payload);
     useAuthStore.getState().setUser({ ...useAuthStore.getState().user, ...user });
+    const renamed = user.username && previousUsername && user.username !== previousUsername;
+    const rename = (list) =>
+      renamed ? list.map((u) => (u === previousUsername ? user.username : u)) : list;
     set((state) => ({
-      members: state.members.map((m) => (m.id === user.id ? { ...m, ...user } : m)),
+      members: state.members.some((m) => m.id === user.id)
+        ? state.members.map((m) => (m.id === user.id ? { ...m, ...user } : m))
+        : [user, ...state.members],
       currentUsername: user.username || state.currentUsername,
+      followingUsernames: rename(state.followingUsernames),
+      blockedUsernames: rename(state.blockedUsernames),
+      // Cached rows keyed by the old username must follow the rename.
+      bookReviews: state.bookReviews.map((r) =>
+        String(r.reviewerId) === String(user.id) || r.reviewerUsername === previousUsername
+          ? { ...r, reviewerUsername: user.username, reviewerName: user.fullName }
+          : r
+      ),
+      readingLists: renamed
+        ? state.readingLists.map((item) =>
+            item.ownerUsername === previousUsername
+              ? { ...item, ownerUsername: user.username }
+              : item
+          )
+        : state.readingLists,
+      notifications: state.notifications.map((n) => ({
+        ...n,
+        actorUsername: n.actorUsername === previousUsername ? user.username : n.actorUsername,
+        actors: (n.actors || []).map((actor) =>
+          actor.username === previousUsername ? { ...actor, username: user.username } : actor
+        ),
+      })),
     }));
+    // Post/comment author copies across every feed slice.
+    useFeedStore.getState().syncAuthorProfile(user);
     return user;
   },
 
   /** Returns { following, mutual, conversationId? } from the backend. */
-  toggleFollow: async (username) => {
-    const target = get().members.find((m) => m.username === username);
+  toggleFollow: async (username, memberHint = null) => {
+    // memberHint covers rows not in the members cache yet (followers /
+    // following modal); seed the cache so counts/flags stay in sync.
+    let target = get().members.find((m) => m.username === username);
+    if (!target && memberHint?.id) {
+      target = memberHint;
+      set((state) => ({ members: [...state.members, memberHint] }));
+    }
     if (!target || username === get().currentUsername) return null;
     const result = await usersApi.toggleFollow(target.id);
     applyFollowResult(set, username, result);
@@ -455,6 +528,11 @@ export const useMemberStore = create((set, get) => ({
       followingUsernames: blocked
         ? state.followingUsernames.filter((u) => u !== username)
         : state.followingUsernames,
+      members: state.members.map((m) =>
+        m.username === username
+          ? { ...m, isBlocked: blocked, ...(blocked ? { isFollowing: false, isMutual: false } : {}) }
+          : m
+      ),
     }));
     return blocked;
   },
