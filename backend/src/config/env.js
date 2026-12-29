@@ -21,6 +21,21 @@ const envSchema = z.object({
   GOOGLE_REDIRECT_URI: z.string().optional().default(''),
   TOKEN_ENCRYPTION_KEY: z.string().optional().default(''),
   FACEBOOK_APP_ID: z.string().optional().default(''),
+  // Optional SMTP for password-reset email. All four of SMTP_HOST /
+  // SMTP_USER / SMTP_PASS / MAIL_FROM must be set for email delivery;
+  // without them the reset flow exists but no email is sent (and the
+  // API never claims one was). APP_URL is the public frontend origin
+  // used in reset links; defaults to the first CLIENT_URLS entry.
+  SMTP_HOST: z.string().optional().default(''),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  SMTP_USER: z.string().optional().default(''),
+  SMTP_PASS: z.string().optional().default(''),
+  MAIL_FROM: z.string().optional().default(''),
+  APP_URL: z.string().optional().default(''),
   FACEBOOK_APP_SECRET: z.string().optional().default(''),
 });
 

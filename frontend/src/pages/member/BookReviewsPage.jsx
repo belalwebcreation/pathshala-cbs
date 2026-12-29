@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link } from 'react-router-dom';
-import { BookOpen, Plus, Search, Star, X } from 'lucide-react';
+import { BookOpen, ImagePlus, Plus, Search, Star, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card } from '@/components/common/Card';
 import { Badge } from '@/components/common/Badge';
@@ -11,6 +11,9 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState, LoadingState } from '@/components/common/QueryState';
 import { useDebounce } from '@/hooks/useDebounce';
 import { useMemberStore } from '@/store/useMemberStore';
+import { useAuthStore } from '@/store/useAuthStore';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { reviewsApi } from '@/services/api';
 import { useTranslation } from '@/hooks/useTranslation';
 import { BOOK_GENRES } from '@/constants/onboarding';
 import { cn, formatRelativeDate } from '@/utils/cn';
@@ -20,6 +23,10 @@ export function BookReviewsPage() {
   const reviews = useMemberStore((s) => s.bookReviews);
   const addBookReview = useMemberStore((s) => s.addBookReview);
   const loadReviews = useMemberStore((s) => s.loadReviews);
+  const loadMoreReviews = useMemberStore((s) => s.loadMoreReviews);
+  const reviewsMeta = useMemberStore((s) => s.reviewsMeta);
+  const deleteBookReview = useMemberStore((s) => s.deleteBookReview);
+  const currentUser = useAuthStore((s) => s.user);
   const isLoading = useMemberStore((s) => s.isLoading);
   const error = useMemberStore((s) => s.error);
 
@@ -33,6 +40,12 @@ export function BookReviewsPage() {
   const [rating, setRating] = useState(5);
   const [review, setReview] = useState('');
   const [readingExperience, setReadingExperience] = useState('');
+  const [coverFile, setCoverFile] = useState(null);
+  const [coverPreview, setCoverPreview] = useState('');
+  const [coverUrlInput, setCoverUrlInput] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [reviewToDelete, setReviewToDelete] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const debouncedQuery = useDebounce(query, 350);
 
@@ -72,7 +85,19 @@ export function BookReviewsPage() {
       toast.error(isBangla ? 'রিভিউ কমপক্ষে ১০ অক্ষরের হতে হবে।' : 'Review must be at least 10 characters.');
       return;
     }
+    if (coverUrlInput.trim() && !coverUrlInput.trim().startsWith('https://')) {
+      toast.error(isBangla ? 'কভারের লিংক https:// দিয়ে শুরু হতে হবে।' : 'Cover URL must start with https://');
+      return;
+    }
+    setIsSubmitting(true);
     try {
+      let coverUrl = coverUrlInput.trim();
+      let coverPublicId = '';
+      if (coverFile) {
+        const uploaded = await reviewsApi.uploadCover(coverFile);
+        coverUrl = uploaded.coverUrl;
+        coverPublicId = uploaded.coverPublicId;
+      }
       await addBookReview({
         bookTitle: bookTitle.trim(),
         author: author.trim(),
@@ -80,16 +105,37 @@ export function BookReviewsPage() {
         rating,
         review: review.trim(),
         readingExperience: readingExperience.trim(),
+        coverUrl,
+        coverPublicId,
       });
       setBookTitle('');
       setAuthor('');
       setReview('');
       setReadingExperience('');
+      setCoverFile(null);
+      setCoverPreview('');
+      setCoverUrlInput('');
       setRating(5);
       setShowForm(false);
       toast.success(isBangla ? 'বই পর্যালোচনা প্রকাশিত হয়েছে!' : 'Book review published!');
     } catch (err) {
       toast.error(err?.message || (isBangla ? 'রিভিউ প্রকাশ করা যায়নি।' : 'Could not publish the review.'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteReview = async () => {
+    if (!reviewToDelete) return;
+    setIsDeleting(true);
+    try {
+      await deleteBookReview(reviewToDelete.id);
+      toast.success(isBangla ? 'রিভিউ মুছে ফেলা হয়েছে।' : 'Review deleted.');
+    } catch (err) {
+      toast.error(err?.message || (isBangla ? 'রিভিউ মুছে ফেলা যায়নি।' : 'Could not delete the review.'));
+    } finally {
+      setIsDeleting(false);
+      setReviewToDelete(null);
     }
   };
 
@@ -209,6 +255,52 @@ export function BookReviewsPage() {
                 }
               />
 
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-ink">
+                  {isBangla ? 'বইয়ের কভার (ঐচ্ছিক)' : 'Book cover (optional)'}
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  {coverPreview && (
+                    <img src={coverPreview} alt="" className="h-20 w-14 rounded-lg object-cover border border-line" />
+                  )}
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-line bg-surface text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer">
+                    <ImagePlus className="h-4 w-4 text-secondary" />
+                    {isBangla ? 'কভার ছবি বেছে নিন' : 'Choose cover image'}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        if (file.size > 5 * 1024 * 1024) {
+                          toast.error(isBangla ? 'ছবির আকার ৫ মেগাবাইটের কম হতে হবে।' : 'Image size must be under 5 MB.');
+                          return;
+                        }
+                        setCoverFile(file);
+                        setCoverPreview(URL.createObjectURL(file));
+                      }}
+                    />
+                  </label>
+                  {coverFile && (
+                    <button
+                      type="button"
+                      className="text-xs font-semibold text-danger hover:underline cursor-pointer"
+                      onClick={() => { setCoverFile(null); setCoverPreview(''); }}
+                    >
+                      {isBangla ? 'সরিয়ে ফেলুন' : 'Remove'}
+                    </button>
+                  )}
+                </div>
+                <Input
+                  id="rev-cover-url"
+                  label={isBangla ? 'অথবা কভারের https লিংক' : 'Or cover https URL'}
+                  placeholder="https://…"
+                  value={coverUrlInput}
+                  onChange={(e) => setCoverUrlInput(e.target.value)}
+                />
+              </div>
+
               <Input
                 id="rev-exp"
                 label={isBangla ? 'পড়ার অভিজ্ঞতা (ঐচ্ছিক)' : 'Reading experience (optional)'}
@@ -225,7 +317,7 @@ export function BookReviewsPage() {
                 <Button type="button" variant="outline" onClick={() => setShowForm(false)}>
                   {isBangla ? 'বাতিল' : 'Cancel'}
                 </Button>
-                <Button type="submit" variant="accent">
+                <Button type="submit" variant="accent" isLoading={isSubmitting}>
                   {isBangla ? 'প্রকাশ করুন' : 'Publish Review'}
                 </Button>
               </div>
@@ -290,6 +382,7 @@ export function BookReviewsPage() {
                         <h2 className="text-lg font-bold text-ink">{rev.bookTitle}</h2>
                         <p className="text-xs text-ink-muted">{rev.author}</p>
                       </div>
+                      <div className="flex items-center gap-2">
                       <div className="inline-flex items-center gap-0.5 text-amber-500">
                         {Array.from({ length: 5 }).map((_, i) => (
                           <Star
@@ -300,6 +393,17 @@ export function BookReviewsPage() {
                             )}
                           />
                         ))}
+                      </div>
+                      {currentUser && (rev.reviewerId === currentUser.id || rev.reviewerUsername === currentUser.username) && (
+                        <button
+                          type="button"
+                          aria-label={isBangla ? 'রিভিউ মুছুন' : 'Delete review'}
+                          className="p-1.5 rounded-lg text-ink-muted hover:text-danger hover:bg-danger/10 cursor-pointer"
+                          onClick={() => setReviewToDelete(rev)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                       </div>
                     </div>
 
@@ -333,6 +437,34 @@ export function BookReviewsPage() {
             })}
           </div>
         )}
+
+        {reviewsMeta.hasMore && (
+          <div className="flex justify-center pt-1">
+            <Button
+              variant="outline"
+              isLoading={reviewsMeta.isLoadingMore}
+              onClick={() => loadMoreReviews().catch((e) => toast.error(e?.message || 'Failed.'))}
+            >
+              {isBangla ? 'আরও রিভিউ দেখুন' : 'Load more reviews'}
+            </Button>
+          </div>
+        )}
+
+        <ConfirmDialog
+          open={Boolean(reviewToDelete)}
+          title={isBangla ? 'রিভিউটি মুছে ফেলবেন?' : 'Delete this review?'}
+          description={
+            isBangla
+              ? 'মুছে ফেললে রিভিউটি আর দেখা যাবে না।'
+              : 'The review will no longer be visible.'
+          }
+          confirmLabel={isBangla ? 'হ্যাঁ, মুছুন' : 'Yes, delete'}
+          cancelLabel={isBangla ? 'বাতিল' : 'Cancel'}
+          danger
+          isLoading={isDeleting}
+          onConfirm={handleDeleteReview}
+          onCancel={() => setReviewToDelete(null)}
+        />
       </div>
     </>
   );

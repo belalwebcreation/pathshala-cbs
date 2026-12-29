@@ -43,7 +43,7 @@ const userSessionSchema = new mongoose.Schema(
     // reuse revocation must never be grace-replayed.
     revokeReason: {
       type: String,
-      enum: ['rotated', 'logout', 'logout_all', 'reuse', 'inactive', null],
+      enum: ['rotated', 'logout', 'logout_all', 'reuse', 'inactive', 'password_reset', 'password_change', 'account_deleted', null],
       default: null,
     },
     expiresAt: {

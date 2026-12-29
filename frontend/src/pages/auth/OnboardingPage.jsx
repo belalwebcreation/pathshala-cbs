@@ -41,8 +41,10 @@ export function OnboardingPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [step, setStep] = useState(1);
   const [completed, setCompleted] = useState(false);
-  const [avatarPreview, setAvatarPreview] = useState('');
-  const [coverPreview, setCoverPreview] = useState('');
+  const [avatarPreview, setAvatarPreview] = useState(authUser?.avatarUrl || '');
+  const [coverPreview, setCoverPreview] = useState(authUser?.coverUrl || '');
+  const [avatarFile, setAvatarFile] = useState(null);
+  const [coverFile, setCoverFile] = useState(null);
 
   const {
     register,
@@ -68,8 +70,8 @@ export function OnboardingPage() {
 
   useEffect(() => {
     return () => {
-      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
-      if (coverPreview) URL.revokeObjectURL(coverPreview);
+      if (avatarPreview?.startsWith('blob:')) URL.revokeObjectURL(avatarPreview);
+      if (coverPreview?.startsWith('blob:')) URL.revokeObjectURL(coverPreview);
     };
   }, [avatarPreview, coverPreview]);
 
@@ -87,7 +89,7 @@ export function OnboardingPage() {
     setValue(field, next, { shouldValidate: true });
   };
 
-  const handleImagePick = (event, setter, currentUrl) => {
+  const handleImagePick = (event, setter, currentUrl, fileSetter) => {
     const file = event.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -98,7 +100,8 @@ export function OnboardingPage() {
       toast.error(isBangla ? 'ছবির আকার ৫ মেগাবাইটের কম হতে হবে।' : 'Image size must be under 5 MB.');
       return;
     }
-    if (currentUrl) URL.revokeObjectURL(currentUrl);
+    if (currentUrl?.startsWith('blob:')) URL.revokeObjectURL(currentUrl);
+    fileSetter?.(file);
     setter(URL.createObjectURL(file));
   };
 
@@ -114,8 +117,6 @@ export function OnboardingPage() {
   const onSubmit = async (values) => {
     setIsSubmitting(true);
     try {
-      // Avatar/cover file upload has no backend endpoint yet, so only
-      // the profile fields are persisted (blob previews are not sent).
       const user = await usersApi.updateProfile({
         fullName: values.fullName,
         username: values.username.toLowerCase(),
@@ -126,7 +127,27 @@ export function OnboardingPage() {
         onboardingCompleted: true,
         acceptGuidelines: true,
       });
-      setUser({ ...authUser, ...user, onboardingCompleted: true });
+      // Upload the picked avatar/cover to Cloudinary via
+      // POST /users/profile/media (profile fields saved first, so a
+      // username clash does not leave stray image changes behind).
+      let merged = { ...authUser, ...user, onboardingCompleted: true };
+      const uploads = [
+        ['avatar', avatarFile],
+        ['cover', coverFile],
+      ].filter(([, file]) => file);
+      for (const [kind, file] of uploads) {
+        try {
+          const result = await usersApi.uploadProfileMedia(kind, file);
+          merged = { ...merged, ...result };
+        } catch {
+          toast.error(
+            isBangla
+              ? 'প্রোফাইল সেভ হয়েছে, কিন্তু একটি ছবি আপলোড করা যায়নি। প্রোফাইল সম্পাদনা থেকে আবার চেষ্টা করুন।'
+              : 'Profile saved, but one photo could not be uploaded. Retry from Edit Profile.'
+          );
+        }
+      }
+      setUser(merged);
       setCompleted(true);
       toast.success(
         isBangla ? 'প্রোফাইল সেটআপ সম্পন্ন!' : 'Profile setup complete!'
@@ -282,7 +303,7 @@ export function OnboardingPage() {
                           type="file"
                           accept="image/jpeg,image/png,image/webp"
                           className="sr-only"
-                          onChange={(e) => handleImagePick(e, setCoverPreview, coverPreview)}
+                          onChange={(e) => handleImagePick(e, setCoverPreview, coverPreview, setCoverFile)}
                         />
                       </label>
                     </div>
@@ -297,7 +318,7 @@ export function OnboardingPage() {
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
                         className="sr-only"
-                        onChange={(e) => handleImagePick(e, setAvatarPreview, avatarPreview)}
+                        onChange={(e) => handleImagePick(e, setAvatarPreview, avatarPreview, setAvatarFile)}
                       />
                     </label>
                   </div>

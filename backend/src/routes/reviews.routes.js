@@ -1,5 +1,8 @@
 import { Router } from 'express';
+import { cloudinaryProvider } from '../integrations/storage/CloudinaryStorageProvider.js';
 import { optionalAuth, requireAuth } from '../middlewares/auth.middleware.js';
+import { uploadRateLimiter } from '../middlewares/rateLimit.middleware.js';
+import { uploadProfileImage } from '../middlewares/upload.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { BookReview } from '../models/BookReview.js';
 import {
@@ -11,13 +14,18 @@ import {
 import { userService } from '../services/user.service.js';
 import { ApiError } from '../utils/ApiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { createReviewSchema } from '../validators/social.validator.js';
+import {
+  createReviewSchema,
+  postIdParamsSchema,
+  reviewsQuerySchema,
+} from '../validators/social.validator.js';
 
 const router = Router();
 
 router.get(
   '/',
   optionalAuth,
+  validate(reviewsQuerySchema, 'query'),
   asyncHandler(async (req, res) => {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
@@ -71,6 +79,31 @@ router.get(
   })
 );
 
+// Book cover upload -> Cloudinary (pathshala-cbs/reviews), served
+// from its CDN. Returns { coverUrl, coverPublicId } for the create
+// call; deleting the review destroys the image.
+router.post(
+  '/cover',
+  requireAuth,
+  uploadRateLimiter,
+  uploadProfileImage,
+  asyncHandler(async (req, res) => {
+    const file = Array.isArray(req.files) ? req.files[0] : req.file;
+    if (!file?.buffer?.length) {
+      throw ApiError.badRequest('Choose a cover image to upload', null, 'EMPTY_FILE');
+    }
+    const uploaded = await cloudinaryProvider.uploadFile({
+      buffer: file.buffer,
+      folder: 'pathshala-cbs/reviews',
+      transformation: [{ width: 600, height: 900, crop: 'limit' }],
+    });
+    res.status(201).json({
+      coverUrl: uploaded.url,
+      coverPublicId: uploaded.publicId,
+    });
+  })
+);
+
 router.post(
   '/',
   requireAuth,
@@ -85,6 +118,13 @@ router.post(
       review: req.body.review,
       readingExperience: req.body.readingExperience,
       coverUrl: req.body.coverUrl || '',
+      // Only keep the publicId when it matches the stored URL, so a
+      // client cannot register someone else's image for deletion.
+      coverPublicId:
+        req.body.coverPublicId &&
+        String(req.body.coverUrl || '').includes(req.body.coverPublicId)
+          ? req.body.coverPublicId
+          : '',
     });
     res.status(201).json({ review });
   })
@@ -93,14 +133,20 @@ router.post(
 router.delete(
   '/:id',
   requireAuth,
+  validate(postIdParamsSchema, 'params'),
   asyncHandler(async (req, res) => {
-    const doc = await BookReview.findOne({ _id: req.params.id, deletedAt: null });
+    const doc = await BookReview.findOne({ _id: req.params.id, deletedAt: null }).select('+coverPublicId');
     if (!doc) throw ApiError.notFound('Review not found');
     if (String(doc.authorId) !== String(req.user.id)) {
       throw ApiError.forbidden('Only the author can delete this review');
     }
     doc.deletedAt = new Date();
     await doc.save();
+    if (doc.coverPublicId) {
+      await cloudinaryProvider
+        .deleteFile({ publicId: doc.coverPublicId })
+        .catch(() => {});
+    }
     res.json({ deleted: true });
   })
 );

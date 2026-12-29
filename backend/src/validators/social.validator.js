@@ -122,7 +122,15 @@ export const createReviewSchema = z.object({
   rating: z.coerce.number().int().min(1).max(5),
   review: z.string().trim().min(10).max(5000),
   readingExperience: z.string().trim().max(500).optional().default(''),
-  coverUrl: z.string().url().max(500).or(z.literal('')).optional(),
+  coverPublicId: z
+    .string()
+    .trim()
+    .max(300)
+    .regex(/^pathshala-cbs\/reviews\/[A-Za-z0-9_\/-]+$/, 'Invalid cover publicId')
+    .or(z.literal(''))
+    .optional()
+    .default(''),
+  coverUrl: z.string().url().max(500).refine((u) => u.startsWith('https://'), 'Cover URL must use https').or(z.literal('')).optional(),
 });
 
 export const readingListItemSchema = z.object({
@@ -196,4 +204,13 @@ export const profileMediaKindParamsSchema = z.object({
 export const searchQuerySchema = z.object({
   q: z.string().trim().max(100).optional().default(''),
   limit: z.coerce.number().int().min(1).max(20).default(8),
+});
+
+export const reviewsQuerySchema = z.object({
+  authorId: z.string().trim().min(1).max(60).optional(),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+  genre: z.string().trim().toLowerCase().max(60).optional(),
+  q: z.string().trim().max(100).optional(),
 });

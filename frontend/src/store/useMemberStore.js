@@ -174,6 +174,7 @@ export const useMemberStore = create((set, get) => ({
   followingUsernames: [],
   blockedUsernames: [],
   bookReviews: [],
+  reviewsMeta: { page: 1, hasMore: false, total: 0, params: {}, isLoadingMore: false },
   readingLists: [],
   challenges: [],
   notifications: [],
@@ -234,11 +235,57 @@ export const useMemberStore = create((set, get) => ({
   loadReviews: async (params = {}) => {
     set({ isLoading: true, error: null });
     try {
-      const { items } = await reviewsApi.list({ page: 1, limit: 50, ...params });
-      set({ bookReviews: items, isLoading: false });
-      return items;
+      const result = await reviewsApi.list({ page: 1, limit: 12, ...params });
+      set({
+        bookReviews: result.items,
+        reviewsMeta: {
+          page: result.page || 1,
+          hasMore: Boolean(result.hasMore),
+          total: result.total ?? result.items.length,
+          params,
+          isLoadingMore: false,
+        },
+        isLoading: false,
+      });
+      return result.items;
     } catch (error) {
       set({ isLoading: false, error });
+      throw error;
+    }
+  },
+
+  loadMoreReviews: async () => {
+    const meta = get().reviewsMeta;
+    if (!meta.hasMore || meta.isLoadingMore) return [];
+    set({ reviewsMeta: { ...meta, isLoadingMore: true } });
+    try {
+      const result = await reviewsApi.list({
+        page: meta.page + 1,
+        limit: 12,
+        ...meta.params,
+      });
+      set((state) => {
+        const known = new Set(state.bookReviews.map((r) => r.id));
+        return {
+          bookReviews: [
+            ...state.bookReviews,
+            ...result.items.filter((r) => !known.has(r.id)),
+          ],
+          reviewsMeta: {
+            ...state.reviewsMeta,
+            page: result.page || meta.page + 1,
+            hasMore: Boolean(result.hasMore),
+            total: result.total ?? state.reviewsMeta.total,
+            isLoadingMore: false,
+          },
+        };
+      });
+      return result.items;
+    } catch (error) {
+      set((state) => ({
+        reviewsMeta: { ...state.reviewsMeta, isLoadingMore: false },
+        error,
+      }));
       throw error;
     }
   },
@@ -253,14 +300,9 @@ export const useMemberStore = create((set, get) => ({
     set({ isLoading: true, error: null });
     try {
       const items = await challengesApi.list();
-      set((state) => ({
-        // Preserve session-known joined/progress across reloads.
-        challenges: items.map((ch) => {
-          const known = state.challenges.find((c) => c.id === ch.id);
-          return known ? { ...ch, joined: known.joined, progress: known.progress } : ch;
-        }),
-        isLoading: false,
-      }));
+      // Server merges the viewer's joined/progress, so reloads keep
+      // the real state (no session-only preservation needed).
+      set({ challenges: items, isLoading: false });
       return items;
     } catch (error) {
       set({ isLoading: false, error });
@@ -570,7 +612,7 @@ export const useMemberStore = create((set, get) => ({
     return blocked;
   },
 
-  addBookReview: async ({ bookTitle, author, genre, rating, review, readingExperience, coverUrl }) => {
+  addBookReview: async ({ bookTitle, author, genre, rating, review, readingExperience, coverUrl, coverPublicId }) => {
     const created = await reviewsApi.create({
       bookTitle,
       bookAuthor: author,
@@ -579,6 +621,7 @@ export const useMemberStore = create((set, get) => ({
       review,
       readingExperience: readingExperience || '',
       ...(coverUrl ? { coverUrl } : {}),
+      ...(coverPublicId ? { coverPublicId } : {}),
     });
     const me = useAuthStore.getState().user;
     const withReviewer = me
@@ -590,7 +633,13 @@ export const useMemberStore = create((set, get) => ({
 
   deleteBookReview: async (id) => {
     await reviewsApi.remove(id);
-    set((state) => ({ bookReviews: state.bookReviews.filter((r) => r.id !== id) }));
+    set((state) => ({
+      bookReviews: state.bookReviews.filter((r) => r.id !== id),
+      reviewsMeta: {
+        ...state.reviewsMeta,
+        total: Math.max(0, state.reviewsMeta.total - 1),
+      },
+    }));
   },
 
   addReadingListItem: async ({ title, author, genre, shelf }) => {
@@ -618,7 +667,7 @@ export const useMemberStore = create((set, get) => ({
   },
 
   toggleChallengeJoin: async (challengeId) => {
-    const { joined } = await challengesApi.toggleJoin(challengeId);
+    const { joined, progress } = await challengesApi.toggleJoin(challengeId);
     set((state) => ({
       challenges: state.challenges.map((ch) =>
         ch.id === challengeId
@@ -626,7 +675,7 @@ export const useMemberStore = create((set, get) => ({
               ...ch,
               joined,
               participants: Math.max(0, ch.participants + (joined ? 1 : -1)),
-              progress: joined ? ch.progress : 0,
+              progress: joined ? (progress ?? ch.progress) : 0,
             }
           : ch
       ),

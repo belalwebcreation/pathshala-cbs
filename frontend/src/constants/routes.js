@@ -11,6 +11,7 @@ export const ROUTES = {
   REGISTER: '/register',
   ONBOARDING: '/onboarding',
   FACEBOOK_CALLBACK: '/auth/facebook/callback',
+  RESET_PASSWORD: '/reset-password',
 
   // Member
   FEED: '/feed',

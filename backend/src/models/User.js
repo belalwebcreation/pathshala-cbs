@@ -68,6 +68,11 @@ const userSchema = new mongoose.Schema(
       type: String,
       select: false, // Never include in default queries
     },
+    // Password reset: only the SHA-256 hash of the emailed token is
+    // stored (raw token exists only in the email link), with a short
+    // expiry; cleared on use / password change / account deletion.
+    passwordResetTokenHash: { type: String, default: '', select: false },
+    passwordResetExpiresAt: { type: Date, default: null, select: false },
     avatarUrl: { type: String, default: '' },
     coverUrl: { type: String, default: '' },
     // Cloudinary publicIds for profile images uploaded through
@@ -141,6 +146,8 @@ const userSchema = new mongoose.Schema(
     toJSON: {
       transform(_doc, ret) {
         delete ret.passwordHash;
+        delete ret.passwordResetTokenHash;
+        delete ret.passwordResetExpiresAt;
         delete ret.googleId;
         delete ret.facebookId;
         delete ret.avatarPublicId;
@@ -156,5 +163,7 @@ const userSchema = new mongoose.Schema(
 userSchema.index({ fullName: 'text', username: 'text', bio: 'text' });
 // Reserved previous usernames (check-username / rename collision check).
 userSchema.index({ 'usernameHistory.username': 1 });
+// Reset-token lookup by hash (sparse: most users have none).
+userSchema.index({ passwordResetTokenHash: 1 }, { sparse: true });
 
 export const User = mongoose.model('User', userSchema);

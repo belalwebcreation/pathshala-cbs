@@ -97,6 +97,44 @@ export const authController = {
     res.status(200).json({ message: 'Logged out from all devices', revokedCount });
   }),
 
+  // Generic response either way: never reveals whether the email
+  // exists or whether SMTP actually delivered (see auth.service).
+  forgotPassword: asyncHandler(async (req, res) => {
+    await authService.requestPasswordReset({ email: req.body.email });
+    res.status(200).json({
+      message:
+        'If an account with that email exists, a password reset link has been sent.',
+    });
+  }),
+
+  resetPassword: asyncHandler(async (req, res) => {
+    await authService.resetPassword({
+      token: req.body.token,
+      password: req.body.password,
+    });
+    clearAuthCookies(res);
+    res.status(200).json({ message: 'Password reset successful. Please sign in.' });
+  }),
+
+  changePassword: asyncHandler(async (req, res) => {
+    await authService.changePassword(req.user.id, {
+      currentPassword: req.body.currentPassword,
+      newPassword: req.body.newPassword,
+    });
+    clearAuthCookies(res);
+    res.status(200).json({
+      message: 'Password changed. Please sign in again with your new password.',
+    });
+  }),
+
+  deleteAccount: asyncHandler(async (req, res) => {
+    await authService.deleteOwnAccount(req.user.id, {
+      password: req.body.password || '',
+    });
+    clearAuthCookies(res);
+    res.status(200).json({ message: 'Your account has been deleted.' });
+  }),
+
   me: asyncHandler(async (req, res) => {
     const user = await authService.getCurrentUser(req.user.id);
     res.status(200).json({ user });

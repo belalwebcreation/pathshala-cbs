@@ -8,11 +8,15 @@ import {
 } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import {
+  changePasswordSchema,
+  deleteAccountSchema,
   facebookAuthSchema,
   facebookCodeAuthSchema,
+  forgotPasswordSchema,
   googleAuthSchema,
   loginSchema,
   registerSchema,
+  resetPasswordSchema,
 } from '../validators/auth.validator.js';
 
 const router = Router();
@@ -27,5 +31,9 @@ router.post('/logout', authController.logout);
 router.get('/me', requireAuth, authController.me);
 router.get('/sessions', requireAuth, authController.sessions);
 router.post('/logout-all', requireAuth, authController.logoutAll);
+router.post('/forgot-password', authRateLimiter, validate(forgotPasswordSchema), authController.forgotPassword);
+router.post('/reset-password', authRateLimiter, validate(resetPasswordSchema), authController.resetPassword);
+router.post('/change-password', requireAuth, authRateLimiter, validate(changePasswordSchema), authController.changePassword);
+router.delete('/account', requireAuth, authRateLimiter, validate(deleteAccountSchema), authController.deleteAccount);
 
 export default router;

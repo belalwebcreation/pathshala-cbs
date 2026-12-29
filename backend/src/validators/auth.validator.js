@@ -31,3 +31,32 @@ export const loginSchema = z.object({
   email: z.string().trim().email('Valid email address is required'),
   password: z.string().min(1, 'Password is required').max(128),
 });
+
+const strongPassword = z
+  .string()
+  .min(8, 'Password must be at least 8 characters')
+  .max(128)
+  .regex(/[A-Za-z]/, 'Password must contain at least one letter')
+  .regex(/[0-9]/, 'Password must contain at least one number');
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email('Valid email address is required'),
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().trim().min(20).max(512),
+  password: strongPassword,
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: strongPassword,
+});
+
+// Account deletion is destructive: the member must type DELETE and,
+// when the account has a password, prove it. OAuth-only accounts
+// confirm with the typed word alone (they have no password to prove).
+export const deleteAccountSchema = z.object({
+  confirm: z.literal('DELETE'),
+  password: z.string().max(128).optional().default(''),
+});

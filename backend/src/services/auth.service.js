@@ -3,13 +3,37 @@ import bcrypt from 'bcryptjs';
 import { MEMBER_STATUS, RESERVED_USERNAMES, ROLES } from '../constants/index.js';
 import { exchangeFacebookCode, verifyFacebookAccessToken } from '../integrations/facebook/facebookAuth.client.js';
 import { verifyGoogleIdToken } from '../integrations/google/googleAuth.client.js';
+import { env } from '../config/env.js';
+import { isMailConfigured, passwordResetEmail, sendMail } from '../integrations/mail/mailer.js';
+import { cloudinaryProvider } from '../integrations/storage/CloudinaryStorageProvider.js';
+import { BookReview } from '../models/BookReview.js';
+import { Bookmark } from '../models/Bookmark.js';
+import { ChallengeParticipation } from '../models/ChallengeParticipation.js';
+import { Comment } from '../models/Comment.js';
+import { CommentReaction } from '../models/CommentReaction.js';
+import { CommunityChallenge } from '../models/CommunityChallenge.js';
+import { ConnectedStorageAccount } from '../models/ConnectedStorageAccount.js';
+import { ConversationParticipant } from '../models/ConversationParticipant.js';
+import { Follow } from '../models/Follow.js';
+import { Message } from '../models/Message.js';
+import { Notification } from '../models/Notification.js';
+import { NotificationPreference } from '../models/NotificationPreference.js';
+import { Post } from '../models/Post.js';
+import { PostMedia } from '../models/PostMedia.js';
+import { Reaction } from '../models/Reaction.js';
+import { ReadingList } from '../models/ReadingList.js';
+import { ReadingListItem } from '../models/ReadingListItem.js';
+import { User } from '../models/User.js';
+import { UserBlock } from '../models/UserBlock.js';
 import { sessionRepository } from '../repositories/session.repository.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { ApiError } from '../utils/ApiError.js';
-import { sha256 } from '../utils/crypto.js';
+import { randomToken, sha256 } from '../utils/crypto.js';
+import { logger } from '../utils/logger.js';
 import { createRefreshTokenPair, signAccessToken } from './token.service.js';
 
 const BCRYPT_ROUNDS = 12;
+export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000; // 60 minutes
 
 // Compared against when the account does not exist / has no password, so
 // login response time does not reveal whether an email is registered.
@@ -410,6 +434,240 @@ export const authService = {
       expiresAt: session.expiresAt,
       isCurrent: Boolean(currentHash && session.refreshTokenHash === currentHash),
     }));
+  },
+
+
+  /**
+   * Forgot password: always resolves the same way whether or not the
+   * email exists (no account enumeration). When a local-password
+   * account with a real email exists, a single-use token is stored
+   * hashed with a 60-minute expiry and emailed IF SMTP is configured.
+   * Without SMTP no email is sent and none is claimed — the generic
+   * response is identical either way.
+   */
+  async requestPasswordReset({ email }) {
+    const user = await userRepository.findByEmailForLogin(email);
+    if (!user || !user.passwordHash || user.hasRealEmail === false) {
+      return { accepted: true, emailSent: false };
+    }
+    if (user.status === MEMBER_STATUS.BANNED) {
+      return { accepted: true, emailSent: false };
+    }
+    const rawToken = randomToken(48);
+    await User.updateOne(
+      { _id: user._id },
+      {
+        $set: {
+          passwordResetTokenHash: sha256(rawToken),
+          passwordResetExpiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_MS),
+        },
+      }
+    );
+    const appUrl = (env.APP_URL || env.clientOrigins[0] || 'http://localhost:5173').replace(/\/$/, '');
+    const resetUrl = `${appUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    const { subject, text } = passwordResetEmail({
+      resetUrl,
+      expiresMinutes: Math.round(PASSWORD_RESET_TTL_MS / 60000),
+    });
+    const result = await sendMail({ to: user.email, subject, text });
+    if (!result.sent) {
+      logger.warn(
+        `Password reset token created but email not sent (${result.reason}); ` +
+          'configure SMTP_HOST/SMTP_USER/SMTP_PASS/MAIL_FROM to enable delivery'
+      );
+    }
+    return { accepted: true, emailSent: result.sent, mailConfigured: isMailConfigured() };
+  },
+
+  /** Redeem a reset token: single-use, expiring, revokes all sessions. */
+  async resetPassword({ token, password }) {
+    const tokenHash = sha256(token);
+    const user = await User.findOne({
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: new Date() },
+      deletedAt: null,
+    })
+      .select('+passwordResetTokenHash +passwordResetExpiresAt')
+      .lean();
+    if (!user) {
+      throw ApiError.badRequest(
+        'This reset link is invalid or has expired. Request a new one.',
+        null,
+        'RESET_TOKEN_INVALID'
+      );
+    }
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    // Claim the token atomically so it cannot be redeemed twice.
+    const claimed = await User.findOneAndUpdate(
+      { _id: user._id, passwordResetTokenHash: tokenHash },
+      {
+        $set: { passwordHash, emailVerified: true },
+        $unset: { passwordResetTokenHash: '', passwordResetExpiresAt: '' },
+      },
+      { new: true }
+    ).lean();
+    if (!claimed) {
+      throw ApiError.badRequest(
+        'This reset link is invalid or has expired. Request a new one.',
+        null,
+        'RESET_TOKEN_INVALID'
+      );
+    }
+    await sessionRepository.revokeAllForUser(user._id, 'password_reset');
+    return { reset: true };
+  },
+
+  /** Change password (signed in): proves current, revokes other sessions. */
+  async changePassword(userId, { currentPassword, newPassword }) {
+    const user = await User.findOne({ _id: userId, deletedAt: null })
+      .select('+passwordHash')
+      .lean();
+    if (!user) throw ApiError.notFound('User not found', 'USER_NOT_FOUND');
+    if (!user.passwordHash) {
+      throw ApiError.badRequest(
+        'This account signs in with Google/Facebook and has no password to change.',
+        null,
+        'NO_PASSWORD_SET'
+      );
+    }
+    const match = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!match) {
+      throw ApiError.unauthorized('Current password is incorrect', 'INVALID_CREDENTIALS');
+    }
+    if (await bcrypt.compare(newPassword, user.passwordHash)) {
+      throw ApiError.badRequest(
+        'New password must be different from the current password',
+        null,
+        'PASSWORD_UNCHANGED'
+      );
+    }
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: { passwordHash },
+        $unset: { passwordResetTokenHash: '', passwordResetExpiresAt: '' },
+      }
+    );
+    // Every existing session dies; the client signs in again with the
+    // new password (simplest correct behaviour across devices).
+    await sessionRepository.revokeAllForUser(userId, 'password_change');
+    return { changed: true };
+  },
+
+  /**
+   * Self-service account deletion (soft-delete + cleanup):
+   * - proves the password when the account has one
+   * - revokes every session, wipes credentials/provider ids/reset token
+   * - anonymizes profile fields, soft-deletes own posts/comments/
+   *   reviews, marks own messages deleted-for-all
+   * - deletes follows/blocks/bookmarks/reactions/notifications/
+   *   reading lists/challenge participations (counter decremented)
+   * - deletes Cloudinary avatar/cover + post media, wipes the stored
+   *   Google Drive tokens (files in the member's own Drive are theirs
+   *   and are not touched)
+   * The user row stays soft-deleted so other members' threads and
+   * moderation history keep a stable (anonymized) author reference.
+   */
+  async deleteOwnAccount(userId, { password = '' } = {}) {
+    const user = await User.findOne({ _id: userId, deletedAt: null })
+      .select('+passwordHash +avatarPublicId +coverPublicId')
+      .lean();
+    if (!user) throw ApiError.notFound('User not found', 'USER_NOT_FOUND');
+    if (user.role === ROLES.SUPER_ADMIN) {
+      throw ApiError.forbidden(
+        'The super admin account cannot be deleted from settings. Transfer the role first.',
+        'SUPER_ADMIN_DELETE_BLOCKED'
+      );
+    }
+    if (user.passwordHash) {
+      const match = password
+        ? await bcrypt.compare(password, user.passwordHash)
+        : false;
+      if (!match) {
+        throw ApiError.unauthorized('Password is incorrect', 'INVALID_CREDENTIALS');
+      }
+    }
+
+    const now = new Date();
+    const participations = await ChallengeParticipation.find({ userId })
+      .select('challengeId')
+      .lean();
+    const postMedia = await PostMedia.find({ ownerId: userId })
+      .select('providerFileId')
+      .lean();
+
+    await Promise.allSettled([
+      sessionRepository.revokeAllForUser(userId, 'account_deleted'),
+      Post.updateMany({ authorId: userId, deletedAt: null }, { $set: { deletedAt: now } }),
+      Comment.updateMany({ authorId: userId, deletedAt: null }, { $set: { deletedAt: now } }),
+      BookReview.updateMany({ authorId: userId, deletedAt: null }, { $set: { deletedAt: now } }),
+      Message.updateMany(
+        { senderId: userId, deletedForAllAt: null },
+        { $set: { deletedForAllAt: now, content: '' } }
+      ),
+      Follow.deleteMany({ $or: [{ followerId: userId }, { followingId: userId }] }),
+      UserBlock.deleteMany({ $or: [{ blockerId: userId }, { blockedId: userId }] }),
+      Bookmark.deleteMany({ userId }),
+      Reaction.deleteMany({ userId }),
+      CommentReaction.deleteMany({ userId }),
+      Notification.deleteMany({
+        $or: [{ recipientId: userId }, { actorId: userId }, { actorIds: userId }],
+      }),
+      NotificationPreference.deleteMany({ userId }),
+      ReadingList.deleteMany({ ownerId: userId }),
+      ReadingListItem.deleteMany({ ownerId: userId }),
+      ChallengeParticipation.deleteMany({ userId }),
+      ConversationParticipant.deleteMany({ userId }),
+      ConnectedStorageAccount.deleteMany({ userId }),
+      PostMedia.deleteMany({ ownerId: userId }),
+      ...participations.map((p) =>
+        CommunityChallenge.updateOne(
+          { _id: p.challengeId, participantsCount: { $gt: 0 } },
+          { $inc: { participantsCount: -1 } }
+        )
+      ),
+    ]);
+
+    // Cloudinary cleanup (avatar/cover + post photos), best-effort.
+    const cloudinaryIds = [
+      user.avatarPublicId,
+      user.coverPublicId,
+      ...postMedia.map((m) => m.providerFileId),
+    ].filter(Boolean);
+    await Promise.allSettled(
+      [...new Set(cloudinaryIds)].map((publicId) =>
+        cloudinaryProvider.deleteFile({ publicId })
+      )
+    );
+
+    await User.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          deletedAt: now,
+          fullName: 'Deleted member',
+          bio: '',
+          location: '',
+          avatarUrl: '',
+          coverUrl: '',
+          interests: [],
+          favoriteGenres: [],
+          onboardingCompleted: false,
+        },
+        $unset: {
+          passwordHash: '',
+          googleId: '',
+          facebookId: '',
+          passwordResetTokenHash: '',
+          passwordResetExpiresAt: '',
+          avatarPublicId: '',
+          coverPublicId: '',
+          dateOfBirth: '',
+        },
+      }
+    );
+    return { deleted: true };
   },
 
   async getCurrentUser(userId) {

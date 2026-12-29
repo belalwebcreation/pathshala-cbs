@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { Link, useNavigate } from 'react-router-dom';
-import { HardDrive, Languages, LogOut, MonitorSmartphone, Moon, Sun, Trash2, User } from 'lucide-react';
+import { HardDrive, KeyRound, Languages, LogOut, MonitorSmartphone, Moon, Sun, Trash2, User } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card } from '@/components/common/Card';
 import { Button } from '@/components/common/Button';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { Input } from '@/components/forms/Input';
 import { SettingsSubNav } from '@/components/messaging/SettingsSubNav';
 import { useUiStore } from '@/store/useUiStore';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -20,8 +22,18 @@ export function AccountSettingsPage() {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const logoutAll = useAuthStore((s) => s.logoutAll);
+  const clearSession = useAuthStore((s) => s.clearSession);
   const navigate = useNavigate();
   const [sessions, setSessions] = useState(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [showDelete, setShowDelete] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
+  const hasPassword = user?.authProvider === 'local';
 
   useEffect(() => {
     let cancelled = false;
@@ -31,6 +43,63 @@ export function AccountSettingsPage() {
       .catch(() => { if (!cancelled) setSessions([]); });
     return () => { cancelled = true; };
   }, []);
+
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      toast.error(
+        isBangla
+          ? 'নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে এবং অক্ষর ও সংখ্যা দুটোই থাকতে হবে।'
+          : 'New password must be at least 8 characters with a letter and a number.'
+      );
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error(isBangla ? 'দুটি নতুন পাসওয়ার্ড মিলছে না।' : 'New passwords do not match.');
+      return;
+    }
+    setIsChangingPassword(true);
+    try {
+      await authApi.changePassword(currentPassword, newPassword);
+      clearSession();
+      toast.success(
+        isBangla
+          ? 'পাসওয়ার্ড বদলানো হয়েছে। নতুন পাসওয়ার্ড দিয়ে আবার লগইন করুন।'
+          : 'Password changed. Sign in again with your new password.'
+      );
+      navigate(ROUTES.LOGIN, { replace: true });
+    } catch (err) {
+      toast.error(
+        err?.message ||
+          (isBangla ? 'পাসওয়ার্ড বদলানো যায়নি।' : 'Could not change the password.')
+      );
+    } finally {
+      setIsChangingPassword(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (deleteConfirmText !== 'DELETE') {
+      toast.error(isBangla ? 'নিশ্চিত করতে DELETE লিখুন।' : 'Type DELETE to confirm.');
+      return;
+    }
+    setIsDeleting(true);
+    try {
+      await authApi.deleteAccount({ password: deletePassword });
+      clearSession();
+      toast.success(isBangla ? 'আপনার অ্যাকাউন্ট মুছে ফেলা হয়েছে।' : 'Your account has been deleted.');
+      navigate(ROUTES.LOGIN, { replace: true });
+    } catch (err) {
+      toast.error(
+        err?.message ||
+          (isBangla ? 'অ্যাকাউন্ট মুছে ফেলা যায়নি।' : 'Could not delete the account.')
+      );
+    } finally {
+      setIsDeleting(false);
+      setShowDelete(false);
+    }
+  };
 
   const handleLogoutAll = async () => {
     const confirmed = window.confirm(
@@ -223,32 +292,104 @@ export function AccountSettingsPage() {
           )}
         </Card>
 
-        <Card className="p-6 border-danger/30 bg-danger/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-sm font-bold text-danger flex items-center gap-2">
-              <Trash2 className="h-4 w-4" />
-              {isBangla ? 'অ্যাকাউন্ট মুছে ফেলার অনুরোধ' : 'Account Deletion Request'}
+        {hasPassword && (
+          <Card className="p-6 space-y-4">
+            <h2 className="text-sm font-bold text-ink flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-secondary" />
+              {isBangla ? 'পাসওয়ার্ড বদলান' : 'Change Password'}
             </h2>
             <p className="text-xs text-ink-muted">
               {isBangla
-                ? 'অ্যাকাউন্ট ডিলিটের কোনো ব্যাকএন্ড এন্ডপয়েন্ট এখনো নেই। ডিলিট করতে অ্যাডমিনের সাথে যোগাযোগ করুন।'
-                : 'There is no account-deletion endpoint yet. Contact an admin to delete your account.'}
+                ? 'পাসওয়ার্ড বদলালে সব ডিভাইস থেকে লগআউট হয়ে যাবেন এবং নতুন পাসওয়ার্ড দিয়ে আবার লগইন করতে হবে।'
+                : 'Changing your password signs you out on all devices; sign in again with the new password.'}
+            </p>
+            <form onSubmit={handleChangePassword} className="space-y-3 max-w-md" noValidate>
+              <Input
+                id="current-password"
+                type="password"
+                autoComplete="current-password"
+                label={isBangla ? 'বর্তমান পাসওয়ার্ড' : 'Current password'}
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+              />
+              <Input
+                id="new-password"
+                type="password"
+                autoComplete="new-password"
+                label={isBangla ? 'নতুন পাসওয়ার্ড' : 'New password'}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
+              <Input
+                id="confirm-password"
+                type="password"
+                autoComplete="new-password"
+                label={isBangla ? 'নতুন পাসওয়ার্ড আবার লিখুন' : 'Confirm new password'}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+              />
+              <Button type="submit" variant="primary" size="sm" isLoading={isChangingPassword}>
+                {isBangla ? 'পাসওয়ার্ড বদলান' : 'Change Password'}
+              </Button>
+            </form>
+          </Card>
+        )}
+
+        <Card className="p-6 border-danger/30 bg-danger/5 space-y-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-danger flex items-center gap-2">
+              <Trash2 className="h-4 w-4" />
+              {isBangla ? 'অ্যাকাউন্ট মুছে ফেলুন' : 'Delete Account'}
+            </h2>
+            <p className="text-xs text-ink-muted">
+              {isBangla
+                ? 'অ্যাকাউন্ট মুছে ফেললে আপনার প্রোফাইল, পোস্ট, কমেন্ট, রিভিউ ও মেসেজ সরিয়ে ফেলা হবে এবং সব ডিভাইস থেকে লগআউট হয়ে যাবেন। এই কাজ ফিরিয়ে আনা যাবে না। আপনার নিজের Google Drive-এর ফাইল আপনার কাছেই থাকবে।'
+                : 'Deleting your account removes your profile, posts, comments, reviews and messages, and signs you out everywhere. This cannot be undone. Files in your own Google Drive stay yours.'}
             </p>
           </div>
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={() =>
-              toast.info(
-                isBangla
-                  ? 'অ্যাকাউন্ট ডিলিট এখনো চালু হয়নি — অ্যাডমিনের সাথে যোগাযোগ করুন।'
-                  : 'Account deletion is not available yet — contact an admin.'
-              )
-            }
-          >
-            {isBangla ? 'অনুরোধ করুন' : 'Request Deletion'}
-          </Button>
+          <div className="space-y-3 max-w-md">
+            {hasPassword && (
+              <Input
+                id="delete-password"
+                type="password"
+                autoComplete="current-password"
+                label={isBangla ? 'আপনার পাসওয়ার্ড' : 'Your password'}
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+              />
+            )}
+            <Input
+              id="delete-confirm"
+              label={isBangla ? 'নিশ্চিত করতে DELETE লিখুন' : 'Type DELETE to confirm'}
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+            />
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={deleteConfirmText !== 'DELETE' || (hasPassword && !deletePassword)}
+              onClick={() => setShowDelete(true)}
+            >
+              {isBangla ? 'অ্যাকাউন্ট মুছে ফেলুন' : 'Delete My Account'}
+            </Button>
+          </div>
         </Card>
+
+        <ConfirmDialog
+          open={showDelete}
+          title={isBangla ? 'অ্যাকাউন্ট মুছে ফেলবেন?' : 'Delete your account?'}
+          description={
+            isBangla
+              ? 'এই কাজ ফিরিয়ে আনা যাবে না। আপনার প্রোফাইল ও কন্টেন্ট সরিয়ে ফেলা হবে।'
+              : 'This cannot be undone. Your profile and content will be removed.'
+          }
+          confirmLabel={isBangla ? 'হ্যাঁ, মুছে ফেলুন' : 'Yes, delete'}
+          cancelLabel={isBangla ? 'বাতিল' : 'Cancel'}
+          danger
+          isLoading={isDeleting}
+          onConfirm={handleDeleteAccount}
+          onCancel={() => setShowDelete(false)}
+        />
       </div>
     </>
   );

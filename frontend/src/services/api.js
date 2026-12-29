@@ -260,8 +260,9 @@ export function normalizeChallenge(challenge) {
     unitEn: challenge.unitEn || 'books',
     deadline: challenge.deadline,
     participants: challenge.participantsCount ?? challenge.participants ?? 0,
-    // Backend list endpoint does not include the viewer's participation.
+    // Backend merges the viewer's participation (joined/progress).
     progress: challenge.progress || 0,
+    completedAt: challenge.completedAt || null,
     joined: Boolean(challenge.joined),
   };
 }
@@ -657,8 +658,11 @@ async function patch(path, body) {
   const { data } = await apiClient.patch(path, body);
   return data;
 }
-async function del(path, params) {
-  const { data } = await apiClient.delete(path, { params });
+async function del(path, params, body) {
+  const { data } = await apiClient.delete(path, {
+    params,
+    ...(body ? { data: body } : {}),
+  });
   return data;
 }
 
@@ -759,6 +763,35 @@ export const authApi = {
   async logout() {
     try {
       return await post('/auth/logout', { refreshToken: getRefreshToken() || undefined });
+    } finally {
+      clearAuthTokens();
+    }
+  },
+  /** Generic response either way (no account enumeration). */
+  async forgotPassword(email) {
+    return post('/auth/forgot-password', { email });
+  },
+  async resetPassword(token, password) {
+    try {
+      return await post('/auth/reset-password', { token, password });
+    } finally {
+      clearAuthTokens();
+    }
+  },
+  /** Revokes every session server-side; sign in again afterwards. */
+  async changePassword(currentPassword, newPassword) {
+    try {
+      return await post('/auth/change-password', { currentPassword, newPassword });
+    } finally {
+      clearAuthTokens();
+    }
+  },
+  async deleteAccount({ password = '' } = {}) {
+    try {
+      return await del('/auth/account', undefined, {
+        confirm: 'DELETE',
+        ...(password ? { password } : {}),
+      });
     } finally {
       clearAuthTokens();
     }
@@ -1027,6 +1060,13 @@ export const reviewsApi = {
   async create(payload) {
     const data = await post('/reviews', payload);
     return normalizeReview(data.review);
+  },
+  /** POST /reviews/cover (multipart) -> { coverUrl, coverPublicId } */
+  async uploadCover(file) {
+    const form = new FormData();
+    form.append('file', file);
+    const { data } = await apiClient.post('/reviews/cover', form, { timeout: 60000 });
+    return { coverUrl: data.coverUrl || '', coverPublicId: data.coverPublicId || '' };
   },
   async remove(id) {
     return del(`/reviews/${id}`);

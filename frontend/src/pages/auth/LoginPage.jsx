@@ -14,6 +14,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { getLoginSchema } from '@/schemas/auth';
 import { ROUTES } from '@/constants/routes';
 import { useAuthStore } from '@/store/useAuthStore';
+import { authApi } from '@/services/api';
 
 export function LoginPage() {
   const { isBangla } = useTranslation();
@@ -25,6 +26,8 @@ export function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [mode, setMode] = useState('login'); // 'login' | 'forgot'
   const [apiError, setApiError] = useState('');
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotSent, setForgotSent] = useState(false);
 
   const goAfterAuth = (user, isNewUser = false) => {
     if (isNewUser || !user.onboardingCompleted) {
@@ -90,8 +93,8 @@ export function LoginPage() {
         subtitle={
           mode === 'forgot'
             ? isBangla
-              ? 'পাসওয়ার্ড রিসেট এখনো চালু হয়নি — Google বা Facebook দিয়ে লগইন করুন, অথবা অ্যাডমিনের সাথে যোগাযোগ করুন।'
-              : 'Password reset is not available yet — sign in with Google or Facebook, or contact an admin.'
+              ? 'আপনার ইমেইল দিন — অ্যাকাউন্ট থাকলে রিসেট লিংক পাঠানো হবে।'
+              : 'Enter your email — if an account exists, a reset link will be sent.'
             : isBangla
               ? 'আপনার Google বা Facebook অ্যাকাউন্ট দিয়ে দ্রুত ও নিরাপদে প্রবেশ করুন।'
               : 'Sign in securely with your Google or Facebook account, or registered email.'
@@ -198,18 +201,53 @@ export function LoginPage() {
             </form>
 
           </div>
-        ) : (
+        ) : forgotSent ? (
           <div className="space-y-4">
             <div role="note" className="rounded-xl border border-line bg-surface-muted px-4 py-3 text-sm text-ink">
               {isBangla
-                ? 'পাসওয়ার্ড রিসেট এখনো চালু হয়নি। Google বা Facebook দিয়ে লগইন করুন, অথবা অ্যাডমিনের সাথে যোগাযোগ করুন।'
-                : 'Password reset is not available yet. Sign in with Google or Facebook, or contact an admin.'}
+                ? 'ওই ইমেইলে অ্যাকাউন্ট থাকলে পাসওয়ার্ড রিসেটের লিংক পাঠানো হয়েছে। ইনবক্স (ও স্প্যাম ফোল্ডার) দেখুন — লিংকটি ৬০ মিনিটের জন্য বৈধ।'
+                : 'If an account with that email exists, a password reset link has been sent. Check your inbox (and spam folder) — the link is valid for 60 minutes.'}
             </div>
             <Button type="button" variant="primary" size="lg" className="w-full" onClick={() => setMode('login')}>
               <KeyRound className="h-4 w-4" aria-hidden="true" />
               {isBangla ? 'লগইনে ফিরে যান' : 'Back to sign in'}
             </Button>
           </div>
+        ) : (
+          <form
+            className="space-y-4"
+            noValidate
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(forgotEmail.trim())) {
+                toast.error(isBangla ? 'সঠিক ইমেইল ঠিকানা দিন।' : 'Enter a valid email address.');
+                return;
+              }
+              setIsSubmitting(true);
+              try {
+                await authApi.forgotPassword(forgotEmail.trim());
+                setForgotSent(true);
+              } catch (err) {
+                toast.error(err?.message || (isBangla ? 'অনুরোধ পাঠানো যায়নি।' : 'Could not send the request.'));
+              } finally {
+                setIsSubmitting(false);
+              }
+            }}
+          >
+            <Input
+              id="forgot-email"
+              type="email"
+              autoComplete="email"
+              label={isBangla ? 'ইমেইল ঠিকানা' : 'Email address'}
+              placeholder="you@example.com"
+              value={forgotEmail}
+              onChange={(e) => setForgotEmail(e.target.value)}
+            />
+            <Button type="submit" variant="primary" size="lg" className="w-full" isLoading={isSubmitting}>
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+              {isBangla ? 'রিসেট লিংক পাঠান' : 'Send Reset Link'}
+            </Button>
+          </form>
         )}
       </AuthShell>
     </>

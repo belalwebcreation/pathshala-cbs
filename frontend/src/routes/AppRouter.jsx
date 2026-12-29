@@ -71,6 +71,9 @@ const RegisterPage = lazy(() =>
 const FacebookCallbackPage = lazy(() =>
   import('@/pages/auth/FacebookCallbackPage').then((m) => ({ default: m.FacebookCallbackPage }))
 );
+const ResetPasswordPage = lazy(() =>
+  import('@/pages/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage }))
+);
 const OnboardingPage = lazy(() =>
   import('@/pages/auth/OnboardingPage').then((m) => ({ default: m.OnboardingPage }))
 );
@@ -191,6 +194,7 @@ export function AppRouter() {
             <Route path={ROUTES.REGISTER} element={<RegisterPage />} />
           </Route>
           <Route path={ROUTES.FACEBOOK_CALLBACK} element={<FacebookCallbackPage />} />
+          <Route path={ROUTES.RESET_PASSWORD} element={<ResetPasswordPage />} />
           <Route element={<RequireAuth />}>
             <Route path={ROUTES.ONBOARDING} element={<OnboardingPage />} />
           </Route>

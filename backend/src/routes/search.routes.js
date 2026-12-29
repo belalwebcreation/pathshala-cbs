@@ -7,8 +7,12 @@ import { DiscussionCategory } from '../models/DiscussionCategory.js';
 import { Post } from '../models/Post.js';
 import { User } from '../models/User.js';
 import {
+  getBannedAuthorIds,
+  getBlockedIds,
   getFollowingIds,
   hiddenAuthorConditions,
+  isModerator,
+  normalizeViewer,
   visibilityCondition,
 } from '../services/feedAccess.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -72,13 +76,38 @@ router.get(
         .lean();
     }
 
+    // Members/reviews follow the same block + banned-author rules as
+    // posts (reviews route): blocked members never surface, and
+    // banned/suspended authors' reviews are hidden from regular
+    // viewers (moderators exempt so they can moderate). Members are
+    // already status:'active', which excludes banned/suspended.
+    const viewerNorm = normalizeViewer(viewer);
+    const [blockedIds, bannedIds] = await Promise.all([
+      viewerNorm ? getBlockedIds(viewerNorm.id) : Promise.resolve([]),
+      isModerator(viewerNorm) ? Promise.resolve([]) : getBannedAuthorIds(),
+    ]);
+    const hiddenReviewAuthorIds = [...new Set([...blockedIds, ...bannedIds])].filter(
+      (id) => !viewerNorm || id !== viewerNorm.id
+    );
+
     const [posts, members, reviews, categories] = await Promise.all([
       searchPosts(),
-      User.find({ status: 'active', deletedAt: null, $or: [{ fullName: rx }, { username: rx }] })
+      User.find({
+        status: 'active',
+        deletedAt: null,
+        ...(blockedIds.length ? { _id: { $nin: blockedIds } } : {}),
+        $or: [{ fullName: rx }, { username: rx }],
+      })
         .select('fullName username avatarUrl bio role stats')
         .limit(limit)
         .lean(),
-      BookReview.find({ deletedAt: null, $or: [{ bookTitle: rx }, { bookAuthor: rx }] })
+      BookReview.find({
+        deletedAt: null,
+        ...(hiddenReviewAuthorIds.length
+          ? { authorId: { $nin: hiddenReviewAuthorIds } }
+          : {}),
+        $or: [{ bookTitle: rx }, { bookAuthor: rx }],
+      })
         .populate('authorId', 'fullName username avatarUrl')
         .sort({ createdAt: -1 })
         .limit(limit)
