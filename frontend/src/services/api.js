@@ -846,6 +846,16 @@ export const authApi = {
     setAuthTokens(data);
     return { user: normalizeUser(data.user), isNewUser: Boolean(data.isNewUser) };
   },
+  // Android app sign-in handoff: website mints a one-time code after a
+  // browser Google sign-in; the app exchanges it with its PKCE verifier.
+  async createAppCode(codeChallenge) {
+    return post('/auth/app-code', { codeChallenge });
+  },
+  async exchangeAppCode(code, codeVerifier) {
+    const data = await post('/auth/app-code/exchange', { code, codeVerifier });
+    setAuthTokens(data);
+    return { user: normalizeUser(data.user) };
+  },
   async facebook(accessToken) {
     const data = await post('/auth/facebook', { accessToken });
     setAuthTokens(data);

@@ -4,6 +4,9 @@ import { cn } from '@/utils/cn';
 import { env } from '@/config/env';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useUiStore } from '@/store/useUiStore';
+import { Capacitor } from '@capacitor/core';
+import { toast } from 'sonner';
+import { startAppBrowserLogin } from '@/native/appAuth';
 
 let gisScriptPromise = null;
 
@@ -52,6 +55,7 @@ export function GoogleSignInButton({
   const clientId = env.googleClientId;
 
   useEffect(() => {
+    if (Capacitor.isNativePlatform()) return undefined; // GIS cannot run in a WebView
     if (!clientId || !containerRef.current) return undefined;
     let cancelled = false;
     loadGisScript()
@@ -93,6 +97,30 @@ export function GoogleSignInButton({
       cleanupRef.current?.();
     };
   }, [clientId, isBangla, theme]);
+
+  // Android app: Google blocks OAuth in embedded WebViews, so sign in
+  // in the phone's real browser and return via deep link (appAuth.js).
+  if (Capacitor.isNativePlatform()) {
+    return (
+      <div className={cn('space-y-2 w-full max-w-[400px] mx-auto', className)}>
+        <button
+          type="button"
+          disabled={disabled || isLoading}
+          onClick={async () => {
+            try {
+              await startAppBrowserLogin();
+            } catch {
+              toast.error(isBangla ? 'ব্রাউজার খোলা যায়নি — ইমেইল দিয়ে লগইন করুন।' : 'Could not open the browser — use email sign-in.');
+            }
+          }}
+          className="w-full h-11 px-4 rounded-xl border border-line bg-surface text-ink text-sm font-semibold inline-flex items-center justify-center gap-3 hover:bg-surface-muted transition-colors cursor-pointer disabled:opacity-60"
+        >
+          <GoogleMark />
+          <span>{label}</span>
+        </button>
+      </div>
+    );
+  }
 
   if (!clientId) {
     return (

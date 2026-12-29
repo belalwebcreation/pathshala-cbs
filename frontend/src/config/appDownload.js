@@ -8,13 +8,13 @@ import { Capacitor } from '@capacitor/core';
  * here and in latest.json.
  */
 export const APP_DOWNLOAD = {
-  version: '1.0',
-  fileName: 'Pathshala-CBS-v1.0.apk',
-  url: '/download/Pathshala-CBS-v1.0.apk',
-  sizeMB: '2.8',
+  version: '1.1',
+  fileName: 'Pathshala-CBS-v1.1.apk',
+  url: '/download/Pathshala-CBS-v1.1.apk',
+  sizeMB: '3.0',
   minAndroid: '6.0',
   releasedAt: '2026-12-30',
-  sha256: '490f7bdb6bd02cdb7e15bea249259ea6972452bac15d085521f9f5ab57c2c677',
+  sha256: 'cc9be506f0fd6cd0de6b2b11f4f8f42113f17fd7497f5a4f0fadc7b9def8d45e',
   developer: {
     name: 'Belal Hossain',
     brand: 'BelalWebCreation',

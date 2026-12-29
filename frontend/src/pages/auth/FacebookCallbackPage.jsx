@@ -12,6 +12,7 @@ import {
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 import { useAuthStore } from '@/store/useAuthStore';
+import { maybeRedirectToApp } from '@/native/appAuth';
 
 /**
  * Landing page for the Facebook OAuth dialog redirect:
@@ -63,6 +64,7 @@ export function FacebookCallbackPage() {
       try {
         const { user, isNewUser } = await facebookCodeLogin(code, facebookRedirectUri());
         toast.success(isBangla ? 'স্বাগতম!' : 'Welcome!');
+        if (await maybeRedirectToApp()) return;
         const returnTo = safeReturnTo(attempt.returnTo);
         navigate(
           isNewUser || !user.onboardingCompleted ? ROUTES.ONBOARDING : returnTo || ROUTES.FEED,

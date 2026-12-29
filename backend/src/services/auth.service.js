@@ -6,6 +6,7 @@ import { verifyGoogleIdToken } from '../integrations/google/googleAuth.client.js
 import { env } from '../config/env.js';
 import { isMailConfigured, passwordResetEmail, sendMail } from '../integrations/mail/mailer.js';
 import { cloudinaryProvider } from '../integrations/storage/CloudinaryStorageProvider.js';
+import { AppAuthCode } from '../models/AppAuthCode.js';
 import { BookReview } from '../models/BookReview.js';
 import { Bookmark } from '../models/Bookmark.js';
 import { ChallengeParticipation } from '../models/ChallengeParticipation.js';
@@ -1061,6 +1062,56 @@ export const authService = {
     );
     disconnectUserSockets(userId, 'account_deleted');
     return { deleted: true };
+  },
+
+
+  // Android app sign-in handoff: the member signs in with Google in the
+  // phone's real browser (Google rejects OAuth inside WebViews), the
+  // website mints this short-lived one-time code bound to the app's
+  // PKCE challenge, and the app exchanges code + verifier for a session.
+  async createAppAuthCode(userId, codeChallenge) {
+    const code = randomToken(32);
+    await AppAuthCode.create({
+      codeHash: sha256(code),
+      userId,
+      codeChallenge,
+      expiresAt: new Date(Date.now() + 2 * 60 * 1000),
+    });
+    return { code, expiresInSeconds: 120 };
+  },
+
+  async exchangeAppAuthCode({ code, codeVerifier, userAgent, ipAddress }) {
+    const expectedChallenge = crypto
+      .createHash('sha256')
+      .update(String(codeVerifier))
+      .digest('base64url');
+    // Atomic single-use claim: a replayed or expired code matches nothing.
+    const record = await AppAuthCode.findOneAndUpdate(
+      {
+        codeHash: sha256(code),
+        codeChallenge: expectedChallenge,
+        usedAt: null,
+        expiresAt: { $gt: new Date() },
+      },
+      { $set: { usedAt: new Date() } },
+      { new: true }
+    );
+    if (!record) {
+      throw ApiError.unauthorized('App sign-in code is invalid or expired', 'APP_AUTH_CODE_INVALID');
+    }
+    const user = await userRepository.findByIdPublic(record.userId);
+    if (!user || user.deletedAt) {
+      throw ApiError.unauthorized('Account not found', 'USER_NOT_FOUND');
+    }
+    if (user.status === MEMBER_STATUS.BANNED) {
+      throw ApiError.forbidden('This account has been banned', 'ACCOUNT_BANNED');
+    }
+    if (user.status === MEMBER_STATUS.SUSPENDED) {
+      throw ApiError.forbidden('This account is temporarily suspended', 'ACCOUNT_SUSPENDED');
+    }
+    const tokens = await issueSession(user, { userAgent, ipAddress });
+    await userRepository.updateLastSeen(user._id);
+    return { user: toSafeAuthUser(user), tokens };
   },
 
   async getCurrentUser(userId) {

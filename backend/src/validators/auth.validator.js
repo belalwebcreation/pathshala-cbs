@@ -4,6 +4,17 @@ export const googleAuthSchema = z.object({
   idToken: z.string().min(20, 'Valid Google ID token is required'),
 });
 
+// Android app sign-in handoff (PKCE-style): challenge/verifier are
+// base64url SHA-256 values generated inside the app.
+export const appAuthCodeSchema = z.object({
+  codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'Valid code challenge is required'),
+});
+
+export const appAuthExchangeSchema = z.object({
+  code: z.string().min(20).max(128),
+  codeVerifier: z.string().regex(/^[A-Za-z0-9_-]{43,128}$/, 'Valid code verifier is required'),
+});
+
 export const facebookAuthSchema = z.object({
   accessToken: z.string().min(20, 'Valid Facebook access token is required'),
 });

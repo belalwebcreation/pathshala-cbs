@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { handleAppAuthUrl } from '@/native/appAuth';
 
 /**
  * Native (Android APK) shell behaviour. No-op on the web.
@@ -21,6 +22,12 @@ export async function initNative() {
 
     await StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
     await StatusBar.setBackgroundColor({ color: '#243B64' }).catch(() => {});
+
+    // Google sign-in returns from the system browser via deep link.
+    App.addListener('appUrlOpen', ({ url }) => { handleAppAuthUrl(url); });
+    App.getLaunchUrl().then((launch) => {
+      if (launch?.url) handleAppAuthUrl(launch.url);
+    }).catch(() => {});
 
     App.addListener('backButton', ({ canGoBack }) => {
       const path = window.location.pathname;

@@ -15,6 +15,7 @@ import { getLoginSchema } from '@/schemas/auth';
 import { ROUTES } from '@/constants/routes';
 import { useAuthStore } from '@/store/useAuthStore';
 import { authApi } from '@/services/api';
+import { maybeRedirectToApp } from '@/native/appAuth';
 
 export function LoginPage() {
   const { isBangla } = useTranslation();
@@ -30,7 +31,9 @@ export function LoginPage() {
   const [forgotSent, setForgotSent] = useState(false);
   const [forgotMailUnavailable, setForgotMailUnavailable] = useState(false);
 
-  const goAfterAuth = (user, isNewUser = false) => {
+  const goAfterAuth = async (user, isNewUser = false) => {
+    // Sign-in started from the Android app: hand the session back to it.
+    if (await maybeRedirectToApp()) return;
     if (isNewUser || !user.onboardingCompleted) {
       navigate(ROUTES.ONBOARDING, { replace: true });
     } else {
@@ -48,7 +51,7 @@ export function LoginPage() {
     try {
       const { user, isNewUser } = await googleLogin(credential);
       toast.success(isBangla ? 'স্বাগতম!' : 'Welcome!');
-      goAfterAuth(user, isNewUser);
+      await goAfterAuth(user, isNewUser);
     } catch (error) {
       const msg = error?.message || (isBangla ? 'Google লগইন ব্যর্থ হয়েছে।' : 'Google sign-in failed.');
       setApiError(msg); toast.error(msg);
@@ -64,7 +67,7 @@ export function LoginPage() {
     try {
       const user = await login(values);
       toast.success(isBangla ? 'স্বাগতম!' : 'Welcome back!');
-      goAfterAuth(user);
+      await goAfterAuth(user);
     } catch (error) {
       const msg = error?.status === 401
         ? (isBangla ? 'ইমেইল বা পাসওয়ার্ড সঠিক নয়।' : 'Invalid email or password.')

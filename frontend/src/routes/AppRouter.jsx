@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, useEffect, useRef } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { PublicLayout } from '@/layouts/PublicLayout';
 import { MemberLayout } from '@/layouts/MemberLayout';
@@ -8,6 +8,7 @@ import { NotFoundPage } from '@/pages/common/NotFoundPage';
 import { ROUTES } from '@/constants/routes';
 import { ADMIN_ROLES } from '@/constants';
 import { useAuthStore } from '@/store/useAuthStore';
+import { hasPendingAppAuth, maybeRedirectToApp } from '@/native/appAuth';
 
 /** Member routes require a cookie session (checked on app load). */
 function RequireAuth() {
@@ -39,6 +40,15 @@ function RequireAdmin() {
 function GuestOnly() {
   const user = useAuthStore((s) => s.user);
   const isCheckingAuth = useAuthStore((s) => s.isCheckingAuth);
+  const appHandoffRef = useRef(false);
+  useEffect(() => {
+    // App opened the login page but the browser was already signed in:
+    // mint the handoff code immediately instead of showing the feed.
+    if (user && !appHandoffRef.current && hasPendingAppAuth()) {
+      appHandoffRef.current = true;
+      maybeRedirectToApp();
+    }
+  }, [user]);
   if (isCheckingAuth) return <PageLoader />;
   if (user) return <Navigate to={user.onboardingCompleted ? ROUTES.FEED : ROUTES.ONBOARDING} replace />;
   return <Outlet />;

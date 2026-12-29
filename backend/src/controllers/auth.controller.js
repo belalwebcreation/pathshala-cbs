@@ -135,6 +135,35 @@ export const authController = {
     res.status(200).json({ message: 'Your account has been deleted.' });
   }),
 
+  // Entry point opened from inside the Android app: this API host is
+  // external to the app, so Capacitor hands it to the system browser,
+  // which then lands on the website login (Google works there).
+  appLoginRedirect: asyncHandler(async (req, res) => {
+    const challenge = String(req.query.challenge || '');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) {
+      return res.status(400).json({ message: 'Invalid challenge' });
+    }
+    return res.redirect(
+      302,
+      `https://pathshala-cbs.pages.dev/login?app_auth=1&challenge=${encodeURIComponent(challenge)}`
+    );
+  }),
+
+  createAppAuthCode: asyncHandler(async (req, res) => {
+    const result = await authService.createAppAuthCode(req.user.id, req.body.codeChallenge);
+    res.status(201).json(result);
+  }),
+
+  exchangeAppAuthCode: asyncHandler(async (req, res) => {
+    const { user, tokens } = await authService.exchangeAppAuthCode({
+      code: req.body.code,
+      codeVerifier: req.body.codeVerifier,
+      ...getSessionMeta(req),
+    });
+    setAuthCookies(res, tokens);
+    res.status(200).json({ user, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken });
+  }),
+
   me: asyncHandler(async (req, res) => {
     const user = await authService.getCurrentUser(req.user.id);
     res.status(200).json({ user });

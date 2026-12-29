@@ -8,6 +8,8 @@ import {
 } from '../middlewares/rateLimit.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import {
+  appAuthCodeSchema,
+  appAuthExchangeSchema,
   changePasswordSchema,
   deleteAccountSchema,
   facebookAuthSchema,
@@ -28,6 +30,9 @@ router.post('/register', authRateLimiter, validate(registerSchema), authControll
 router.post('/login', loginRateLimiter, validate(loginSchema), authController.login);
 router.post('/refresh', refreshRateLimiter, authController.refresh);
 router.post('/logout', authController.logout);
+router.get('/app-login', authController.appLoginRedirect);
+router.post('/app-code', requireAuth, authRateLimiter, validate(appAuthCodeSchema), authController.createAppAuthCode);
+router.post('/app-code/exchange', authRateLimiter, validate(appAuthExchangeSchema), authController.exchangeAppAuthCode);
 router.get('/me', requireAuth, authController.me);
 router.get('/sessions', requireAuth, authController.sessions);
 router.post('/logout-all', requireAuth, authController.logoutAll);

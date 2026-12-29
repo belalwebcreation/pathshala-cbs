@@ -65,3 +65,15 @@ and `src/config/appDownload.js` → deploy the website.
 
 Note: `npm run cap:sync` deletes `dist/download` before syncing so
 the hosted APK is never bundled inside the next APK.
+
+## Google sign-in in the app (v1.1+)
+
+Google blocks OAuth inside embedded WebViews, so the GIS button cannot
+work in the APK (it appears stuck). Instead the app opens the website
+login in the phone's real browser (`@capacitor/browser`, with a fallback
+through `GET /api/v1/auth/app-login` for older shells), the member signs
+in with Google there, and the website deep-links a one-time,
+PKCE-bound code back to `com.belalwebcreation.pathshalacbs://auth`,
+which the app exchanges for a session (`POST /auth/app-code/exchange`).
+The verifier never leaves the phone, so an intercepted deep link is
+useless. Email/Facebook sign-in inside the app is unchanged.

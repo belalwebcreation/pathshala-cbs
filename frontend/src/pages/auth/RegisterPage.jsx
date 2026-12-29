@@ -14,6 +14,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { getRegisterSchema } from '@/schemas/auth';
 import { ROUTES } from '@/constants/routes';
 import { useAuthStore } from '@/store/useAuthStore';
+import { maybeRedirectToApp } from '@/native/appAuth';
 
 export function RegisterPage() {
   const { isBangla } = useTranslation();
@@ -45,6 +46,7 @@ export function RegisterPage() {
     try {
       const { user, isNewUser } = await googleLogin(credential);
       toast.success(isBangla ? 'স্বাগতম!' : 'Welcome!');
+      if (await maybeRedirectToApp()) return;
       navigate(
         isNewUser || !user.onboardingCompleted ? ROUTES.ONBOARDING : ROUTES.FEED,
         { replace: true }
@@ -69,6 +71,7 @@ export function RegisterPage() {
         acceptGuidelines: values.acceptGuidelines,
       });
       toast.success(isBangla ? 'অ্যাকাউন্ট তৈরি হয়েছে! স্বাগতম।' : 'Account created! Welcome.');
+      if (await maybeRedirectToApp()) return;
       navigate(ROUTES.ONBOARDING, { replace: true });
     } catch (error) {
       const msg = error?.status === 409
