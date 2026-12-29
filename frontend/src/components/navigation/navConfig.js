@@ -34,7 +34,6 @@ export function getTopNavItems(t) {
     { to: ROUTES.EXPLORE, label: t.nav.explore, icon: Compass },
     { to: ROUTES.BOOK_REVIEWS, label: t.nav.reviews, icon: BookOpen },
     { to: ROUTES.READING_LISTS, label: t.nav.readingLists, icon: Bookmark },
-    { to: ROUTES.READING_PARTNERS, label: t.nav.readingPartners, icon: HeartHandshake },
   ];
 }
 
@@ -48,6 +47,9 @@ export function getMemberNavItems(t, userRole) {
     { to: ROUTES.GROUPS, label: t.nav.groups, icon: Sparkles },
     { to: ROUTES.SAVED_POSTS, label: t.nav.saved, icon: Bookmark },
     ...(isAdmin ? [{ to: ROUTES.MEMBERS, label: t.nav.members, icon: Users }] : []),
+    // Find Reading Partner lives at the bottom of the left sidebar,
+    // not in the top center navigation.
+    { to: ROUTES.READING_PARTNERS, label: t.nav.readingPartners, icon: HeartHandshake },
   ];
 }
 
