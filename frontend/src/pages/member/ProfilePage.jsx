@@ -74,6 +74,107 @@ const SHELF_LABELS = {
   favorite: { bn: 'প্রিয় বই', en: 'Favorites', tone: 'accent' },
 };
 
+const EMPTY_PROFILE_LIST = {
+  items: [],
+  hasMore: false,
+  isLoading: false,
+  isLoadingMore: false,
+  error: null,
+  loadMoreError: null,
+  loaded: false,
+};
+
+/**
+ * One profile sub-resource tab (reviews / reading lists) backed by
+ * GET /users/:id/reviews|reading-lists: cursor-paginated, loaded
+ * when its tab first opens, reset when the profile changes so one
+ * member's rows never show on another's profile.
+ */
+function useProfileList(memberId, active, kind, ownerUsername) {
+  const ref = useRef({ userId: null, items: [], nextCursor: null, hasMore: false, page: 0, loaded: false, busy: false });
+  const seqRef = useRef(0);
+  const [view, setView] = useState(EMPTY_PROFILE_LIST);
+
+  const load = useCallback(
+    async (append = false) => {
+      if (!memberId) return;
+      const current = ref.current;
+      if (current.busy) return;
+      if (append && (!current.loaded || !current.hasMore || current.userId !== memberId)) return;
+      const seq = (seqRef.current += 1);
+      ref.current = { ...current, userId: memberId, busy: true };
+      setView((v) => ({
+        ...v,
+        ...(append
+          ? { isLoadingMore: true, loadMoreError: null }
+          : { isLoading: true, error: null }),
+      }));
+      try {
+        const params = {
+          limit: kind === 'reviews' ? 20 : 50,
+          ...(append && current.nextCursor ? { cursor: current.nextCursor } : {}),
+          ...(append && !current.nextCursor ? { page: current.page + 1 } : {}),
+        };
+        const result =
+          kind === 'reviews'
+            ? await usersApi.listReviews(memberId, params)
+            : await usersApi.listReadingLists(memberId, params, {}, ownerUsername);
+        if (seqRef.current !== seq) return;
+        const seen = new Set(append ? current.items.map((i) => i.id) : []);
+        const items = [
+          ...(append ? current.items : []),
+          ...result.items.filter((i) => !seen.has(i.id)),
+        ];
+        ref.current = {
+          userId: memberId,
+          items,
+          nextCursor: result.nextCursor,
+          hasMore: result.hasMore,
+          page: append ? current.page + 1 : 1,
+          loaded: true,
+          busy: false,
+        };
+        setView({
+          items,
+          hasMore: result.hasMore,
+          isLoading: false,
+          isLoadingMore: false,
+          error: null,
+          loadMoreError: null,
+          loaded: true,
+        });
+      } catch (err) {
+        if (seqRef.current !== seq) return;
+        ref.current = { ...ref.current, busy: false };
+        setView((v) => ({
+          ...v,
+          isLoading: false,
+          isLoadingMore: false,
+          ...(append ? { loadMoreError: err } : { error: err, loaded: true }),
+        }));
+      }
+    },
+    [memberId, kind, ownerUsername]
+  );
+
+  useEffect(() => {
+    if (!memberId) return;
+    if (ref.current.userId !== memberId) {
+      seqRef.current += 1;
+      ref.current = { userId: memberId, items: [], nextCursor: null, hasMore: false, page: 0, loaded: false, busy: false };
+      setView(EMPTY_PROFILE_LIST);
+    }
+    if (active && !ref.current.loaded) load(false);
+  }, [memberId, active, load]);
+
+  const removeItem = useCallback((id) => {
+    ref.current = { ...ref.current, items: ref.current.items.filter((i) => i.id !== id) };
+    setView((v) => ({ ...v, items: v.items.filter((i) => i.id !== id) }));
+  }, []);
+
+  return { view, loadMore: () => load(true), retry: () => load(false), removeItem };
+}
+
 export function ProfilePage() {
   const { username } = useParams();
   const { isBangla, lang } = useTranslation();
@@ -82,13 +183,9 @@ export function ProfilePage() {
   const members = useMemberStore((s) => s.members);
   const followingUsernames = useMemberStore((s) => s.followingUsernames);
   const blockedUsernames = useMemberStore((s) => s.blockedUsernames);
-  const bookReviews = useMemberStore((s) => s.bookReviews);
-  const readingLists = useMemberStore((s) => s.readingLists);
   const toggleFollow = useMemberStore((s) => s.toggleFollow);
   const toggleBlock = useMemberStore((s) => s.toggleBlock);
   const loadProfile = useMemberStore((s) => s.loadProfile);
-  const loadReviews = useMemberStore((s) => s.loadReviews);
-  const loadReadingLists = useMemberStore((s) => s.loadReadingLists);
   const deleteBookReview = useMemberStore((s) => s.deleteBookReview);
   const viewerRole = useAuthStore((s) => s.user?.role);
   const isAdminViewer = viewerRole === 'admin' || viewerRole === 'super_admin';
@@ -99,6 +196,7 @@ export function ProfilePage() {
   const loadSaved = useFeedStore((s) => s.loadSaved);
   const loadDrafts = useFeedStore((s) => s.loadDrafts);
   const startDirectConversation = useMessagingStore((s) => s.startDirectConversation);
+  const livePresenceById = useMessagingStore((s) => s.presenceById);
   const navigate = useNavigate();
 
   // Own slice: a profile's posts must not clobber the main feed.
@@ -167,14 +265,10 @@ export function ProfilePage() {
   const retryProfile = useCallback(() => {
     if (!targetUsername) return Promise.resolve();
     setProfileLoad({ key: targetUsername, loading: true, error: null });
-    loadReviews().catch(() => {});
-    if (!username || username === currentUsername) {
-      loadReadingLists().catch(() => {});
-    }
     return loadProfile(targetUsername)
       .then(() => setProfileLoad({ key: targetUsername, loading: false, error: null }))
       .catch((err) => setProfileLoad({ key: targetUsername, loading: false, error: err }));
-  }, [targetUsername, username, currentUsername, loadProfile, loadReviews, loadReadingLists]);
+  }, [targetUsername, loadProfile]);
 
   useEffect(() => {
     retryProfile();
@@ -222,6 +316,13 @@ export function ProfilePage() {
   }, [lightbox]);
 
   const memberId = member?.id;
+  const reviewsList = useProfileList(memberId, activeTab === 'reviews', 'reviews', targetUsername);
+  const shelvesList = useProfileList(
+    memberId,
+    activeTab === 'readingLists',
+    'readingLists',
+    targetUsername
+  );
   const profilePostsParams = useMemo(
     () => ({ authorId: memberId, ...(postTypeFilter ? { postType: postTypeFilter } : {}) }),
     [memberId, postTypeFilter]
@@ -401,20 +502,8 @@ export function ProfilePage() {
     isLoadingMorePosts,
   ]);
 
-  const memberReviews = useMemo(
-    () =>
-      bookReviews.filter(
-        (r) =>
-          (memberId && String(r.reviewerId) === String(memberId)) ||
-          (!r.reviewerId && r.reviewerUsername === targetUsername)
-      ),
-    [bookReviews, memberId, targetUsername]
-  );
-
-  const memberShelves = useMemo(
-    () => readingLists.filter((item) => item.ownerUsername === targetUsername),
-    [readingLists, targetUsername]
-  );
+  const memberReviews = reviewsList.view.items;
+  const memberShelves = shelvesList.view.items;
 
   const totalReactionsReceived = useMemo(
     () => memberPosts.reduce((sum, p) => sum + getReactionTotal(p.reactions), 0),
@@ -486,16 +575,25 @@ export function ProfilePage() {
     handleCopyProfileLink();
   };
 
-  // Presence only when the payload carries it and privacy allows.
+  // Presence only when the payload carries it and privacy allows;
+  // a live socket update for this member wins over the payload.
   const showOnline = member.privacy?.showOnlineStatus !== false;
   const showLastSeen = member.privacy?.showLastSeen !== false;
+  const livePresence = livePresenceById[String(member.id)];
+  const memberOnline =
+    typeof member.online === 'boolean'
+      ? livePresence
+        ? livePresence.online
+        : member.online
+      : undefined;
+  const memberLastSeen = livePresence?.lastSeen || member.lastSeen;
   const presenceText =
-    (typeof member.online === 'boolean' && showOnline) ||
-    (member.lastSeen && showLastSeen)
+    (typeof memberOnline === 'boolean' && showOnline) ||
+    (memberLastSeen && showLastSeen && typeof member.online === 'boolean')
       ? presenceLabel(
           {
-            online: showOnline ? member.online : false,
-            lastSeen: showLastSeen ? member.lastSeen : null,
+            online: showOnline ? memberOnline : false,
+            lastSeen: showLastSeen ? memberLastSeen : null,
           },
           isBangla
         )
@@ -574,6 +672,7 @@ export function ProfilePage() {
     setIsDeletingReview(true);
     try {
       await deleteBookReview(reviewToDelete.id);
+      reviewsList.removeItem(reviewToDelete.id);
       setReviewToDelete(null);
       toast.success(isBangla ? 'রিভিউটি মুছে ফেলা হয়েছে।' : 'Review deleted.');
     } catch (err) {
@@ -636,7 +735,7 @@ export function ProfilePage() {
                       src={member.avatarUrl}
                       name={member.fullName}
                       size="xl"
-                      online={typeof member.online === 'boolean' && showOnline ? member.online : undefined}
+                      online={typeof memberOnline === 'boolean' && showOnline ? memberOnline : undefined}
                       className="ring-4 ring-surface rounded-full"
                     />
                   </button>
@@ -645,7 +744,7 @@ export function ProfilePage() {
                     src={member.avatarUrl}
                     name={member.fullName}
                     size="xl"
-                    online={typeof member.online === 'boolean' && showOnline ? member.online : undefined}
+                    online={typeof memberOnline === 'boolean' && showOnline ? memberOnline : undefined}
                     className="ring-4 ring-surface rounded-full"
                   />
                 )}
@@ -669,7 +768,7 @@ export function ProfilePage() {
                         aria-hidden="true"
                         className={cn(
                           'h-2 w-2 rounded-full',
-                          member.online && showOnline ? 'bg-success' : 'bg-slate-400'
+                          memberOnline && showOnline ? 'bg-success' : 'bg-slate-400'
                         )}
                       />
                       {presenceText}
@@ -1151,7 +1250,11 @@ export function ProfilePage() {
 
         {activeTab === 'reviews' && (
           <div className="space-y-3">
-            {memberReviews.length === 0 ? (
+            {reviewsList.view.isLoading && memberReviews.length === 0 ? (
+              <LoadingState rows={2} />
+            ) : reviewsList.view.error && memberReviews.length === 0 ? (
+              <ErrorState error={reviewsList.view.error} onRetry={reviewsList.retry} />
+            ) : memberReviews.length === 0 ? (
               <EmptyState
                 icon={BookOpen}
                 title={isBangla ? 'এখনো কোনো বই পর্যালোচনা নেই' : 'No book reviews yet'}
@@ -1232,15 +1335,34 @@ export function ProfilePage() {
                 );
               })
             )}
+            {reviewsList.view.isLoadingMore && <LoadingState rows={1} />}
+            {reviewsList.view.hasMore && !reviewsList.view.isLoadingMore && (
+              <div className="flex justify-center pt-1">
+                <Button variant="outline" size="sm" onClick={reviewsList.loadMore}>
+                  {reviewsList.view.loadMoreError
+                    ? isBangla
+                      ? 'আরও রিভিউ লোড করা যায়নি — আবার চেষ্টা করুন'
+                      : 'Could not load more — retry'
+                    : isBangla
+                      ? 'আরও রিভিউ দেখুন'
+                      : 'Load more reviews'}
+                </Button>
+              </div>
+            )}
           </div>
         )}
 
         {activeTab === 'readingLists' && (
           <div>
-            {!isOwn && !member.privacy?.showReadingLists ? (
+            {(!isOwn && !member.privacy?.showReadingLists) ||
+            shelvesList.view.error?.status === 403 ? (
               <EmptyState
                 title={isBangla ? 'পাঠতালিকা প্রাইভেট রাখা হয়েছে' : 'Reading lists are private'}
               />
+            ) : shelvesList.view.isLoading && memberShelves.length === 0 ? (
+              <LoadingState rows={2} />
+            ) : shelvesList.view.error && memberShelves.length === 0 ? (
+              <ErrorState error={shelvesList.view.error} onRetry={shelvesList.retry} />
             ) : memberShelves.length === 0 ? (
               <EmptyState
                 icon={BookOpen}
@@ -1267,6 +1389,20 @@ export function ProfilePage() {
                     </Card>
                   );
                 })}
+              </div>
+            )}
+            {shelvesList.view.isLoadingMore && <LoadingState rows={1} />}
+            {shelvesList.view.hasMore && !shelvesList.view.isLoadingMore && (
+              <div className="flex justify-center pt-3">
+                <Button variant="outline" size="sm" onClick={shelvesList.loadMore}>
+                  {shelvesList.view.loadMoreError
+                    ? isBangla
+                      ? 'আরও বই লোড করা যায়নি — আবার চেষ্টা করুন'
+                      : 'Could not load more — retry'
+                    : isBangla
+                      ? 'আরও বই দেখুন'
+                      : 'Load more books'}
+                </Button>
               </div>
             )}
           </div>

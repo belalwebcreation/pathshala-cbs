@@ -4,10 +4,11 @@ import { cloudinaryProvider } from '../integrations/storage/CloudinaryStoragePro
 import { BookReview } from '../models/BookReview.js';
 import { Follow } from '../models/Follow.js';
 import { ReadingList, SHELF_KEYS } from '../models/ReadingList.js';
+import { ConversationParticipant } from '../models/ConversationParticipant.js';
 import { ReadingListItem } from '../models/ReadingListItem.js';
 import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
-import { refreshPresenceForUser } from '../sockets/index.js';
+import { isUserOnline, refreshPresenceForUser } from '../sockets/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
 import { logger } from '../utils/logger.js';
@@ -32,7 +33,7 @@ export const USERNAME_PATTERN = /^[a-z0-9._-]{3,30}$/;
 export { RESERVED_USERNAMES };
 
 const PUBLIC_PROFILE_FIELDS =
-  'fullName username avatarUrl coverUrl bio location interests favoriteGenres role status stats privacy createdAt';
+  'fullName username avatarUrl coverUrl bio location interests favoriteGenres role status stats privacy createdAt lastSeenAt';
 const OWN_PROFILE_FIELDS =
   'fullName username avatarUrl coverUrl bio location interests favoriteGenres role status onboardingCompleted privacy stats createdAt usernameChangedAt';
 export const PROFILE_MEDIA_KINDS = ['avatar', 'cover'];
@@ -285,6 +286,51 @@ async function celebrateMutualFollow(actorId, targetId) {
   }
 }
 
+/**
+ * Presence for the profile hero, mirroring the socket audience rule:
+ * only the member themself, a mutual-follow partner, or someone
+ * sharing a conversation may see online/last-seen, and only when the
+ * member's privacy allows it (showOnlineStatus off hides both, as on
+ * the socket path). Returns {} when presence must stay hidden, so
+ * the client simply renders no badge. Moderators get no special
+ * presence access.
+ */
+async function profilePresence(user, viewer, flags) {
+  const isOwn = Boolean(viewer && viewer.id === String(user._id));
+  if (!viewer) return {};
+  if (!isOwn) {
+    if (user.privacy?.showOnlineStatus === false) return {};
+    let allowed = Boolean(flags?.isMutual);
+    if (!allowed) {
+      const mine = await ConversationParticipant.find({
+        userId: viewer.id,
+        leftAt: null,
+      })
+        .select('conversationId')
+        .lean()
+        .catch(() => []);
+      if (mine.length) {
+        const shared = await ConversationParticipant.exists({
+          conversationId: { $in: mine.map((m) => m.conversationId) },
+          userId: user._id,
+          leftAt: null,
+        }).catch(() => null);
+        allowed = Boolean(shared);
+      }
+    }
+    if (!allowed) return {};
+  }
+  const online = isUserOnline(user._id);
+  const presence = { online };
+  if (!online && (isOwn || user.privacy?.showLastSeen !== false) && user.lastSeenAt) {
+    presence.lastSeen =
+      user.lastSeenAt instanceof Date
+        ? user.lastSeenAt.toISOString()
+        : user.lastSeenAt;
+  }
+  return presence;
+}
+
 export const userService = {
   async listMembers({ q = '', interest = '', genre = '', sort = 'recent', page = 1, limit = 12, viewerId = null, viewer = null }) {
     const v = normalizeViewer(viewer) || (viewerId ? { id: String(viewerId) } : null);
@@ -355,12 +401,18 @@ export const userService = {
     const privacy = safePrivacyFlags(user, { full: isOwn });
     if (!privacy.showLocation && !isOwn) delete user.location;
     const flags = await followFlagsFor(v?.id, [user._id]);
+    const followFlags = flags.get(String(user._id));
+    const presence = await profilePresence(user, v, followFlags);
+    // Raw lastSeenAt never leaves the server; only the gated
+    // presence.lastSeen above may.
+    delete user.lastSeenAt;
     return {
       ...user,
       privacy,
       isOwn,
       isBlocked,
-      ...flags.get(String(user._id)),
+      ...followFlags,
+      ...presence,
     };
   },
 

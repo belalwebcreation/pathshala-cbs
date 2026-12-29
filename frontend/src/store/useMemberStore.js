@@ -520,7 +520,22 @@ export const useMemberStore = create((set, get) => ({
   toggleBlock: async (username) => {
     const target = get().members.find((m) => m.username === username);
     if (!target || username === get().currentUsername) return null;
+    const wasFollowing =
+      Boolean(target.isFollowing) || get().followingUsernames.includes(username);
+    const followedMe = Boolean(target.followsMe);
     const { blocked } = await usersApi.toggleBlock(target.id);
+    // Blocking deletes both follow directions server-side, so mirror
+    // the counter changes immediately (guarded at 0, like the
+    // backend): target loses a follower/following, and so does the
+    // viewer. Unblocking restores no follows, so counts stay.
+    const dec = (m, key, by) =>
+      blocked && by && m.stats?.[key] != null
+        ? {
+            ...m,
+            [key]: Math.max(0, (m[key] ?? m.stats[key]) - 1),
+            stats: { ...m.stats, [key]: Math.max(0, m.stats[key] - 1) },
+          }
+        : m;
     set((state) => ({
       blockedUsernames: blocked
         ? [...new Set([...state.blockedUsernames, username])]
@@ -528,12 +543,30 @@ export const useMemberStore = create((set, get) => ({
       followingUsernames: blocked
         ? state.followingUsernames.filter((u) => u !== username)
         : state.followingUsernames,
-      members: state.members.map((m) =>
-        m.username === username
-          ? { ...m, isBlocked: blocked, ...(blocked ? { isFollowing: false, isMutual: false } : {}) }
-          : m
-      ),
+      members: state.members.map((m) => {
+        if (m.username === username) {
+          let next = {
+            ...m,
+            isBlocked: blocked,
+            ...(blocked
+              ? { isFollowing: false, followsMe: false, isMutual: false }
+              : {}),
+          };
+          next = dec(next, 'followersCount', wasFollowing);
+          next = dec(next, 'followingCount', followedMe);
+          return next;
+        }
+        if (m.username === state.currentUsername) {
+          let next = dec(m, 'followingCount', wasFollowing);
+          next = dec(next, 'followersCount', followedMe);
+          return next;
+        }
+        return m;
+      }),
     }));
+    // Reconcile with authoritative server counts/flags in the
+    // background (a blocked profile still renders for unblock).
+    get().loadProfile(username).catch(() => {});
     return blocked;
   },
 

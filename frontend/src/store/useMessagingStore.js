@@ -130,6 +130,10 @@ export const useMessagingStore = create((set, get) => ({
   error: null,
   socketConnected: false,
   onlineUserIds: [],
+  // Latest live presence per user id ({ online, lastSeen }), fed by
+  // presence:update/snapshot; profile hero reads this over the
+  // (possibly stale) profile payload.
+  presenceById: {},
   // Messages deleted "for me" this session, so a refetch cannot
   // resurrect them from a locally-preserved copy.
   hiddenMessageIds: [],
@@ -630,6 +634,7 @@ export const useMessagingStore = create((set, get) => ({
       storageProviders: [],
       error: null,
       onlineUserIds: [],
+      presenceById: {},
     }),
 
   connectStorage: async () => {
@@ -676,6 +681,10 @@ export const useMessagingStore = create((set, get) => ({
     const ids = onlineUserIds.map(String);
     set((state) => ({
       onlineUserIds: ids,
+      presenceById: {
+        ...state.presenceById,
+        ...Object.fromEntries(ids.map((id) => [id, { online: true, lastSeen: state.presenceById[id]?.lastSeen || null }])),
+      },
       conversations: state.conversations.map((c) => ({
         ...c,
         participant: c.participant
@@ -688,6 +697,15 @@ export const useMessagingStore = create((set, get) => ({
 
   applyPresence: ({ userId, online, lastSeen }) => {
     set((state) => ({
+      presenceById: {
+        ...state.presenceById,
+        [String(userId)]: {
+          online: Boolean(online),
+          lastSeen: online
+            ? state.presenceById[String(userId)]?.lastSeen || null
+            : lastSeen || new Date().toISOString(),
+        },
+      },
       onlineUserIds: online
         ? [...new Set([...state.onlineUserIds, String(userId)])]
         : state.onlineUserIds.filter((id) => id !== String(userId)),

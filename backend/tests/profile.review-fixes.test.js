@@ -31,6 +31,7 @@ const { NotificationPreference } = await import('../src/models/NotificationPrefe
 const { ReadingList } = await import('../src/models/ReadingList.js');
 const { ReadingListItem } = await import('../src/models/ReadingListItem.js');
 const { BookReview } = await import('../src/models/BookReview.js');
+const { ConversationParticipant } = await import('../src/models/ConversationParticipant.js');
 const { Comment } = await import('../src/models/Comment.js');
 const { CommentReaction } = await import('../src/models/CommentReaction.js');
 const { Post } = await import('../src/models/Post.js');
@@ -90,6 +91,7 @@ function makeUser(_id, username, overrides = {}) {
       reactionsReceived: 0,
     },
     usernameChangedAt: null,
+    lastSeenAt: at(5),
     usernameHistory: [],
     createdAt: at(0),
     deletedAt: null,
@@ -129,6 +131,7 @@ function resetStore() {
     reactions: [],
     cloudinaryUploads: [],
     cloudinaryDeletes: [],
+    participants: [],
   };
 }
 
@@ -351,6 +354,11 @@ patch(UserBlock, 'findOneAndDelete', async (q) => {
   return idx === -1 ? null : store.blocks.splice(idx, 1)[0];
 });
 
+patch(ConversationParticipant, 'find', (q) =>
+  query(() => store.participants.filter((row) => matches(row, q))));
+patch(ConversationParticipant, 'exists', async (q) =>
+  store.participants.some((row) => matches(row, q)) ? { _id: nextId() } : null);
+
 patch(Notification, 'find', (q) => query(() => store.notifications.filter((n) => matches(n, q))));
 patch(Notification, 'findById', (id) =>
   query(() => store.notifications.find((n) => String(n._id) === String(id)) || null));
@@ -483,6 +491,57 @@ test('getPublicProfile: block handling + followState', async () => {
   block(A, B); // viewer blocked the target: profile renders for unblock
   const blocked = await userService.getPublicProfile(B, A);
   assert.equal(blocked.isBlocked, true);
+});
+
+test('getPublicProfile: presence gated by privacy + audience, raw lastSeenAt hidden', async () => {
+  const belal = userById(B);
+  // B hides online status by default: even a mutual partner sees nothing.
+  follow(B, A, 11);
+  follow(A, B, 12);
+  let profile = await userService.getPublicProfile(B, A);
+  assert.equal(profile.online, undefined);
+  assert.equal(profile.lastSeen, undefined);
+  assert.equal(profile.lastSeenAt, undefined);
+
+  // Visible status, but a stranger (no mutual follow, no shared
+  // conversation) is outside the presence audience.
+  belal.privacy.showOnlineStatus = true;
+  belal.privacy.showLastSeen = true;
+  store.follows = [];
+  profile = await userService.getPublicProfile(B, A);
+  assert.equal(profile.online, undefined);
+  assert.equal(profile.lastSeen, undefined);
+
+  // Mutual partner: offline + lastSeen (no live socket in tests).
+  follow(B, A, 11);
+  follow(A, B, 12);
+  profile = await userService.getPublicProfile(B, A);
+  assert.equal(profile.online, false);
+  assert.equal(profile.lastSeen, at(5).toISOString());
+  assert.equal(profile.lastSeenAt, undefined);
+
+  // showLastSeen off: online flag only.
+  belal.privacy.showLastSeen = false;
+  profile = await userService.getPublicProfile(B, A);
+  assert.equal(profile.online, false);
+  assert.equal(profile.lastSeen, undefined);
+
+  // Conversation partner (not mutual) is in the audience too.
+  belal.privacy.showLastSeen = true;
+  store.follows = [];
+  const conv = '507f1f77bcf86cd799439040';
+  store.participants = [
+    { _id: nextId(), conversationId: conv, userId: A, leftAt: null },
+    { _id: nextId(), conversationId: conv, userId: B, leftAt: null },
+  ];
+  profile = await userService.getPublicProfile(B, A);
+  assert.equal(profile.online, false);
+  assert.equal(profile.lastSeen, at(5).toISOString());
+
+  // Anonymous viewer never gets presence.
+  profile = await userService.getPublicProfile(B, null);
+  assert.equal(profile.online, undefined);
+  assert.equal(profile.lastSeen, undefined);
 });
 
 test('toggleFollow: block is 403 both ways, banned 404, self 400, username works', async () => {

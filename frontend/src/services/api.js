@@ -854,6 +854,26 @@ export const usersApi = {
       normalizeFollowRow
     );
   },
+  /** GET /users/:id/reading-lists — that member's shelves (privacy/block aware server-side). */
+  async listReadingLists(id, params = {}, options = {}, ownerUsername = '') {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    return pageOf(
+      await get(`/users/${encodeURIComponent(id)}/reading-lists`, clean, options),
+      (item) => normalizeReadingItem(item, ownerUsername)
+    );
+  },
+  /** GET /users/:id/reviews — that author's reviews, cursor paged. */
+  async listReviews(id, params = {}, options = {}) {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    return pageOf(
+      await get(`/users/${encodeURIComponent(id)}/reviews`, clean, options),
+      normalizeReview
+    );
+  },
 };
 
 /** Follow rows may be bare users or { followerId|followingId|user: {...} }. */
