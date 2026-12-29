@@ -16,10 +16,15 @@ import {
   assertImageCountAllowed,
   assertPostingAllowed,
   getFollowingIds,
+  getGroupMembership,
+  getVisibleGroupIds,
+  groupVisibilityCondition,
   hiddenAuthorConditions,
+  isActiveGroupAdmin,
   loadInteractablePost,
   loadViewablePost,
   normalizeViewer,
+  privateGroupMemberIdsAmong,
   visibilityCondition,
 } from './feedAccess.service.js';
 import { createNotification } from './notification.service.js';
@@ -27,7 +32,7 @@ import { adjustReactionsReceived } from './userStats.service.js';
 import { emitToPost, emitToUsers, getOnlineUsers } from '../sockets/index.js';
 import { logger } from '../utils/logger.js';
 
-async function withViewerState(posts, viewerId) {
+export async function withViewerState(posts, viewerId) {
   const list = Array.isArray(posts) ? posts : [posts];
   if (!viewerId || !list.length) return list.map(p=>({...withMedia(p), myReaction:null, isBookmarked:false}));
   const ids=list.map(p=>p._id);
@@ -111,7 +116,7 @@ function decodeFeedCursor(cursor, feed) {
  * Only online users are considered, so no query runs when nobody is
  * connected. `onlineUsers` is injectable for tests.
  */
-export async function feedAudienceIds({ authorId, visibility = 'public' }, onlineUsers = getOnlineUsers()) {
+export async function feedAudienceIds({ authorId, visibility = 'public', groupId = null }, onlineUsers = getOnlineUsers()) {
   const author = String(authorId);
   const onlineIds = [...new Set((onlineUsers || []).map((u) => String(u.id || u)))];
   if (!onlineIds.length) return [];
@@ -136,6 +141,10 @@ export async function feedAudienceIds({ authorId, visibility = 'public' }, onlin
       : Promise.resolve([]),
   ]);
 
+  // Private-group posts: only active group members (plus author and
+  // site moderators) may hear about them over sockets.
+  const groupMembers = await privateGroupMemberIdsAmong(groupId, onlineIds);
+
   const byId = new Map(users.map((u) => [String(u._id), u]));
   const authorRow = byId.get(author);
   const authorHidden =
@@ -154,6 +163,7 @@ export async function feedAudienceIds({ authorId, visibility = 'public' }, onlin
       return false;
     }
     if (MODERATOR_ROLES.has(row.role)) return true;
+    if (groupMembers && !groupMembers.has(id)) return false;
     if (authorHidden || blockedIds.has(id)) return false;
     if (visibility === 'followers' && !followerIds.has(id)) return false;
     return true;
@@ -167,11 +177,12 @@ export async function feedAudienceIds({ authorId, visibility = 'public' }, onlin
  * rather than falling back to broadcasting, and never fails the
  * create/delete that triggered it.
  */
-async function emitToFeedAudience(post, event, payload) {
+export async function emitToFeedAudience(post, event, payload) {
   try {
     const audience = await feedAudienceIds({
       authorId: post.authorId,
       visibility: post.visibility,
+      groupId: post.groupId || null,
     });
     emitToUsers(audience, event, payload);
   } catch (err) {
@@ -275,6 +286,10 @@ export const postService = {
       } else if (authorId) {
         conditions.push({ authorId });
       }
+      // Private-group posts only surface for active members (public
+      // groups for everyone); applies to profile (authorId) feeds too.
+      const visibleGroupIds = await getVisibleGroupIds(v);
+      conditions.push(groupVisibilityCondition(visibleGroupIds));
       if (!isOwnAuthorFilter) {
         conditions.push(visibilityCondition(v, followingIds));
         conditions.push(...(await hiddenAuthorConditions(v)));
@@ -362,6 +377,7 @@ export const postService = {
     const conditions = [
       { deletedAt: null, status: 'published' },
       visibilityCondition(v, followingIds),
+      groupVisibilityCondition(await getVisibleGroupIds(v)),
       ...(await hiddenAuthorConditions(v)),
     ];
     const savedCategoryCond = categoryCondition(category);
@@ -429,6 +445,9 @@ export const postService = {
       category: data.category,
       visibility: data.visibility,
       status: data.status,
+      // Community-group post (set only by the group API, which has
+      // already checked membership/approval); main-feed posts: null.
+      groupId: data.groupId || null,
       mediaIds: mediaDocs.map((d) => d._id),
       ...(data.bookMeta ? { bookMeta: data.bookMeta } : {}),
     });
@@ -461,6 +480,7 @@ export const postService = {
         postId: String(post._id),
         authorId: String(authorId),
         visibility: data.visibility,
+        groupId: post.groupId ? String(post.groupId) : null,
       });
     }
 
@@ -494,6 +514,29 @@ export const postService = {
     const prevStatus = post.status;
     if (updates.status && updates.status !== prevStatus) {
       await assertPostingAllowed(user, updates.status);
+    }
+    if (post.groupId) {
+      // Group posts keep the group's privacy as their gate: visibility
+      // is not author-editable, and a pending/draft group post cannot
+      // be self-published around post approval — only a group
+      // owner/admin/moderator (or site moderator) may publish it,
+      // normally via the group approve endpoint.
+      if (updates.visibility !== undefined && updates.visibility !== post.visibility) {
+        throw ApiError.forbidden(
+          'Group post visibility follows the group privacy and cannot be changed',
+          'GROUP_POST_VISIBILITY_LOCKED'
+        );
+      }
+      if (updates.status === 'published' && prevStatus !== 'published'
+          && !MODERATOR_ROLES.has(user.role)) {
+        const membership = await getGroupMembership(post.groupId, user.id);
+        if (!isActiveGroupAdmin(membership)) {
+          throw ApiError.forbidden(
+            'This group post needs admin approval before it can be published',
+            'GROUP_POST_APPROVAL_REQUIRED'
+          );
+        }
+      }
     }
 
     // Media sync runs only when mediaIds and/or the legacy media[] form is
@@ -782,7 +825,11 @@ export const postService = {
     emitToPost(postId, 'post:reaction', { postId: String(postId), actorId: userId, ...result });
     if (isNewReaction) {
       await adjustReactionsReceived(post.authorId, 1, userId);
-      await createNotification({
+      // A banned/departed author of a private-group post must not be
+      // notified about activity inside the group.
+      const groupMembers = await privateGroupMemberIdsAmong(post.groupId, [post.authorId]);
+      if (!groupMembers || groupMembers.has(String(post.authorId))) {
+        await createNotification({
         recipientId: post.authorId,
         actorId: userId,
         type: 'reaction',
@@ -790,8 +837,9 @@ export const postService = {
         body: `${v.username ? `@${v.username}` : 'Someone'} reacted ${type} to your post`,
         link: `/posts/${postId}`,
         // Toggle off/on (or re-react) within a day must not re-notify.
-        dedupeWindowMs: 24 * 60 * 60 * 1000,
-      });
+          dedupeWindowMs: 24 * 60 * 60 * 1000,
+        });
+      }
     }
     return result;
   },

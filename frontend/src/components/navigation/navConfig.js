@@ -45,6 +45,8 @@ export function getMemberNavItems(t, userRole) {
     { to: ROUTES.DISCUSSIONS, label: t.nav.discussions, icon: MessagesSquare },
     { to: ROUTES.CHALLENGES, label: t.nav.challenges, icon: Trophy },
     { to: ROUTES.GROUPS, label: t.nav.groups, icon: Sparkles },
+    // Facebook-style community groups (distinct from Messenger group chats).
+    { to: ROUTES.COMMUNITY_GROUPS, label: t.nav.communityGroups, icon: Users },
     { to: ROUTES.SAVED_POSTS, label: t.nav.saved, icon: Bookmark },
     ...(isAdmin ? [{ to: ROUTES.MEMBERS, label: t.nav.members, icon: Users }] : []),
     // Find Reading Partner lives at the bottom of the left sidebar,

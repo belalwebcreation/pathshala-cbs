@@ -2,7 +2,10 @@ import mongoose from 'mongoose';
 
 export const POST_TYPES = ['general', 'discussion', 'review', 'question', 'quote', 'announcement'];
 export const POST_VISIBILITIES = ['public', 'members', 'followers'];
-export const POST_STATUSES = ['draft', 'published'];
+// 'pending' = community-group post awaiting admin/mod approval. The
+// public create/update validators only accept draft|published, so a
+// pending post can only be created/approved through the group API.
+export const POST_STATUSES = ['draft', 'published', 'pending'];
 
 const postSchema = new mongoose.Schema(
   {
@@ -53,6 +56,16 @@ const postSchema = new mongoose.Schema(
       rating: { type: Number, min: 1, max: 5 },
     },
     isPinned: { type: Boolean, default: false, index: true },
+    // Community group this post belongs to (null = main feed post).
+    // Private-group posts are gated on active membership in
+    // feedAccess.service.js everywhere a post can surface.
+    groupId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CommunityGroup',
+      default: null,
+      index: true,
+    },
+    pinnedInGroup: { type: Boolean, default: false, index: true },
     reactionCounts: {
       like: { type: Number, default: 0, min: 0 },
       love: { type: Number, default: 0, min: 0 },
@@ -82,6 +95,7 @@ postSchema.index({ category: 1, status: 1, deletedAt: 1, isPinned: -1, createdAt
 postSchema.index({ postType: 1, status: 1, deletedAt: 1, isPinned: -1, createdAt: -1, _id: -1 });
 // Latest feed: pure recency sort, pinned posts get no boost
 postSchema.index({ status: 1, deletedAt: 1, createdAt: -1, _id: -1 });
+postSchema.index({ groupId: 1, status: 1, deletedAt: 1, pinnedInGroup: -1, createdAt: -1, _id: -1 });
 postSchema.index({ content: 'text', 'bookMeta.title': 'text', 'bookMeta.bookAuthor': 'text' });
 
 export const Post = mongoose.model('Post', postSchema);

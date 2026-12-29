@@ -108,6 +108,8 @@ test('latest feed: recency sort without isPinned, 2-key cursor, no count', async
   const { UserBlock } = await import('../src/models/UserBlock.js');
   const { Reaction } = await import('../src/models/Reaction.js');
   const { Bookmark } = await import('../src/models/Bookmark.js');
+  const { CommunityGroup } = await import('../src/models/CommunityGroup.js');
+  const { CommunityGroupMember } = await import('../src/models/CommunityGroupMember.js');
 
   const mk = (n) => ({
     _id: `507f1f77bcf86cd79943902${n}`, authorId: { _id: AUTHOR }, mediaIds: [],
@@ -131,6 +133,8 @@ test('latest feed: recency sort without isPinned, 2-key cursor, no count', async
     [Post, 'countDocuments', async () => { countCalls += 1; return 99; }],
     [Reaction, 'find', () => chain([])],
     [Bookmark, 'find', () => chain([])],
+    [CommunityGroup, 'find', () => chain([])],
+    [CommunityGroupMember, 'find', () => chain([])],
   ], async () => {
     const first = await postService.listFeed({ viewer, feed: 'latest', limit: 2 });
     assert.deepEqual(sorts[0], { createdAt: -1, _id: -1 });

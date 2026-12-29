@@ -13,6 +13,9 @@ export const NOTIFICATION_TYPES = [
   'announcement',
   'membership_approved',
   'moderation',
+  'community_group_join_request',
+  'community_group_approved',
+  'community_group_invite',
 ];
 
 const notificationSchema = new mongoose.Schema(

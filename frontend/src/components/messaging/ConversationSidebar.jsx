@@ -1,13 +1,16 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BellOff,
   HardDrive,
   Pin,
+  Plus,
   Search,
   Sparkles,
   Users,
 } from 'lucide-react';
 import { Avatar } from '@/components/common/Avatar';
+import { NewGroupModal } from '@/components/messaging/NewGroupModal';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ROUTES } from '@/constants/routes';
 import { cn, formatRelativeDate } from '@/utils/cn';
@@ -32,6 +35,7 @@ export function ConversationSidebar({
   storageConnected,
 }) {
   const { isBangla, lang } = useTranslation();
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
 
   const onlineContacts = conversations.filter(
     (c) => c.type === 'private' && c.participant?.online
@@ -46,6 +50,15 @@ export function ConversationSidebar({
             {isBangla ? 'চ্যাটসমূহ' : 'Chats'}
           </h1>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setNewGroupOpen(true)}
+              title={isBangla ? 'নতুন গ্রুপ' : 'New Group'}
+              aria-label={isBangla ? 'নতুন গ্রুপ তৈরি করুন' : 'Create a new group'}
+              className="h-9 w-9 rounded-full bg-[#0084FF] hover:bg-[#0073E6] text-white inline-flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
             <Link
               to={ROUTES.GROUPS}
               title={isBangla ? 'গ্রুপ তৈরি / দেখুন' : 'Groups'}
@@ -100,6 +113,14 @@ export function ConversationSidebar({
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setNewGroupOpen(true)}
+            className="ml-auto px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 bg-[#0084FF]/10 text-[#0084FF] hover:bg-[#0084FF]/20 transition-colors cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {isBangla ? 'নতুন গ্রুপ' : 'New Group'}
+          </button>
         </div>
       </div>
 
@@ -228,6 +249,15 @@ export function ConversationSidebar({
           })
         )}
       </div>
+
+      <NewGroupModal
+        open={newGroupOpen}
+        onClose={() => setNewGroupOpen(false)}
+        onCreated={(group) => {
+          // Opens the new group chat (also flips the mobile pane).
+          if (group?.id) onSelect(group.id);
+        }}
+      />
     </div>
   );
 }

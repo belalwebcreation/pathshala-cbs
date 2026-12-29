@@ -11,6 +11,7 @@ import { StorageFile } from '../models/StorageFile.js';
 import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
 import { emitToConversation, emitToUser, evictUserFromConversation, isUserOnline } from '../sockets/index.js';
+import { cloudinaryProvider } from '../integrations/storage/CloudinaryStorageProvider.js';
 import { ApiError } from '../utils/ApiError.js';
 
 function buildDirectKey(userA, userB) {
@@ -199,7 +200,7 @@ async function ensureDirectConversation(userId, recipientId) {
 }
 
 /** Server-generated system message (e.g. follow-back welcome). */
-async function postSystemMessage(conversationId, senderId, content) {
+async function postSystemMessage(conversationId, senderId, content, conversationType = 'private') {
   const message = await Message.create({
     conversationId,
     senderId,
@@ -236,7 +237,7 @@ async function postSystemMessage(conversationId, senderId, content) {
   for (const participant of participants) {
     emitToUser(participant.userId, 'conversation:updated', {
       conversationId: String(conversationId),
-      type: 'private',
+      type: conversationType,
     });
   }
   return message;
@@ -280,8 +281,10 @@ export async function assertPrivateChatAllowed(userA, userB) {
  * block (either direction, against the actor, existing members, or
  * fellow invitees) or against that member's allowMessages setting.
  * Without this, a blocked person could add their victim to a group
- * and message them there. Mutual follow is deliberately NOT required
- * for groups (community groups are open), block/privacy is the line.
+ * and message them there. On top of this, createGroup/addGroupMembers
+ * require a mutual follow between the actor and each added member
+ * (assertMutualFollowForGroup) — Messenger groups are friends-only,
+ * unlike the open community groups.
  */
 export async function assertGroupMembersAllowed(actorId, memberIds, existingMemberIds = []) {
   const invitees = [...new Set(memberIds.map(String))].filter((id) => id !== String(actorId));
@@ -309,6 +312,40 @@ export async function assertGroupMembersAllowed(actorId, memberIds, existingMemb
   if (blocked) {
     throw ApiError.forbidden('Messaging is unavailable due to a block setting', 'USER_BLOCKED');
   }
+}
+
+/**
+ * Messenger-group gate: the actor may only add members who mutually
+ * follow them (same rule as starting a private chat). Throws 403
+ * GROUP_MUTUAL_FOLLOW_REQUIRED listing the non-mutual member ids.
+ */
+export async function assertMutualFollowForGroup(actorId, memberIds) {
+  const invitees = [...new Set(memberIds.map(String))].filter(
+    (id) => id !== String(actorId)
+  );
+  if (!invitees.length) return;
+  const mutual = await mutualOtherIds(actorId, invitees);
+  const nonMutual = invitees.filter((id) => !mutual.has(id));
+  if (nonMutual.length) {
+    throw new ApiError(
+      403,
+      'You can only add members who mutually follow you to a Messenger group.',
+      { code: 'GROUP_MUTUAL_FOLLOW_REQUIRED', details: { memberIds: nonMutual } }
+    );
+  }
+}
+
+/** Display names for system messages, keyed by user id. */
+async function displayNames(userIds) {
+  const ids = [...new Set(userIds.map(String))];
+  if (!ids.length) return new Map();
+  const users = await User.find({ _id: { $in: ids } })
+    .select('fullName username')
+    .lean()
+    .catch(() => []);
+  return new Map(
+    users.map((u) => [String(u._id), u.fullName || (u.username ? `@${u.username}` : 'A member')])
+  );
 }
 
 async function otherPrivateId(conversation, userId) {
@@ -1042,6 +1079,7 @@ export const messagingService = {
   async createGroup(creatorId, { name, description = '', memberIds = [] }) {
     const uniqueMemberIds = [...new Set(memberIds.map(String))].filter((id) => id !== String(creatorId));
     await assertGroupMembersAllowed(creatorId, uniqueMemberIds);
+    await assertMutualFollowForGroup(creatorId, uniqueMemberIds);
     const group = await Conversation.create({
       type: 'group',
       name,
@@ -1057,6 +1095,25 @@ export const messagingService = {
 
     for (const memberId of uniqueMemberIds) {
       emitToUser(memberId, 'group:added', { conversationId: String(group._id), name });
+    }
+    const names = await displayNames([creatorId, ...uniqueMemberIds]);
+    const creatorName = names.get(String(creatorId)) || 'A member';
+    await postSystemMessage(
+      group._id,
+      creatorId,
+      `👥 ${creatorName} created the group "${name}"`,
+      'group'
+    );
+    if (uniqueMemberIds.length) {
+      const addedNames = uniqueMemberIds
+        .map((id) => names.get(id) || 'A member')
+        .join(', ');
+      await postSystemMessage(
+        group._id,
+        creatorId,
+        `➕ ${creatorName} added ${addedNames} to the group`,
+        'group'
+      );
     }
     return group;
   },
@@ -1081,7 +1138,78 @@ export const messagingService = {
     return updated;
   },
 
+  /**
+   * Group photo (admin only): multipart image upload to Cloudinary
+   * (512x512 incoming transformation, old image deleted), or a JSON
+   * { avatarUrl } https URL, or { avatarUrl: '' } to clear.
+   */
+  async updateGroupPhoto(groupId, userId, { file = null, avatarUrl } = {}) {
+    const group = await Conversation.findOne({ _id: groupId, type: 'group' })
+      .select('_id avatarUrl avatarPublicId')
+      .lean();
+    if (!group) throw ApiError.notFound('Group not found');
+    const member = await assertParticipant(groupId, userId);
+    if (member.role !== 'admin') {
+      throw ApiError.forbidden('Only group administrators can change the group photo');
+    }
+
+    let nextUrl;
+    let nextPublicId = '';
+    let uploaded = null;
+    if (file?.buffer?.length) {
+      if (!cloudinaryProvider.isConfigured()) {
+        throw ApiError.serviceUnavailable(
+          'Cloudinary is not configured on the server. Group photos are unavailable.',
+          'CLOUDINARY_NOT_CONFIGURED'
+        );
+      }
+      uploaded = await cloudinaryProvider.uploadFile({
+        buffer: file.buffer,
+        folder: `pathshala-cbs/groups/${groupId}`,
+        transformation: [
+          { width: 512, height: 512, crop: 'fill', gravity: 'auto' },
+          { quality: 'auto', fetch_format: 'auto' },
+        ],
+      });
+      nextUrl = uploaded.url;
+      nextPublicId = uploaded.publicId;
+    } else if (typeof avatarUrl === 'string') {
+      if (avatarUrl && !avatarUrl.startsWith('https://')) {
+        throw ApiError.badRequest('Group photo URL must use https', null, 'INVALID_AVATAR_URL');
+      }
+      nextUrl = avatarUrl;
+    } else {
+      throw ApiError.badRequest('No image uploaded', null, 'NO_IMAGE');
+    }
+
+    let updated;
+    try {
+      updated = await Conversation.findOneAndUpdate(
+        { _id: groupId, type: 'group' },
+        { $set: { avatarUrl: nextUrl, avatarPublicId: nextPublicId } },
+        { new: true }
+      ).lean();
+      if (!updated) throw ApiError.notFound('Group not found');
+    } catch (err) {
+      if (uploaded) {
+        await cloudinaryProvider.deleteFile({ publicId: uploaded.publicId }).catch(() => {});
+      }
+      throw err;
+    }
+    if (group.avatarPublicId && group.avatarPublicId !== nextPublicId) {
+      await cloudinaryProvider
+        .deleteFile({ publicId: group.avatarPublicId })
+        .catch(() => {});
+    }
+    emitToConversation(groupId, 'group:updated', { group: updated });
+    return updated;
+  },
+
   async addGroupMembers(groupId, actorId, memberIds) {
+    const group = await Conversation.findOne({ _id: groupId, type: 'group' })
+      .select('name')
+      .lean();
+    if (!group) throw ApiError.notFound('Group not found');
     const actor = await assertParticipant(groupId, actorId);
     if (actor.role !== 'admin') {
       throw ApiError.forbidden('Only group administrators can add members');
@@ -1090,24 +1218,48 @@ export const messagingService = {
     const existing = await ConversationParticipant.find({ conversationId: groupId, leftAt: null })
       .select('userId')
       .lean();
-    await assertGroupMembersAllowed(actorId, uniqueIds, existing.map((r) => r.userId));
-    const ops = uniqueIds.map((uid) => ({
+    const existingIds = new Set(existing.map((r) => String(r.userId)));
+    // Already-active members are a no-op and are not re-gated.
+    const newIds = uniqueIds.filter((id) => !existingIds.has(id));
+    await assertGroupMembersAllowed(actorId, newIds, existing.map((r) => r.userId));
+    await assertMutualFollowForGroup(actorId, newIds);
+    const ops = newIds.map((uid) => ({
       updateOne: {
         filter: { conversationId: groupId, userId: uid },
         update: { $set: { leftAt: null }, $setOnInsert: { role: 'member' } },
         upsert: true,
       },
     }));
-    await ConversationParticipant.bulkWrite(ops);
-    const group = await Conversation.findById(groupId).select('name').lean();
-    for (const uid of uniqueIds) {
+    if (ops.length) await ConversationParticipant.bulkWrite(ops);
+    for (const uid of newIds) {
       emitToUser(uid, 'group:added', { conversationId: String(groupId), name: group?.name || '' });
     }
-    emitToConversation(groupId, 'group:members_added', { groupId: String(groupId), memberIds: uniqueIds });
-    return { added: uniqueIds.length };
+    if (newIds.length) {
+      const names = await displayNames([actorId, ...newIds]);
+      const actorName = names.get(String(actorId)) || 'A member';
+      const addedNames = newIds.map((id) => names.get(id) || 'A member').join(', ');
+      await postSystemMessage(
+        groupId,
+        actorId,
+        `➕ ${actorName} added ${addedNames} to the group`,
+        'group'
+      );
+    }
+    emitToConversation(groupId, 'group:members_added', { groupId: String(groupId), memberIds: newIds });
+    return { added: newIds.length, memberIds: newIds };
   },
 
+  /**
+   * Remove a member, or leave (actor === target). Private chats are
+   * rejected: this only operates on group conversations. When the
+   * last admin leaves/is removed while members remain, adminship
+   * transfers automatically to the oldest remaining participant.
+   */
   async removeGroupMember(groupId, actorId, targetUserId) {
+    const group = await Conversation.findOne({ _id: groupId, type: 'group' })
+      .select('_id name')
+      .lean();
+    if (!group) throw ApiError.notFound('Group not found');
     const actor = await assertParticipant(groupId, actorId);
     const isSelfLeave = String(actorId) === String(targetUserId);
     if (!isSelfLeave && actor.role !== 'admin') {
@@ -1117,22 +1269,67 @@ export const messagingService = {
       conversationId: groupId, userId: targetUserId, leftAt: null,
     }).lean();
     if (!target) throw ApiError.notFound('Member not found in this group');
-    if (target.role === 'admin') {
-      const [adminCount, memberCount] = await Promise.all([
-        ConversationParticipant.countDocuments({ conversationId: groupId, role: 'admin', leftAt: null }),
-        ConversationParticipant.countDocuments({ conversationId: groupId, leftAt: null }),
-      ]);
-      if (adminCount <= 1 && memberCount > 1) {
-        throw ApiError.badRequest(
-          'The last admin cannot leave while members remain. Make another member admin first.',
-          null, 'LAST_ADMIN'
-        );
-      }
-    }
+
     await ConversationParticipant.updateOne(
       { conversationId: groupId, userId: targetUserId },
       { $set: { leftAt: new Date() } }
     );
+
+    // Admin transfer: last admin gone but members remain -> promote
+    // the oldest remaining participant so the group is never orphaned.
+    let newAdminId = null;
+    if (target.role === 'admin') {
+      const remainingAdmins = await ConversationParticipant.countDocuments({
+        conversationId: groupId, role: 'admin', leftAt: null,
+      });
+      if (remainingAdmins === 0) {
+        const oldest = await ConversationParticipant.findOne({
+          conversationId: groupId, leftAt: null,
+        })
+          .sort({ createdAt: 1, _id: 1 })
+          .select('userId')
+          .lean();
+        if (oldest) {
+          newAdminId = String(oldest.userId);
+          await ConversationParticipant.updateOne(
+            { conversationId: groupId, userId: oldest.userId, leftAt: null },
+            { $set: { role: 'admin' } }
+          );
+        }
+      }
+    }
+
+    const names = await displayNames([
+      actorId,
+      targetUserId,
+      ...(newAdminId ? [newAdminId] : []),
+    ]);
+    const actorName = names.get(String(actorId)) || 'A member';
+    const targetName = names.get(String(targetUserId)) || 'A member';
+    await postSystemMessage(
+      groupId,
+      actorId,
+      isSelfLeave
+        ? `👋 ${targetName} left the group`
+        : `➖ ${actorName} removed ${targetName} from the group`,
+      'group'
+    );
+    if (newAdminId) {
+      await postSystemMessage(
+        groupId,
+        actorId,
+        `👑 ${names.get(newAdminId) || 'A member'} is now a group admin`,
+        'group'
+      );
+      emitToUser(newAdminId, 'group:member_role', {
+        groupId: String(groupId),
+        conversationId: String(groupId),
+        userId: newAdminId,
+        role: 'admin',
+        actorId: String(actorId),
+      });
+    }
+
     evictUserFromConversation(targetUserId, groupId);
     // Kill anyone-with-link media access for the removed/left member.
     import('./storage.service.js')
@@ -1145,7 +1342,12 @@ export const messagingService = {
       groupId: String(groupId),
       userId: String(targetUserId),
     });
-    return { removed: true };
+    return { removed: true, left: isSelfLeave, newAdminId };
+  },
+
+  /** Leave a Messenger group (adminship auto-transfers, see above). */
+  async leaveGroup(groupId, userId) {
+    return this.removeGroupMember(groupId, userId, userId);
   },
 
   /**

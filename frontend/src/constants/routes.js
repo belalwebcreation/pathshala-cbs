@@ -23,6 +23,8 @@ export const ROUTES = {
   DISCUSSIONS: '/discussions',
   CHALLENGES: '/challenges',
   READING_PARTNERS: '/reading-partners',
+  COMMUNITY_GROUPS: '/community-groups',
+  COMMUNITY_GROUP_DETAIL: '/community-groups/:slug',
   MEMBERS: '/members',
   PROFILE: '/profile',
   MEMBER_PROFILE: '/members/:username',

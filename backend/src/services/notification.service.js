@@ -6,6 +6,7 @@ import { User } from '../models/User.js';
 import { UserBlock } from '../models/UserBlock.js';
 import { Follow } from '../models/Follow.js';
 import { emitToUser } from '../sockets/index.js';
+import { privateGroupMemberIdsAmong } from './feedAccess.service.js';
 import { ApiError } from '../utils/ApiError.js';
 import { decodeCursor, encodeCursor, keysetCondition } from '../utils/cursor.js';
 import { logger } from '../utils/logger.js';
@@ -41,6 +42,9 @@ export const PREFERENCE_BY_TYPE = Object.freeze({
   group_update: 'inAppGroups',
   membership_approved: 'inAppMembership',
   moderation: 'inAppModeration',
+  community_group_join_request: 'inAppGroups',
+  community_group_approved: 'inAppGroups',
+  community_group_invite: 'inAppGroups',
 });
 const PREF_FALLBACK = { inAppReplies: 'inAppComments', inAppMentions: 'inAppComments' };
 export const DEFAULT_PREFERENCES = Object.freeze({
@@ -399,6 +403,7 @@ export async function notifyMentions({
   excludeIds = [],
   snippet = '',
   idempotencyKey = null,
+  groupId = null,
 }) {
   try {
     const usernames = [...new Set((mentions || []).map((m) => String(m).toLowerCase()))];
@@ -407,7 +412,16 @@ export async function notifyMentions({
       .select('_id username')
       .lean();
     const excluded = new Set([String(actorId), ...excludeIds.map(String)]);
-    const targets = users.filter((u) => !excluded.has(String(u._id)));
+    let targets = users.filter((u) => !excluded.has(String(u._id)));
+    // Private community-group content: mentioned non-members (pending /
+    // invited / banned included) must not be notified about it.
+    const groupMembers = await privateGroupMemberIdsAmong(
+      groupId,
+      targets.map((t) => t._id)
+    );
+    if (groupMembers) {
+      targets = targets.filter((t) => groupMembers.has(String(t._id)));
+    }
     if (!targets.length) return [];
 
     const blocks = await UserBlock.find({

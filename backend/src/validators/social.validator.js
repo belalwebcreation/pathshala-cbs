@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { POST_STATUSES, POST_TYPES, POST_VISIBILITIES } from '../models/Post.js';
+import { POST_TYPES, POST_VISIBILITIES } from '../models/Post.js';
+
+// 'pending' (group post approval) is deliberately NOT client-settable
+// through the main post API; only the community-group API creates or
+// approves pending posts.
+export const CLIENT_POST_STATUSES = ['draft', 'published'];
 import { REACTION_TYPES } from '../models/Reaction.js';
 import { SHELF_KEYS } from '../models/ReadingList.js';
 
@@ -87,7 +92,7 @@ export const createPostSchema = z.object({
   postType: z.enum(POST_TYPES).default('general'),
   category: z.string().trim().toLowerCase().min(1).max(60),
   visibility: z.enum(POST_VISIBILITIES).default('public'),
-  status: z.enum(POST_STATUSES).default('published'),
+  status: z.enum(CLIENT_POST_STATUSES).default('published'),
   mediaIds: z.array(objectIdSchema).max(4).optional().default([]),
   media: z.array(postMediaInputSchema).max(4).optional().default([]),
   bookMeta: bookMetaSchema.optional(),
@@ -98,7 +103,7 @@ export const updatePostSchema = z.object({
   postType: z.enum(POST_TYPES).optional(),
   category: z.string().trim().toLowerCase().min(1).max(60).optional(),
   visibility: z.enum(POST_VISIBILITIES).optional(),
-  status: z.enum(POST_STATUSES).optional(),
+  status: z.enum(CLIENT_POST_STATUSES).optional(),
   // No defaults here: absent mediaIds/media means "leave media untouched",
   // while an explicit empty array removes every attached image.
   mediaIds: z.array(objectIdSchema).max(4).optional(),

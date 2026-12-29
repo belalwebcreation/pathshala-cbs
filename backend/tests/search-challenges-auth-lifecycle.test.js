@@ -23,6 +23,8 @@ const { Follow } = await import('../src/models/Follow.js');
 const { Post } = await import('../src/models/Post.js');
 const { BookReview } = await import('../src/models/BookReview.js');
 const { DiscussionCategory } = await import('../src/models/DiscussionCategory.js');
+const { CommunityGroup } = await import('../src/models/CommunityGroup.js');
+const { CommunityGroupMember } = await import('../src/models/CommunityGroupMember.js');
 const { CommunityChallenge } = await import('../src/models/CommunityChallenge.js');
 const { ChallengeParticipation } = await import('../src/models/ChallengeParticipation.js');
 const { authService } = await import('../src/services/auth.service.js');
@@ -98,6 +100,8 @@ before(async () => {
   UserBlock.find = findIn([{ blockerId: VIEWER, blockedId: BLOCKED }]);
   Follow.find = findIn([]);
   Post.find = findIn([]);
+  CommunityGroup.find = findIn([]);
+  CommunityGroupMember.find = findIn([]);
   BookReview.find = findIn([
     { _id: 'r1', bookTitle: 'Reader Tales', bookAuthor: 'A', authorId: BLOCKED, deletedAt: null },
     { _id: 'r2', bookTitle: 'Reader Tales 2', bookAuthor: 'B', authorId: BANNED, deletedAt: null },

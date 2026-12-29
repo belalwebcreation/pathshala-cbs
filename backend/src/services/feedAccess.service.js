@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 import { MEMBER_STATUS, ROLES } from '../constants/index.js';
+import { CommunityGroup } from '../models/CommunityGroup.js';
+import { CommunityGroupMember } from '../models/CommunityGroupMember.js';
 import { CommunitySettings } from '../models/CommunitySettings.js';
 import { Follow } from '../models/Follow.js';
 import { Post } from '../models/Post.js';
@@ -26,6 +28,9 @@ export const MODERATOR_ROLES = new Set([
 export const MAX_FOLLOWING_IDS = 1000;
 export const MAX_BLOCKED_IDS = 1000;
 export const MAX_BANNED_IDS = 5000;
+export const MAX_GROUP_IDS = 1000;
+export const MAX_PUBLIC_GROUP_IDS = 5000;
+export const GROUP_ADMIN_ROLES = new Set(['owner', 'admin', 'moderator']);
 
 /** Accept a viewer object ({ id, role, username }), a bare id, or null. */
 export function normalizeViewer(viewer) {
@@ -91,6 +96,75 @@ export async function getFollowingIds(viewerId, limit = MAX_FOLLOWING_IDS) {
   return rows.map((r) => String(r.followingId));
 }
 
+
+/** Community-group ids where the viewer is an ACTIVE member. Pending /
+ *  invited / banned memberships grant no access to private content. */
+export async function getAccessibleGroupIds(viewerId) {
+  if (!viewerId) return [];
+  const rows = await CommunityGroupMember.find({ user: viewerId, status: 'active' })
+    .select('group')
+    .limit(MAX_GROUP_IDS)
+    .lean();
+  return rows.map((r) => String(r.group?._id || r.group));
+}
+
+/** Live public community-group ids (their posts are readable by anyone,
+ *  including anonymous viewers, subject to the post visibility rules). */
+export async function getPublicGroupIds() {
+  const rows = await CommunityGroup.find({ privacy: 'public', deletedAt: null })
+    .select('_id')
+    .limit(MAX_PUBLIC_GROUP_IDS)
+    .lean();
+  return rows.map((r) => String(r._id));
+}
+
+/** Every group whose posts the viewer may see in list surfaces:
+ *  public groups plus private groups they actively belong to. */
+export async function getVisibleGroupIds(viewer) {
+  const v = normalizeViewer(viewer);
+  if (!v) return getPublicGroupIds();
+  const [publicIds, memberships] = await Promise.all([
+    getPublicGroupIds(),
+    CommunityGroupMember.find({ user: v.id, status: { $in: ['active', 'banned'] } })
+      .select('group status')
+      .limit(MAX_GROUP_IDS)
+      .lean(),
+  ]);
+  const visible = new Set(publicIds);
+  for (const row of memberships) {
+    const id = String(row.group?._id || row.group);
+    // Banned members lose access even to a public group's posts.
+    if (row.status === 'banned') visible.delete(id);
+    else visible.add(id);
+  }
+  return [...visible];
+}
+
+/**
+ * Mongo condition limiting a post query to non-group posts plus posts
+ * in groups the viewer may see. { groupId: null } also matches legacy
+ * posts with no groupId field. Private-group posts of non-members
+ * (pending/invited/banned included) never match.
+ */
+export function groupVisibilityCondition(visibleGroupIds = []) {
+  const ids = (visibleGroupIds || []).map(String);
+  return { $or: [{ groupId: null }, { groupId: { $in: ids } }] };
+}
+
+/** The viewer's membership row in one group (any status), or null. */
+export async function getGroupMembership(groupId, viewerId) {
+  if (!groupId || !viewerId) return null;
+  return CommunityGroupMember.findOne({ group: groupId, user: viewerId })
+    .select('role status')
+    .lean();
+}
+
+export function isActiveGroupAdmin(membership) {
+  return Boolean(
+    membership && membership.status === 'active' && GROUP_ADMIN_ROLES.has(membership.role)
+  );
+}
+
 /**
  * Mongo condition limiting a post query to what the viewer may see:
  * - anonymous: public only
@@ -136,7 +210,31 @@ export async function hiddenAuthorConditions(viewer) {
 export async function assertCanViewPost(post, viewer) {
   const v = normalizeViewer(viewer);
   const authorId = authorIdOf(post);
-  if (v && authorId === v.id) return;
+  const isAuthor = Boolean(v && authorId === v.id);
+  const notFoundEarly = () => ApiError.notFound('Post not found', 'POST_NOT_FOUND');
+
+  // Community-group gate runs BEFORE the author shortcut: a banned or
+  // departed author loses access to their private-group posts too, and
+  // a pending (awaiting approval) post is visible only to its author
+  // and the group's owner/admins/moderators. Site moderators bypass
+  // both so they can moderate. Non-members always get 404, never 403,
+  // so private-group content existence is not leaked.
+  const groupId = post?.groupId ? String(post.groupId._id || post.groupId) : null;
+  if (groupId && !isModerator(v)) {
+    const [group, membership] = await Promise.all([
+      CommunityGroup.findById(groupId).select('privacy deletedAt').lean(),
+      v ? getGroupMembership(groupId, v.id) : Promise.resolve(null),
+    ]);
+    if (!group || group.deletedAt) throw notFoundEarly();
+    const activeMember = membership?.status === 'active';
+    if (membership?.status === 'banned') throw notFoundEarly();
+    if (group.privacy === 'private' && !activeMember) throw notFoundEarly();
+    if (post.status === 'pending' && !isAuthor && !isActiveGroupAdmin(membership)) {
+      throw notFoundEarly();
+    }
+  }
+
+  if (isAuthor) return;
   if (isModerator(v)) return;
 
   if (post.status === 'draft') {
@@ -178,7 +276,13 @@ export async function loadViewablePost(postId, viewer, { select = null } = {}) {
     throw ApiError.badRequest('Invalid identifier format', null, 'INVALID_OBJECT_ID');
   }
   let query = Post.findOne({ _id: postId, deletedAt: null });
-  if (select) query = query.select(select);
+  if (select) {
+    // groupId must always be loaded or the private-group gate in
+    // assertCanViewPost would silently not run for this caller.
+    const fields = String(select).split(/\s+/).filter(Boolean);
+    if (!fields.includes('groupId')) fields.push('groupId');
+    query = query.select(fields.join(' '));
+  }
   const post = await query.lean();
   if (!post) throw ApiError.notFound('Post not found', 'POST_NOT_FOUND');
   await assertCanViewPost(post, viewer);
@@ -189,7 +293,7 @@ export async function loadViewablePost(postId, viewer, { select = null } = {}) {
 export async function loadInteractablePost(postId, viewer, options) {
   const post = await loadViewablePost(postId, viewer, options);
   if (post.status !== 'published') {
-    throw ApiError.forbidden('Cannot interact with a draft post', 'POST_NOT_PUBLISHED');
+    throw ApiError.forbidden('Cannot interact with an unpublished post', 'POST_NOT_PUBLISHED');
   }
   return post;
 }
@@ -233,4 +337,27 @@ export async function assertImageCountAllowed(count) {
     );
   }
   return max;
+}
+
+/**
+ * Socket feed audience gate for a group post: null when the post is not
+ * in a private group (normal audience rules apply), otherwise the set
+ * of given user ids who are ACTIVE members of the private group.
+ * A deleted/missing group yields an empty set (nobody hears about it).
+ */
+export async function privateGroupMemberIdsAmong(groupId, userIds) {
+  if (!groupId) return null;
+  const group = await CommunityGroup.findById(groupId).select('privacy deletedAt').lean();
+  if (!group || group.deletedAt) return new Set();
+  if (group.privacy !== 'private') return null;
+  const ids = [...new Set((userIds || []).map(String))];
+  if (!ids.length) return new Set();
+  const rows = await CommunityGroupMember.find({
+    group: groupId,
+    status: 'active',
+    user: { $in: ids },
+  })
+    .select('user')
+    .lean();
+  return new Set(rows.map((r) => String(r.user?._id || r.user)));
 }

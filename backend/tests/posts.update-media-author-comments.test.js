@@ -194,6 +194,8 @@ test('listByAuthor: paginated, visibility/block-filtered post join', async () =>
   const { Follow } = await import('../src/models/Follow.js');
   const { User } = await import('../src/models/User.js');
   const { UserBlock } = await import('../src/models/UserBlock.js');
+  const { CommunityGroup } = await import('../src/models/CommunityGroup.js');
+  const { CommunityGroupMember } = await import('../src/models/CommunityGroupMember.js');
 
   const row = (id, day) => ({
     _id: id, content: 'nice', mentions: [], depth: 0, parentCommentId: null,
@@ -210,6 +212,8 @@ test('listByAuthor: paginated, visibility/block-filtered post join', async () =>
     [UserBlock, 'exists', async () => null],
     [UserBlock, 'find', () => chain([])],
     [Follow, 'find', () => chain([{ followingId: OTHER }])],
+    [CommunityGroup, 'find', () => chain([])],
+    [CommunityGroupMember, 'find', () => chain([])],
     [Comment, 'aggregate', async (p) => {
       pipeline = p;
       return [{ items: [row(COMMENT_ID, 28), row(MEDIA_A, 27)], total: [{ count: 5 }] }];
@@ -403,6 +407,8 @@ test('polish: listByAuthor postAuthor lookup; cursor skips total count', async (
   const { Follow } = await import('../src/models/Follow.js');
   const { User } = await import('../src/models/User.js');
   const { UserBlock } = await import('../src/models/UserBlock.js');
+  const { CommunityGroup } = await import('../src/models/CommunityGroup.js');
+  const { CommunityGroupMember } = await import('../src/models/CommunityGroupMember.js');
   const { encodeCursor } = await import('../src/utils/cursor.js');
 
   const postAuthor = { _id: OTHER, fullName: 'Other Person', username: 'other', avatarUrl: 'o' };
@@ -422,6 +428,8 @@ test('polish: listByAuthor postAuthor lookup; cursor skips total count', async (
     [UserBlock, 'exists', async () => null],
     [UserBlock, 'find', () => chain([])],
     [Follow, 'find', () => chain([])],
+    [CommunityGroup, 'find', () => chain([])],
+    [CommunityGroupMember, 'find', () => chain([])],
     [Comment, 'aggregate', async (p) => { pipeline = p; return [{ items: [row] }]; }],
     [CommentReaction, 'find', () => chain([])],
   ], async () => {

@@ -11,9 +11,12 @@ import {
   getBannedAuthorIds,
   getBlockedIds,
   getFollowingIds,
+  getVisibleGroupIds,
+  groupVisibilityCondition,
   hiddenAuthorConditions,
   isModerator,
   loadInteractablePost,
+  privateGroupMemberIdsAmong,
   loadViewablePost,
   normalizeViewer,
   visibilityCondition,
@@ -183,6 +186,18 @@ function joinedPostCondition(cond) {
       out[key] = value.map(joinedPostCondition);
     } else if (key === 'visibility') {
       out['post.visibility'] = value;
+    } else if (key === 'groupId') {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const ops = {};
+        for (const [op, ids] of Object.entries(value)) {
+          ops[op] = Array.isArray(ids)
+            ? ids.map((id) => new mongoose.Types.ObjectId(String(id)))
+            : new mongoose.Types.ObjectId(String(ids));
+        }
+        out['post.groupId'] = ops;
+      } else {
+        out['post.groupId'] = value;
+      }
     } else if (key === 'authorId') {
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         const ops = {};
@@ -279,6 +294,11 @@ export const commentService = {
       const followingIds = v ? await getFollowingIds(v.id) : [];
       postMatch['post.status'] = 'published';
       Object.assign(postMatch, joinedPostCondition(visibilityCondition(v, followingIds)));
+      // Comments on private-group posts the viewer cannot see are
+      // excluded from profile comment lists as well.
+      postMatch.$and = [
+        joinedPostCondition(groupVisibilityCondition(await getVisibleGroupIds(v))),
+      ];
       for (const cond of await hiddenAuthorConditions(v)) {
         Object.assign(postMatch, joinedPostCondition(cond));
       }
@@ -521,15 +541,18 @@ export const commentService = {
 
     await emitComment(postId, comment, v);
     const link = `/posts/${postId}`;
-    await createNotification({
-      recipientId: post.authorId,
-      actorId: v.id,
-      type: 'comment',
-      title: 'আপনার পোস্টে মন্তব্য / New comment on your post',
-      body: snippet(content),
-      link,
-      idempotencyKey: `comment:${comment._id}`,
-    });
+    const authorGroupMembers = await privateGroupMemberIdsAmong(post.groupId, [post.authorId]);
+    if (!authorGroupMembers || authorGroupMembers.has(String(post.authorId))) {
+      await createNotification({
+        recipientId: post.authorId,
+        actorId: v.id,
+        type: 'comment',
+        title: 'আপনার পোস্টে মন্তব্য / New comment on your post',
+        body: snippet(content),
+        link,
+        idempotencyKey: `comment:${comment._id}`,
+      });
+    }
     await notifyMentions({
       mentions,
       actorId: v.id,
@@ -538,6 +561,7 @@ export const commentService = {
       excludeIds: [post.authorId],
       snippet: snippet(content),
       idempotencyKey: `comment:${comment._id}`,
+      groupId: post.groupId || null,
     });
 
     return comment;
@@ -585,15 +609,18 @@ export const commentService = {
 
     await emitComment(parent.postId, reply, v);
     const link = `/posts/${parent.postId}`;
-    await createNotification({
-      recipientId: parent.authorId,
-      actorId: v.id,
-      type: 'reply',
-      title: 'আপনার মন্তব্যে উত্তর / New reply to your comment',
-      body: snippet(content),
-      link,
-      idempotencyKey: `reply:${reply._id}`,
-    });
+    const parentGroupMembers = await privateGroupMemberIdsAmong(post.groupId, [parent.authorId]);
+    if (!parentGroupMembers || parentGroupMembers.has(String(parent.authorId))) {
+      await createNotification({
+        recipientId: parent.authorId,
+        actorId: v.id,
+        type: 'reply',
+        title: 'আপনার মন্তব্যে উত্তর / New reply to your comment',
+        body: snippet(content),
+        link,
+        idempotencyKey: `reply:${reply._id}`,
+      });
+    }
     await notifyMentions({
       mentions,
       actorId: v.id,
@@ -602,6 +629,7 @@ export const commentService = {
       excludeIds: [parent.authorId, post.authorId],
       snippet: snippet(content),
       idempotencyKey: `reply:${reply._id}`,
+      groupId: post.groupId || null,
     });
 
     return reply;

@@ -1140,9 +1140,17 @@ export const conversationsApi = {
       limit: data.limit || 20,
     };
   },
-  async mutualMembers() {
-    const data = await get('/conversations/mutual-members');
-    return data.items || [];
+  /**
+   * GET /conversations/mutual-members — members who follow the viewer
+   * back (the only people a private chat / group invite may target).
+   * Tolerates { items } / { members } / { users } / bare array.
+   */
+  async mutualMembers(params = {}) {
+    const data = await get('/conversations/mutual-members', params);
+    const raw = Array.isArray(data)
+      ? data
+      : data?.items || data?.members || data?.users || data?.data || [];
+    return (Array.isArray(raw) ? raw : []).map(normalizeUser).filter(Boolean);
   },
   async createDirect(recipientId, currentUserId = '') {
     const data = await post('/conversations', { recipientId });
@@ -1234,6 +1242,182 @@ export const groupsApi = {
   },
   async removeMember(id, userId) {
     return del(`/groups/${id}/members/${userId}`);
+  },
+};
+
+/* ---------------- Community groups ----------------
+ * Facebook-style groups under /community-groups (distinct from the
+ * Messenger group chats above, which live under /groups):
+ * - POST   /community-groups { name, description, privacy, rules,
+ *          postApproval } -> { group }
+ * - GET    /community-groups?scope=mine|discover&q= -> { items }
+ *          (also tolerates { groups } / { data } / bare array)
+ * - GET    /community-groups/:slug -> { group } (private non-member
+ *          gets a limited preview: no posts/members access)
+ * - PATCH  /community-groups/:slug, DELETE /community-groups/:slug
+ * - POST   /community-groups/:slug/join | /leave | /invite { userIds }
+ * - GET    /community-groups/:slug/members -> { items } rows of
+ *          { userId|user, role, status } (flat user rows tolerated)
+ * - PATCH  /community-groups/:slug/members/:userId { role?, status? }
+ * - DELETE /community-groups/:slug/members/:userId
+ * - GET    /community-groups/:slug/posts -> { items } / { posts }
+ * - POST   /community-groups/:slug/posts { content } (same primary
+ *          field as POST /posts) -> { post }; a post created while
+ *          postApproval is on may come back status:'pending'
+ * - PATCH  /community-groups/:slug/posts/:postId/pin -> { post } /
+ *          { isPinned }
+ * Group rows carry viewer-relative myRole / myStatus / memberCount.
+ * myStatus: 'active' | 'pending' | 'invited' | 'banned' | null.
+ * myRole: 'admin' | 'moderator' | 'member' | null.
+ */
+export function normalizeCommunityGroup(group) {
+  if (!group) return null;
+  const owner = group.ownerId || group.createdBy || group.owner || null;
+  return {
+    ...group,
+    id: idOf(group),
+    name: group.name || '',
+    slug: group.slug || idOf(group),
+    description: group.description || '',
+    coverUrl: group.coverUrl || group.coverImageUrl || group.avatarUrl || '',
+    privacy: group.privacy === 'private' ? 'private' : 'public',
+    // Rules may be a free-text string or a list of strings.
+    rules: group.rules ?? '',
+    postApproval: Boolean(group.postApproval ?? group.requiresPostApproval),
+    memberCount:
+      group.memberCount ??
+      group.membersCount ??
+      (Array.isArray(group.members) ? group.members.length : 0),
+    myRole: group.myRole || null,
+    myStatus: group.myStatus || null,
+    owner: owner && typeof owner === 'object' ? authorOf(owner) : null,
+    createdAt: group.createdAt || null,
+  };
+}
+
+/** One membership row; `id` is always the USER id (member actions key on it). */
+export function normalizeCommunityGroupMember(row) {
+  if (!row) return null;
+  const rawUser =
+    row.user && typeof row.user === 'object'
+      ? row.user
+      : row.userId && typeof row.userId === 'object'
+        ? row.userId
+        : row.member && typeof row.member === 'object'
+          ? row.member
+          : null;
+  const user = rawUser ? normalizeUser(rawUser) : null;
+  const userId = user?.id || idOf(row.userId) || idOf(row);
+  if (!userId) return null;
+  return {
+    id: userId,
+    membershipId: rawUser ? idOf(row) : '',
+    user,
+    fullName: user?.fullName || row.fullName || '',
+    username: user?.username || row.username || '',
+    avatarUrl: user?.avatarUrl || row.avatarUrl || '',
+    role: row.role || 'member',
+    status: row.status || 'active',
+    joinedAt: row.joinedAt || row.createdAt || null,
+  };
+}
+
+export function normalizeCommunityGroupPost(post) {
+  const normalized = normalizePost(post);
+  if (!normalized) return null;
+  return {
+    ...normalized,
+    // Group pin may arrive as isPinned (post field) or pinned.
+    isPinned: Boolean(post.isPinned ?? post.pinned),
+    status: post.status || 'published',
+  };
+}
+
+function communityGroupOf(data) {
+  return normalizeCommunityGroup(data?.group || data);
+}
+
+export const communityGroupsApi = {
+  /** scope: 'mine' | 'discover'; q searches name/description. */
+  async list({ scope = 'discover', q = '' } = {}) {
+    const params = { scope, ...(q ? { q } : {}) };
+    const data = await get('/community-groups', params);
+    const raw = Array.isArray(data)
+      ? data
+      : data?.items || data?.groups || data?.data || [];
+    return (Array.isArray(raw) ? raw : [])
+      .map(normalizeCommunityGroup)
+      .filter(Boolean);
+  },
+  async create(payload) {
+    const data = await post('/community-groups', payload);
+    return communityGroupOf(data);
+  },
+  async getBySlug(slug) {
+    const data = await get(`/community-groups/${encodeURIComponent(slug)}`);
+    return communityGroupOf(data);
+  },
+  async update(slug, updates) {
+    const data = await patch(`/community-groups/${encodeURIComponent(slug)}`, updates);
+    return communityGroupOf(data);
+  },
+  async remove(slug) {
+    return del(`/community-groups/${encodeURIComponent(slug)}`);
+  },
+  /** Public group: joins immediately. Private: creates a join request. */
+  async join(slug) {
+    const data = await post(`/community-groups/${encodeURIComponent(slug)}/join`);
+    return data?.group ? communityGroupOf(data) : data;
+  },
+  async leave(slug) {
+    const data = await post(`/community-groups/${encodeURIComponent(slug)}/leave`);
+    return data?.group ? communityGroupOf(data) : data;
+  },
+  async invite(slug, userIds) {
+    return post(`/community-groups/${encodeURIComponent(slug)}/invite`, { userIds });
+  },
+  async listMembers(slug, params = {}) {
+    const data = await get(`/community-groups/${encodeURIComponent(slug)}/members`, params);
+    const raw = Array.isArray(data)
+      ? data
+      : data?.items || data?.members || data?.data || [];
+    return (Array.isArray(raw) ? raw : [])
+      .map(normalizeCommunityGroupMember)
+      .filter(Boolean);
+  },
+  /** Approve/reject/ban via { status }, promote/demote via { role }. */
+  async updateMember(slug, userId, updates) {
+    const data = await patch(
+      `/community-groups/${encodeURIComponent(slug)}/members/${encodeURIComponent(userId)}`,
+      updates
+    );
+    return data?.member ? normalizeCommunityGroupMember(data.member) : data;
+  },
+  async removeMember(slug, userId) {
+    return del(
+      `/community-groups/${encodeURIComponent(slug)}/members/${encodeURIComponent(userId)}`
+    );
+  },
+  async listPosts(slug, params = {}) {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const data = await get(`/community-groups/${encodeURIComponent(slug)}/posts`, clean);
+    return pageOf(data, normalizeCommunityGroupPost);
+  },
+  async createPost(slug, payload) {
+    const body = typeof payload === 'string' ? { content: payload } : payload;
+    const data = await post(`/community-groups/${encodeURIComponent(slug)}/posts`, body);
+    return normalizeCommunityGroupPost(data?.post || data);
+  },
+  async togglePinPost(slug, postId) {
+    const data = await patch(
+      `/community-groups/${encodeURIComponent(slug)}/posts/${encodeURIComponent(postId)}/pin`
+    );
+    return {
+      post: data?.post ? normalizeCommunityGroupPost(data.post) : null,
+      isPinned: data?.isPinned ?? data?.post?.isPinned ?? data?.post?.pinned ?? null,
+    };
   },
 };
 
@@ -1536,6 +1720,10 @@ export const queryKeys = {
   categories: ['categories'],
   challenges: ['challenges'],
   search: (q) => ['search', q],
+  communityGroups: (scope, q = '') => ['community-groups', scope, q],
+  communityGroup: (slug) => ['community-groups', slug],
+  communityGroupPosts: (slug) => ['community-groups', slug, 'posts'],
+  communityGroupMembers: (slug) => ['community-groups', slug, 'members'],
   conversations: ['conversations'],
   conversation: (id) => ['conversations', id],
   messages: (id) => ['conversations', id, 'messages'],

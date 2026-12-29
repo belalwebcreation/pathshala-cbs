@@ -73,3 +73,13 @@ export const notificationPrefsSchema = z.object({
   inAppModeration: z.boolean().optional(),
   emailDigest: z.boolean().optional(),
 });
+
+export const groupPhotoSchema = z.object({
+  avatarUrl: z
+    .string()
+    .url()
+    .max(600)
+    .refine((u) => u.startsWith('https://'), 'Image URL must use https')
+    .or(z.literal(''))
+    .optional(),
+});

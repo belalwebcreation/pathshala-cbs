@@ -119,6 +119,14 @@ const ChallengesPage = lazy(() =>
 const ReadingPartnersPage = lazy(() =>
   import('@/pages/member/ReadingPartnersPage').then((m) => ({ default: m.ReadingPartnersPage }))
 );
+const CommunityGroupsPage = lazy(() =>
+  import('@/pages/member/CommunityGroupsPage').then((m) => ({ default: m.CommunityGroupsPage }))
+);
+const CommunityGroupDetailPage = lazy(() =>
+  import('@/pages/member/CommunityGroupDetailPage').then((m) => ({
+    default: m.CommunityGroupDetailPage,
+  }))
+);
 const MessagingPage = lazy(() =>
   import('@/pages/messaging/MessagingPage').then((m) => ({ default: m.MessagingPage }))
 );
@@ -215,6 +223,8 @@ export function AppRouter() {
           <Route path={ROUTES.DISCUSSIONS} element={<DiscussionsPage />} />
           <Route path={ROUTES.CHALLENGES} element={<ChallengesPage />} />
           <Route path={ROUTES.READING_PARTNERS} element={<ReadingPartnersPage />} />
+          <Route path={ROUTES.COMMUNITY_GROUPS} element={<CommunityGroupsPage />} />
+          <Route path={ROUTES.COMMUNITY_GROUP_DETAIL} element={<CommunityGroupDetailPage />} />
           <Route element={<RequireAdmin />}><Route path={ROUTES.MEMBERS} element={<MemberDirectoryPage />} /></Route>
           <Route path={ROUTES.PROFILE} element={<ProfilePage />} />
           <Route path={ROUTES.MEMBER_PROFILE} element={<ProfilePage />} />

@@ -134,6 +134,8 @@ test('listFeed cursor pagination returns nextCursor/hasMore and keyset filter', 
   const { Follow } = await import('../src/models/Follow.js');
   const { User } = await import('../src/models/User.js');
   const { UserBlock } = await import('../src/models/UserBlock.js');
+  const { CommunityGroup } = await import('../src/models/CommunityGroup.js');
+  const { CommunityGroupMember } = await import('../src/models/CommunityGroupMember.js');
 
   const mk = (n, pinned) => ({
     _id: `507f1f77bcf86cd79943902${n}`, authorId: { _id: AUTHOR }, mediaIds: [],
@@ -146,6 +148,8 @@ test('listFeed cursor pagination returns nextCursor/hasMore and keyset filter', 
     [Follow, 'find', () => chain([])],
     [UserBlock, 'find', () => chain([])],
     [User, 'find', () => chain([])],
+    [CommunityGroup, 'find', () => chain([])],
+    [CommunityGroupMember, 'find', () => chain([])],
     [Post, 'find', (filter) => {
       filters.push(filter);
       const q = chain(pageItems);

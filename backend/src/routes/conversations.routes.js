@@ -1,12 +1,14 @@
 import { Router } from 'express';
 import { requireAuth } from '../middlewares/auth.middleware.js';
-import { messageRateLimiter, searchRateLimiter } from '../middlewares/rateLimit.middleware.js';
+import { messageRateLimiter, searchRateLimiter, uploadRateLimiter } from '../middlewares/rateLimit.middleware.js';
+import { uploadProfileImage } from '../middlewares/upload.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { messagingService } from '../services/messaging.service.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import {
   conversationFlagsSchema,
   createDirectConversationSchema,
+  groupPhotoSchema,
   sendMessageSchema,
 } from '../validators/messaging.validator.js';
 
@@ -106,3 +108,33 @@ router.post(
 );
 
 export default router;
+
+// Group photo alias (same handler as PATCH /groups/:id/photo).
+router.patch(
+  '/:id/photo',
+  uploadRateLimiter,
+  uploadProfileImage,
+  asyncHandler(async (req, res) => {
+    const file = req.files?.[0] || null;
+    let avatarUrl;
+    if (!file) {
+      const parsed = groupPhotoSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'Validation failed',
+          code: 'VALIDATION_ERROR',
+          details: parsed.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        });
+      }
+      avatarUrl = parsed.data.avatarUrl;
+    }
+    const group = await messagingService.updateGroupPhoto(req.params.id, req.user.id, {
+      file,
+      avatarUrl,
+    });
+    return res.json({ group });
+  })
+);

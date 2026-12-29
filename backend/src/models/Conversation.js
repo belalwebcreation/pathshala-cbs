@@ -17,6 +17,7 @@ const conversationSchema = new mongoose.Schema(
     name: { type: String, trim: true, maxlength: 100, default: '' },
     description: { type: String, trim: true, maxlength: 500, default: '' },
     avatarUrl: { type: String, default: '' },
+    avatarPublicId: { type: String, default: '' },
     announcement: { type: String, trim: true, maxlength: 500, default: '' },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
